@@ -148,6 +148,29 @@ sequenceDiagram
 
 支持扩展协议的 App 可以在运行中经 OIC 建立、修改、取消订阅。OIC 从真实 worker 关联本机实例与执行范围。OIS 核权后绑定接收者，返回有效范围、修订与覆盖起点。收到事实时，接收方可以是原生 App、绑定到 Action 的处理器或获权的外部客户端，各自独立确认。订阅变更按来源位置交接，断线从已确认进度恢复，不可补读的范围明示缺口。取消一份订阅不影响其他接收者。
 
+<a id="ra-management"></a>
+
+### 同一个 RA 部署对外提供管理能力
+
+RA 内嵌 OIC SDK，用一个稳定逻辑端点登记 [`remote-agent`](../reference/remote-agent.md) 的选定 Action。多个 Pod 共享处理状态，按同一逻辑订阅竞争接收。扩容不新增每 Pod 一份 Service。资源有独占要求时仍按[通道与归属](#ownership)核验。OIS 不维护 Agent 的身份、会话或权限表。
+
+```mermaid
+flowchart LR
+    C["获授权的调用方"] -->|Service 成员与参数| S["OIS 核验身份、来源和绑定"]
+    S -->|Core 定向命令| A["RA 内嵌 OIC SDK"]
+    A -->|remote-agent| M["RA 管理 Action"]
+    A -->|ra-home| F["受限文件视图"]
+    R["当前 Run 的 loom.self"] --> V["RA 资源校验与应用"]
+    W["WebUI 经 RA API"] --> V
+    M -->|配置修改| V
+    F -->|路径映射与字段差异| V
+    V -->|定义、修订、变更记录| P[("RA PostgreSQL")]
+```
+
+上图只画修改定义的请求。RA 核验目标、可改字段与可委托范围，按资源修订一次提交，回执沿原调用返回。OIS 的绑定修订防止换来源，RA 的 `expected_revision` 防止覆盖业务资源，两者独立。即使发起方和提供方在同一部署，跨 Service 调用仍经 OIS 授权。Agent 内置自我管理直接由 RA 受理，断开 OIS 后仍可修改获准的自身字段。
+
+RA 在自身事务内一并记录收件、业务结果或可恢复待办及 Core 待发回执。OIS 在自己的事务中保存调用和下游请求关联。稳定请求标识按可信主体和 Service 隔离，重投先核对原来源、目标、操作和参数。相同请求在另一副本只返回既有状态，不能因已成功提交使原修订变旧而重新应用。异参复用被拒绝。结果不明时[核对原调用](../reference/ois-access.md)，不经另一入口盲目重试。
+
 ### 规则应用调用已发布的 Agent 入口
 
 规则引擎作为普通 OIApp 独立订阅微信事实，执行自己的 watch。命中后使用已发布的 `one.call_agent`。对 OIS 而言，这是一次普通 Service 调用。下图与[同一宿主的双向绑定示例](../reference/ois-access.md#ra-entry)使用相同来源。
@@ -160,13 +183,13 @@ sequenceDiagram
     participant X as OIS Redis
     participant A as RA 内的 Core 与 OIC SDK
     participant R as RA 入口
-    R->>A: 注册 remote-agent 的 call_agent
+    R->>A: 注册固定目标的 remote-agent.call_agent
     A->>X: 登记能力与修订
     X->>S: 核实 ra-main 绑定的端点 ra-a
     S->>S: 按发布规则关联 one.call_agent
     S-->>X: 返回登记结果
     X-->>A: 确认有效登记
-    W->>B: 规则命中，调用 one.call_agent
+    W->>B: 调用 one.call_agent（content、可选 occasion_key）
     B->>S: WS 上报调用及可信来源
     S->>S: 核权并保存原调用与目标绑定
     S->>X: 向 ra-a 发出命令
@@ -180,7 +203,7 @@ sequenceDiagram
     B-->>W: 入口已收件
 ```
 
-OIS 持久保存发起方、请求映射和因果引用。RA 核对可信来源、稳定意图和目标，独立选择 Agent 与 Session。回执表示该入口已可靠收件。Run 完成和结果交付另有约定，OIS 无需理解规则条件或会话语义。
+OIS 持久保存发起方、请求映射和因果引用。RA 核对可信来源、稳定意图和预绑定目标，自行选择 Session。回执表示该入口已可靠收件。Run 完成和结果交付另有约定，OIS 无需理解规则条件或会话语义。
 
 ### App 调用另一台主机上的 OCR
 

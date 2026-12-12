@@ -7,4 +7,4 @@
 - OI 已有的 Service beta 负责发布名、固定来源、访问策略、REST 和 MCP 入口。本期跨仓验收走 MCP。自动同步 Toolset、模型命名、Agent 授权和完整 WebUI 的目标由 harness 仓库维护。
 - 封板覆盖两款 App 的行为、配置归属、权限及验收。具体嵌套 YAML 字段名在实现时确定。两款 App 开发及与 harness 联验待开展。
 
-[封板设计](design.md) · [当前共识](../../../current/creator-workspace/design.md) · [需求与验收](../../../../spec/goals/creator-workspace.md)
+[封板设计](design.md) · [当前共识](../../../current/service-management/design.md) · [需求与验收](../../../../spec/goals/service-management.md)

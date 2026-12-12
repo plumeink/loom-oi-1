@@ -35,6 +35,7 @@ type CorePeer struct {
 	KeyEnv           string `yaml:"key_env" json:"key_env"`
 	ConsumerTokenEnv string `yaml:"consumer_token_env" json:"consumer_token_env"`
 	RedisURLEnv      string `yaml:"redis_url_env,omitempty" json:"redis_url_env,omitempty"`
+	ForwardCaller    bool   `yaml:"forward_caller,omitempty" json:"forward_caller,omitempty"`
 }
 type nativeRuntime struct {
 	ctx         context.Context
@@ -127,6 +128,13 @@ func (s *Server) attachStreams(ctx context.Context, n *nativeRuntime, cfg *CoreC
 		secret := []byte(os.Getenv(peer.KeyEnv))
 		if !route.Valid() || len(secret) == 0 || os.Getenv(peer.ConsumerTokenEnv) == "" {
 			return fmt.Errorf("invalid Core peer or missing credential for %q", name)
+		}
+		if peer.ForwardCaller {
+			for other, binding := range cfg.Peers {
+				if (other != name && string(secret) == os.Getenv(binding.KeyEnv)) || string(secret) == os.Getenv(binding.ConsumerTokenEnv) {
+					return fmt.Errorf("Core peer %q requires a dedicated signing key for caller forwarding", name)
+				}
+			}
 		}
 		in := transport.Stream{Client: client, Route: route, Secret: secret}
 		out := transport.Stream{Client: client, Route: route.Reverse(), Secret: secret}
@@ -231,7 +239,9 @@ func (s *Server) nativeBindingLocked(bearer string) map[string]any {
 	}
 	cfg := s.cfg.Core
 	for name, peer := range cfg.Peers {
-		if peer.RedisURLEnv == "" || !matchesEnv(bearer, peer.ConsumerTokenEnv) {
+		// An issuer of caller assertions must have a private, operator-provisioned
+		// signing key. Never distribute its identity through consumer discovery.
+		if peer.ForwardCaller || peer.RedisURLEnv == "" || !matchesEnv(bearer, peer.ConsumerTokenEnv) {
 			continue
 		}
 		if strings.HasPrefix(bearer, pairedPrefix) {
@@ -386,6 +396,7 @@ func (s *Server) executeNative(ctx context.Context, w storage.Work) (string, out
 		execRequest
 		Tools    *[]protocol.ToolDescriptor `json:"tools,omitempty"`
 		Bindings map[string]localBinding    `json:"local_bindings,omitempty"`
+		Caller   json.RawMessage            `json:"caller,omitempty"`
 	}
 	d := json.NewDecoder(bytes.NewReader(e.Payload))
 	d.UseNumber()
@@ -412,6 +423,18 @@ func (s *Server) executeNative(ctx context.Context, w storage.Work) (string, out
 	ctx, stop := s.watchCancellation(ctx, w.ID)
 	defer stop()
 	ctx = context.WithValue(ctx, nativeCommandKey{}, w)
+	if req.Caller != nil {
+		// Only the authenticated native sender can supply opaque caller data.
+		// This is deliberately not a field of execRequest (HTTP/MCP).
+		if !p.ForwardCaller || sdk == "" {
+			return reject("FORBIDDEN", "caller forwarding requires a trusted peer and SDK destination")
+		}
+		var claims map[string]any
+		if len(req.Caller) > 4096 || decodeJSONNumbers(req.Caller, &claims) != nil || len(claims) == 0 {
+			return reject("INVALID_REQUEST", "invalid caller context")
+		}
+		ctx = context.WithValue(ctx, nativeCallerKey{}, claims)
+	}
 	var directory *localDirectory
 	if len(req.Bindings) > 0 && req.Tools == nil {
 		return reject("FORBIDDEN", "bindings require a delegated directory")

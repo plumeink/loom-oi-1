@@ -21,7 +21,7 @@ flowchart LR
 
 Service 及其固定来源的成员由 OIS 管理。OIC 主动向 OIS 建立 WS/WSS 长连接，并通过 JSON Lines 与 App 的 worker 通信。业务结果沿原链返回。[Service 发布与调用](../reference/service.md)
 
-接入 Core 后，OIS 把调用处理与持有实际连接的进程分开。原客户端保留 HTTP 和 MCP，外部订阅者可接入 SSE。OIS 定义[统一接入协议](../reference/ois-access.md)。RA 内嵌 OIC SDK，复用自身 Core 直连所选 OIS 的 Redis。独立 OIC 使用同一 SDK 经 WS/WSS 传递应用上报、订阅、主动调用及回执。已有 worker 仍可只处理 Action。[目标架构图与交互](host-events.md) · [事件触发已有 Action](host-events.md#action-binding) · [兼容性验收](../goals/host-events.md)
+接入 Core 后，OIS 把调用处理与持有实际连接的进程分开。原客户端保留 HTTP 和 MCP，外部订阅者可接入 SSE。OIS 定义[统一接入协议](../reference/ois-access.md)。RA 内嵌 OIC SDK，复用自身 Core 直连所选 OIS 的 Redis。独立 OIC 使用同一 SDK 经 WS/WSS 传递应用上报、订阅、主动调用及回执。已有 worker 仍可只处理 Action。RA 在进程内提供可选的 [remote-agent 管理 App](../reference/remote-agent.md)。Agent 自我管理由 RA 直接处理。[目标架构图与交互](host-events.md) · [事件触发已有 Action](host-events.md#action-binding) · [兼容性验收](../goals/host-events.md)
 
 | 模块 | 承担的状态与责任 | 实现位置 |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ sequenceDiagram
 
 本机 CLI 在同一宿主模块提交操作。远程客户端无需得到主机凭据。可选 Registry 负责分发版本，OIS 负责列出可用成员。目标机取件时使用源方授予的读取路径，不能只靠另一个身份的 `file_ref`。具体见[包、安装计划与内置管理接口](../reference/packages.md)和[CLI](../reference/cli.md#target)。
 
-图中展示请求装好即用的普通单包。一次 `install_app(plan_id)` 提交计划，Host 内部逐步检查和执行。仅请求安装时保留包记录即返回。Bundle 可按清单初始化实例，调用方先核对结果再决定是否还需启动。管理应用可动态申请托管发布；旧应用没有声明时保留创造者管理路径。[发布规则](../reference/service.md#managed-publication)限定谁可维护、更新和撤回。服务更新只通知客户端重新核对，客户端自行决定哪些会话使用新成员。
+图中展示请求装好即用的普通单包。一次 `install_app(plan_id)` 提交计划，Host 内部逐步检查和执行。仅请求安装时保留包记录即返回。Bundle 可按清单初始化实例，调用方先核对结果再决定是否还需启动。管理应用可动态申请托管发布。旧应用没有声明时，获授权的调用方仍可通过普通 Service 管理接口发布。[发布规则](../reference/service.md#managed-publication)限定谁可维护、更新和撤回。服务更新只通知客户端重新核对，客户端自行决定哪些会话使用新成员。
 
 ### 工作区管理与执行（已确认目标）
 

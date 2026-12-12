@@ -1,6 +1,6 @@
 # 工作区管理与 Remote Agent 接入
 
-**目标设计，待实现与联验。** 官方 Workspace OIApp 使用通用的包、实例和托管发布接口独立提供工作区。用户在 RA 的「工作区管理」里选择 Host、执行环境和 App，创建后即可在获授权的 Agent 和 Session 中选择工作区。后续变更自动同步，无需登记第二份配置，也无需手工拼装 Service。[工作区管理与执行契约](../reference/ra-workspaces.md) · [包与 Bundle 验收](packages.md) · [工作区设计](../../goal-shaping/current/creator-workspace/design.md)
+**目标设计，待实现与联验。** 官方 Workspace OIApp 使用通用的包、实例和托管发布接口独立提供工作区。用户在 RA 的「工作区管理」里选择 Host、执行环境和 App，创建后即可在获授权的 Agent 和 Session 中选择工作区。后续变更自动同步，无需登记第二份配置，也无需手工拼装 Service。[工作区管理与执行契约](../reference/ra-workspaces.md) · [包与 Bundle 验收](packages.md) · [工作区设计](../../goal-shaping/current/service-management/design.md)
 
 ## 能力边界
 

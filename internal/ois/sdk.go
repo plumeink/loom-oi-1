@@ -117,6 +117,8 @@ func (s *Server) acceptSDKEvent(ctx context.Context, id string, d transport.Deli
 	return invalid("SDK event source is not registered")
 }
 
+type nativeCallerKey struct{}
+
 func (s *Server) invokeSDK(ctx context.Context, target, principal, service, action string, args map[string]any, source Source, stable string) (string, outcome) {
 	id := protocol.ID("call_")
 	reject := func(code, msg string) (string, outcome) { return id, outcome{err: protocol.Err(code, msg)} }
@@ -131,6 +133,10 @@ func (s *Server) invokeSDK(ctx context.Context, target, principal, service, acti
 		}
 		deadline = *upstream.Command.Deadline
 		id = "call_" + upstream.ID
+		if claims, ok := ctx.Value(nativeCallerKey{}).(map[string]any); ok {
+			payload["caller_peer"] = upstream.Command.From
+			payload["caller"] = claims
+		}
 	}
 	decision := id
 	if stable != "" {

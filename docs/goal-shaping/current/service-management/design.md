@@ -7,7 +7,7 @@
 - 设备持有人安装 OIC、填写 OIS 地址，配对时确认设备及远程管理范围。独立 OIC 在进程内提供 `oic` 管理 App，本机 CLI 和远程 Action 共用宿主的配置、安装、实例与应用源管理逻辑。获准的管理者可以从远端装上第一个应用。仅允许连接的设备仍能在本地配置和修复。
 - 空设备无需预装其他 App 或填写 Registry。可先从本地交付目录或受信 HTTPS 地址安装。需要搜索和版本分发时再安装 Registry，或接入现有源；发行方可选用 File Store 保存产物。连接 OIS 不改变设备信任的源。
 - 安装计划列明实际来源、版本、目标、实例、拟发布成员和使用范围。已有授权覆盖就自动执行；有权者可合并确认缺项。每一方仍按自己的权限生效，变化超出计划时暂停对应步骤。
-- 普通应用可在清单中声明 Service，OIC 代为申请；管理应用也能动态申请。OIS 按受信主体、实际登记和发布授权维护固定来源，按消费授权给调用者可用成员。已有应用可以继续由获权创造者发布。
+- 普通应用可在清单中声明 Service，OIC 代为申请；管理应用也能动态申请。OIS 按受信主体、实际登记和发布授权维护固定来源，按消费授权给调用者可用成员。已有应用可以继续由获授权的调用方发布。
 - Bundle 是可选的安装清单，可随完整目录交付或经应用源发布。它声明安装输入、包和初始化实例；业务定义由运行中的应用维护。重装和升级尊重后续变更。
 
 验收从 `canfuu-windows` 首次接入开始。Agent 远程安装 Browser，经获准发布并刷新工具，在原对话中打开 GitHub。成功依据是目标设备上浏览器真实打开的页面。另验不运行 RA 的独立路径。[部署和组成](../../../spec/architecture/system.md#deployment) · [跨仓验收](../../../spec/goals/packages.md#windows) · [管理契约](../../../spec/reference/packages.md) · [CLI 草案](../../../spec/reference/cli.md#target)
@@ -24,22 +24,22 @@
 
 [目标与范围](../../../spec/goals/ra-workspaces.md) · [管理 Action、实例与执行契约](../../../spec/reference/ra-workspaces.md) · [MAC-WS-01](../../../spec/goals/ra-workspaces.md#mac-ws-01)
 
-## 既有的创造者工具与 Skill 读取
+## 组合管理工具与 Skill 读取权限
 
-2026-11-24 封板。基线为 Service beta `212b970`。本仓负责 `loom-oi` 和 `skills` 两款 OIApp 的开发与验收，harness 负责内部工具插件和 WebUI。两仓通过 OI Service 的既有发布和调用接口联验。
+人和 Agent 都可以按授权使用普通 Service。盘点、修改 Service、读取 Skill 和管理其他程序分别授权。取消 Creator 的特殊身份，原有名称、模板、凭据名不授予额外能力。保留明确配置的 Service、来源、调用身份和访问范围。
 
-### 创造者怎样发布 Host 能力
+### 如何发布 Host 能力
 
-部署方在持有管理凭据的 OIC 上加载 `loom-oi`，并为创造者发布管理 Service。创造者用 `list_hosts`、`list_apps`、`list_actions` 找到在线 Host、已加载 App 及 Action 的固定来源。用 `list_services`、`get_service` 查询发布状态，用 `apply_service` 创建或完整更新定义，用 `delete_service` 删除获授的 Service。`app_config.loom-oi` 限定管理地址、凭据和操作者能接触的 Host、来源与 Service。通道和 App 加载由部署方维护。
+部署方在持有管理凭据的 OIC 上加载 `loom-oi`，按需发布管理 Service。获授权的调用方用 `list_hosts`、`list_apps`、`list_actions` 找到在线 Host、已加载 App 及 Action 的固定来源。用 `list_services`、`get_service` 查询发布状态，用 `apply_service` 创建或完整更新定义，用 `delete_service` 删除获授的 Service。`app_config.loom-oi` 限定管理地址、凭据和操作者能接触的 Host、来源与 Service。通道和 App 加载由部署方维护。
 
-OI Service 的成员将发布名固定到 `channel, app, action`。在已有 Host A 示例中，`capture_a` 对应 `computer-use.screenshot`，`view_on_a` 对应 `filesystem.view_image`。创造者可在保留现有成员的基础上，把同一 Host 的两个 Skill Action 加入 `workbench`。
+OI Service 的成员将发布名固定到 `channel, app, action`。在已有 Host A 示例中，`capture_a` 对应 `computer-use.screenshot`，`view_on_a` 对应 `filesystem.view_image`。有权修改该 Service 的调用方可在保留现有成员的基础上，把同一 Host 的两个 Skill Action 加入 `workbench`。
 
 ### Agent 怎样读取已有 Skill
 
 `skills` 在文件所在 Host 运行。部署方通过 `app_config.skills` 管理可读根及产品标记。默认覆盖项目与用户主目录中的 `.agents/skills`、`.codex/skills`。`list_skills` 默认列出全部获准根的名称、简介、来源和引用，`product=codex` 只查两个 Codex 专属根。同名包各有引用。`read_skill(ref)` 读出所选包的 `SKILL.md` 及可读材料路径，`read_skill(ref, resource)` 读取指定材料。每次读取都在获授包范围内核验来源与文件位置。
 
-### 两仓怎样验收
+### 如何验证管理边界
 
-harness 通过预置目录 Service 发现可见 Service，用独立消费身份读取各 MCP 入口。每个 Service 对应一个 Toolset。获授权的另一 Agent 绑定业务集合后，用模型可见的原发布名调用截图和读图工具，并按需查阅目标 Host 的 Skill。验收以返回的实际内容及可关联的 harness ToolCall、OI `call_id` 核对身份、来源和结果。Host 离线、越权修改、同名 Skill 及包外读取均有对应检查。实际配置见 [loom-oi](../../../../apps/loom-oi/README.md) 与 [skills](../../../../apps/skills/README.md)。
+用两个普通 Agent 分别获得授权。一个通过 `loom-oi` 为 `workbench` 添加 Skill 读取能力，另一个只用业务 Service 截图、读图和读取同名 Skill。后者不能由此管理 Service。配置见 [loom-oi](../../../../apps/loom-oi/README.md) 与 [skills](../../../../apps/skills/README.md)。
 
-[接口、配置和完整验收](../../../spec/goals/creator-workspace.md) · [封板归档](../../archive/creator-workspace/2026-11-24-service-skills/design.md)
+管理 Remote Agent 的能力由 RA 通过标准协议另行提供。Agent 只改自己时使用 RA 内置工具，不需要本节的任一管理 Service。[接入共识](../host-events/design.md#ra-management) · [Service 与 Skill 接口及验收](../../../spec/goals/service-management.md) · [历史快照](../../archive/creator-workspace/2026-11-24-service-skills/design.md)

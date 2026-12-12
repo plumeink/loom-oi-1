@@ -19,7 +19,7 @@ metadata:
 
 这是拟加入应用清单的可选片段。标识表示提供方愿意遵循的接口版本。清单、实例和实际发布的 Service 各自声明适用范围。识别契约的应用负责核实实际成员及语义，平台只传递获准的扩展信息。参见[托管发布与 Metadata](service.md#managed-publication)。
 
-**声明发布范围（待实现）。** 新版清单可另加根字段 [`service.name` 和 `service.actions`](service.md#service-declaration)，由 OIC 在实例就绪、实际登记和授权核验后代申请。普通包无需实现发布处理函数，也不能通过清单取得内置管理身份。旧版 v1 加载器会拒绝未知字段，保留旧包原样即可沿用创造者发布。
+**声明发布范围（待实现）。** 新版清单可另加根字段 [`service.name` 和 `service.actions`](service.md#service-declaration)，由 OIC 在实例就绪、实际登记和授权核验后代申请。普通包无需实现发布处理函数，也不能通过清单取得内置管理身份。旧版 v1 加载器会拒绝未知字段，旧包保持原样，获授权的调用方仍可通过管理接口发布普通 Service。
 
 ## 1. App 包与 YAML
 

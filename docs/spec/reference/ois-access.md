@@ -70,10 +70,20 @@ services:
 ```
 
 - **RA 消费文件工具。** RA 的 SDK 在通信域 `office` 中向 `ois-office` 发起调用。根据授权目录附带预期来源与稳定资源键 `channel:windows`。OIS 复核后由当前持有者派发。RA 根据原请求将结果归回 ToolCall。详见[Windows 重连](../architecture/host-events.md#ownership)。
-- **应用调用 RA。** 逻辑通道 `ra-main` 绑定已配对的端点 `ra-a`。RA 经 SDK 登记 `remote-agent` 实例和获准开放的处理函数。OIS 将其发布为 `one.call_agent`。规则应用照常调用该成员，OIS 按实际发起方授权并向 `ra-a` 投递。RA 按自身的入口授权决定接收者，调用方无需指定内部 Session。此例的成功条件是 RA 已可靠保存投递，后续 Run 单独推进。
+- **应用调用 RA。** 逻辑通道 `ra-main` 绑定已配对的端点 `ra-a`。RA 经 SDK 登记 `remote-agent` 实例和获准开放的处理函数。OIS 将其发布为 `one.call_agent`。规则应用照常调用该成员，OIS 按实际发起方授权并向 `ra-a` 投递。此处 RA 在发布绑定中固定目标 Agent，调用方只传 `content` 与可选 `occasion_key`。RA 自行选择 Session。此例的成功条件是 RA 已可靠保存投递，后续 Run 单独推进。
 - **宿主发布事件。** 只有显式登记、获准发布并经 OIS 授权的事件投影才可供其他订阅者读取。调用某个 Action 的权限不授予读取宿主私有历史、其他调用回执或内部事件流的权限。
 
-OIS 无需解析 Agent、场合或 Session。将 `remote-agent` 换成第三方程序，沿用同样的登记、授权和投递机制。每个应用自行定义所提供操作的完成条件。
+其他管理 Action 和受限动态入口见 [remote-agent 接入契约](remote-agent.md)。`ra-home` 文件入口与这些成员分别授权。OIS 无需解析 Agent、场合或 Session。将 `remote-agent` 换成第三方程序，沿用同样的登记、授权和投递机制。每个应用自行定义所提供操作的完成条件。
+
+<a id="caller"></a>
+
+### Core 原生调用的主体透传
+
+`core.peers.<peer>.forward_caller` 默认为 `false`。只有显式信任的调用端可以在已认证的 `oi.invoke` 顶层附带 `caller`。它是非空 JSON 对象，编码上限 4096 字节。接收方须为已登记的 SDK 端点。OIS 按原消费身份核对 Service、成员和来源，向接收方转交 `caller` 并按实际发送端填入 `caller_peer`。接收方还需验证该端点是否有权为相关主体作证明。OIS 不解释对象中的业务字段。
+
+- 开启前为该 peer 单独配置签名密钥。如果旧密钥曾通过消费端配对下发，需要先轮换。启用后 `/api/v1/consumer/core` 不下发该 peer 的密钥或 Redis 连接信息，其他 peer 可继续按各自配置配对。
+- HTTP、MCP、普通 Action 参数和 Code Mode 脚本无法指定可信的主体。未携带 `caller` 的请求仍沿用原协议。需要主体证明的成员必须在缺失或不匹配时拒绝。
+- 例子见 [Remote Agent 管理 Service](remote-agent.md)。Code Mode 将受限子调用交回原发起端，由原发起端依据真实运行上下文提交。执行器不持有签名密钥。
 
 <a id="delegation"></a>
 

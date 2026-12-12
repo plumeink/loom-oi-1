@@ -16,4 +16,4 @@ OI Service 的成员将发布名固定到 `channel, app, action`。在已有 Hos
 
 harness 通过预置目录 Service 发现可见 Service，用独立消费身份读取各 MCP 入口。每个 Service 对应一个 Toolset。获授权的另一 Agent 绑定业务集合后，用模型可见的原发布名调用截图和读图工具，并按需查阅目标 Host 的 Skill。验收以返回的实际内容及可关联的 harness ToolCall、OI `call_id` 核对身份、来源和结果。Host 离线、越权修改、同名 Skill 及包外读取均有对应检查。两款 App 的配置语义和操作范围已确定，具体嵌套 YAML 键留待实现。
 
-[接口、配置和完整验收](../../../../spec/goals/creator-workspace.md) · [本轮记录](notes.md)
+[接口、配置和完整验收](../../../../spec/goals/service-management.md) · [本轮记录](notes.md)

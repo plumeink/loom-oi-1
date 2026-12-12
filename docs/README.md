@@ -6,6 +6,8 @@ oi 让 Agent 调用不同机器上的受控能力，目前支持 HTTP API 与 MC
 
 [OI 应用协作与 Core 接入目标](goal-shaping/current/host-events/design.md)已确认，待实现。[统一接入协议与 OIC SDK](spec/reference/ois-access.md)说明独立 OIC 和 RA 如何登记、调用与提供能力。可从[微信触发 Today Use 原有 Action](spec/goals/host-events.md#wechat-today-use)了解验收要求，或直接看[组件与数据流](spec/architecture/host-events.md)及[清单扩展](spec/reference/app-events.md)。
 
+[管理 Remote Agent 的接入目标](goal-shaping/current/host-events/design.md#ra-management)区分 Agent 自我管理、通过普通 Service 管理 RA 和按文件编辑 RA 定义。[28 个可选 Action 与本地联验范围](spec/reference/remote-agent.md) · [调用主体透传](spec/reference/ois-access.md#caller) · [跨入口与多副本验收](spec/goals/host-events.md#ra-management)
+
 [Code Mode 目标设计](spec/reference/code-mode.md)说明怎样临时组合工具、管理代码版本，以及如何将程序发布为其他调用者可复用的 Action。[验收场景](spec/goals/host-events.md#code-mode-tests)
 
 按阅读目的选择入口：
@@ -25,7 +27,7 @@ Service 与官方 File Store 首版已交付。通过 Host A 的交互桌面、�
 
 新增文档放入对应目录，并同步本入口和受影响的链接。根目录仅保留导航，运行数据、凭据及原始测试日志仍留在 Git 忽略的 `.local/`，不随报告提交。
 
-创造者管理 Service 和读取现有 Skill 的 OI 侧目标已于 2026-11-24 封板。两款独立 OIApp 已通过本地集成测试。[管理配置](../apps/loom-oi/README.md) · [Skill 根与消费权限](../apps/skills/README.md)[当前目标](goal-shaping/current/creator-workspace/design.md) · [接口、配置与验收](spec/goals/creator-workspace.md) · [封板归档](goal-shaping/archive/creator-workspace/2026-11-24-service-skills/notes.md)
+[`loom-oi` 管理配置](../apps/loom-oi/README.md)与 [`skills` 读取权限](../apps/skills/README.md)沿用两款独立 App，按普通 Service 授权组合。[当前目标](goal-shaping/current/service-management/design.md) · [接口与验收](spec/goals/service-management.md) · [封板归档](goal-shaping/archive/creator-workspace/2026-11-24-service-skills/notes.md)
 
 ## 早期架构设计
 

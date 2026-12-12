@@ -7,7 +7,7 @@
 | 需要的行为 | 应用作者和部署者各做什么 |
 | --- | --- |
 | 继续提供已有 Action | 直接保留 v1 包。升级 OIS 或 OIC 不要求改清单、代码、SDK 或握手。 |
-| 让宿主代申请静态 Action 的发布 | 新清单可提供 [`service` 声明](service.md#service-declaration)。无需为此实现事件协议或动态登记。既有包继续由获权创造者发布。 |
+| 让宿主代申请静态 Action 的发布 | 新清单可提供 [`service` 声明](service.md#service-declaration)。无需为此实现事件协议或动态登记。既有包继续由获授权的调用方发布。 |
 | 一条事件到了就调用已有 Action | 部署者将获准的订阅绑定到已发布的 Service 成员，必要时配置输入映射。只要参数兼容，Today Use 的 v1 worker 照常接收 `invoke`、返回结果，无需认识事件。[绑定规则](../architecture/host-events.md#action-binding) |
 | 应用自己产生事实 | 在 v2 的 `events` 中描述可发布的事件，worker 在事实发生时发布。微信无需知道 Today Use、规则引擎或其他接收方的地址。 |
 | 应用要自己决定订阅、取消或调用 | v2 worker 在运行中向 OIC 发出请求。规则引擎可随 watch 调整订阅，按需调用 OCR。同一事实可以独立触发 Today Use 的普通 Action。 |
@@ -86,7 +86,7 @@ SDK 可以为原有的 Action 注册提供 `action` 辅助方法。`publish`、`
 2. OIC 将核实后的动态成员和静态成员合并到实际登记快照，沿原通道上报。OIS 核对前一修订和目标身份，返回生效范围。重复更新同一修订可查回结果，过期快照不能覆盖新修订。新增登记只报告调用所需的元数据，源码与密钥留在实例。未协商成功或未收到确认时，不向发布者报告已登记。
 3. 调用仍指向 `(channel, app, action)`。OIC 将已确认的成员及修订交给对应 worker，在受信上下文中固定版本。重投核对原请求、参数和修订。同一请求改用新修订须拒绝。撤回与重连按有效快照核对，不能复活已下线的成员。
 
-动态登记仅更新实际可用来源。OIS 另核对[托管申请或创造者维护的发布关系](service.md#managed-publication)和成员授权，不能把新增的 Action 自动加入旧清单列出的成员范围。
+动态登记仅更新实际可用来源。OIS 另核对[托管申请或普通 Service 的发布关系](service.md#managed-publication)和成员授权，不能把新增的 Action 自动加入旧清单列出的成员范围。
 
 ## 协商与恢复
 

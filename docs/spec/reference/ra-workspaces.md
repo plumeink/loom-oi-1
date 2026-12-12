@@ -95,11 +95,14 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 ## RA 选择、去重和 Run
 
+[RA HOME 的文件视图](remote-agent.md)供显式启用的文件维护或脚本使用，不列入项目工作区候选，也不自动装配为 Agent 的管理工具。Workspace 中的同名 `agent.yaml` 只属于项目。Agent 调整自身用 RA 内置工具，管理 RA 选获授权的 `remote-agent` Service。
+
+
 1. **只同步一次。** RA 的 OI 连接端按 OIS 的持久 `instance_id` 与 `service_id` 识别一份 Service。多个地址或多次发现不重复登记，权限仍以本次连接的实际消费身份为准。工作区管理、工作区执行和其他 Service 的用途互斥。内置 `oic` 管理入口独立授权，不作为工作区管理或执行入口。按可信来源和声明分发，不能按名称猜测。已识别的工作区入口若对应插件关闭、声明冲突或不支持其版本，则禁用并提示原因，不得降级为普通工具。普通 Service 的未知扩展声明不影响其已有成员调用。
 2. **在获授范围内选择。** Agent 默认允许选择全部已接入且获授权的工作区（含以后新增），也可限制为指定集合或禁用。普通 Service 默认手动选择。明确要求安装后使用时，可按预授权或有权者合并确认的成员范围更新目标 Agent 的允许集合，只自动选入发起 Session，保留默认选择。管理权限另授，Agent 默认关闭管理能力，显式获授后还需在该 Session 启用。Agent 可在允许范围内设置多个默认工作区和多个默认普通 Service。Session 创建时未指定的集合继承当时默认值，显式空集表示不选。此后可在 Agent 获授范围内分别增减，修改时未提交的集合保持原值。默认值变化和新增项目不追改已有 Session。无需主工作区。已选项离线时保留选择并标记不可用，新 Session 不得借默认值选入失效项。
 3. **先按来源核对，再命名。** 比较同一 OIS、Host、App 实例、Action、实际执行范围以及等价的有效权限。全部一致才去重，同时经普通 Service 与已选工作区提供时保留工作区入口。不同范围、不同权限或无法证明等价的来源分别保留，不扩大权限。工作区工具使用 `{workspace_alias}_{action}`，普通工具使用 `{service}_{action}`，`service` 默认取 Service ID，可指定稳定别名。`action` 取实际发布名，去重时仍核对底层来源。别名独立于显示名，冲突必须由用户明确解决，不能自动改名、合并异源工具或切换既有目标。
 4. **按 Run 装配。** 基础工具默认支持 direct 和 Code Mode，可调为仅 Code Mode。工作区扩展成员和普通 Service 默认通过 `search_tools` 查找后在 Code Mode 调用。两种方式共用同一工具身份、来源与授权。Run 启动时固定当次选择、成员、来源和绑定修订。授权整个工作区时自动包含其新增的获授成员，按成员授权时不扩大范围。普通目录同步不改写进行中的调用。撤权立即阻断后续派发。
-   - 默认下个 Run 读取新选择。需要在当前 Run 使用已获准且已接入的变化时，由 RA 的 `refresh_tools()` 重新核验并刷新。成功后从同一 Run 的下一次 ModelCall 使用新目录。旧调用与回执沿原绑定完成。刷新不授予权限、不替换同名来源、不改其他 Session。见[Windows Browser 联验](packages.md#browser)。
+   - 默认下个 Run 读取新选择。需要在当前 Run 使用已获准且已接入的变化时，由 RA 的 `refresh_context({"scopes":["tools"]})` 重新核验并刷新。成功后从同一 Run 的下一次 ModelCall 使用新目录。旧调用与回执沿原绑定完成。刷新不授予权限、不替换同名来源、不改其他 Session。见[Windows Browser 联验](packages.md#browser)。
 5. **逐次核验。** RA 的 Workspace 插件把所选项目关联到已获授的 Service、成员、预期来源与绑定修订，模型只填业务参数。OIS 核验调用方、访问授权、成员和实际绑定，OIC 复核目标实例与执行范围。项目约束由管理 App 在组合和更新成员时核实，执行 App 按其配置落实。失配时拒绝调用，不能换项目、换默认 OIS 或改用另一个 Service。用 `call_id`、原来源和工作区绑定关联 RA ToolCall 与回执。结果未知时仅在执行方明确支持查询或幂等重交时恢复，其他情况保留未知状态。
 6. **句柄不能跨范围复用。** `exec_command` 返回的进程句柄属于原实例、工作区和执行身份。`write_stdin` 复核归属，进程退出或 worker 重启后报告原句柄已结束或失效。终端句柄、RA Session ID 和工作区 ID 相互独立。
 
