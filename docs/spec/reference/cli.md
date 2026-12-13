@@ -229,7 +229,8 @@ oic call project-docs.read_file --input '{"path":"README.md"}' --connection offi
 | `oic describe <service[.action]>` | 查看 Service 或特定成员的说明、输入输出契约、可用性和获准查看的固定来源。 |
 | `oic call <service.action> --input <input>` | 按已核验的连接和成员发起调用，返回请求标识与可确认的进展或结果。 |
 | `oic listen <service.event>` | 前台接收获准事件，退出时结束本次监听。设备端复用现有 OIC 通道，不需要为每个 App 新建 SSE 连接。 |
-| `oic subscriptions`、`oic subscribe <file>`、`oic unsubscribe <id>` | 依据订阅定义建立持久关系，查询有效目标、修订、处理进度与缺口，或取消指定关系。CLI 退出不撤销持久订阅。 |
+| `oic subscriptions` | `items` 列出本 OIC 创建的持久 Action 绑定。`app_subscriptions` 列出同一通道内、本 OIC 获准查看的各 App 运行时订阅与临时监听，含 worker、Service、事件和当前状态。 |
+| `oic subscribe <file>`、`oic unsubscribe <id>` | 建立或取消持久 Action 绑定。CLI 退出不撤销持久绑定。运行时订阅由所属 worker 退订，管理员也可用 `ois delete app-subscriptions <id>` 清理。 |
 | `oic request <id>`、`oic cancel <id>` | 核对原调用或请求取消。受理取消、确认停止与实际操作结果分别显示。原结果未知时先核对，不能自动新建请求重试。 |
 
 <a id="ois-cli"></a>
@@ -256,7 +257,7 @@ oic call project-docs.read_file --input '{"path":"README.md"}' --connection offi
 | 命令 | 用途 |
 | --- | --- |
 | `ois get <resource>`、`ois describe <resource> <id>` | 列出有权查看的资源或核查单项配置、来源、状态和修订。 |
-| `ois apply -f <file>`、`ois delete <resource> <id>` | 仅用于可写定义，检查修订、引用及管理归属。不得覆盖其他应用托管的 Service。删除前可预览影响范围。 |
+| `ois apply -f <file>`、`ois delete <resource> <id>` | `apply` 仅用于可写定义，检查修订、引用及管理归属。不得覆盖其他应用托管的 Service。`delete` 也支持清理运行时订阅，可先用 `--dry-run` 验证。 |
 | `ois invite` | 创建有期限、限定目标和授权范围的接入邀请，供无头设备或自动化引导使用。 |
 | `ois approve <pairing-id>`、`ois reject <pairing-id>` | 不使用浏览器时，管理员也能核对设备、配对码和申请范围，再明确批准或拒绝。 |
 | `ois revoke <grant-id>` | 撤销已生效授权，后续请求重新核验。对已发出的操作仍须核对原执行状态。 |
@@ -267,6 +268,7 @@ oic call project-docs.read_file --input '{"path":"README.md"}' --connection offi
 | --- | --- |
 | `hosts`、`apps`、`actions`、`events` | 核查设备、已登记实例、Action 与 Event 成员。登记由宿主上报。查一条事实的处理过程用 `trace`。 |
 | `channels`、`services`、`subscriptions` | 显式管理获准维护的通道、发布和订阅定义。配对自动建通道，托管规则自动维护相应发布关系，日常接入不要求逐项 `apply`。 |
+| `app-subscriptions` | 管理员用 `ois get app-subscriptions [--limit 1..200] [--cursor <id>]` 分页列出运行时订阅，`describe` 查看来源、授权匹配和最近投递，`delete` 删除指定订阅。详见 [管理接口](ois-api.md#2-管理路由)。 |
 | `pairings`、`grants` | 核对待确认申请与有效授权。使用专门的批准、拒绝或撤销操作。 |
 | `requests`、`instances` | 核对请求状态和部署中的运行实例。处理记录及归属由协议维护，不能通过配置修改终态、指派 Pod 或伪造回执。 |
 

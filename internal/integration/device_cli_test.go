@@ -130,6 +130,10 @@ services:
 		return obj
 	}
 	id := listen("listen", "wechat.message")["listener_id"].(string)
+	listed := run("subscriptions")
+	if members := listed["app_subscriptions"].([]any); len(members) != 1 || members[0].(map[string]any)["app"] != "oic" || len(listed["items"].([]any)) != 1 {
+		t.Fatalf("expected both listener and persistent binding: %v", listed)
+	}
 	req := protocol.ID("test_")
 	call := func() map[string]any {
 		return run("call", "wechat.publish", "--input", `{"id":"single-message"}`, "--request-id", req)
@@ -156,6 +160,9 @@ services:
 		}
 	}
 	listen("close", id)
+	if members := run("subscriptions")["app_subscriptions"].([]any); len(members) != 0 {
+		t.Fatalf("closed listener still listed: %v", members)
+	}
 	for deadline := time.Now().Add(6 * time.Second); ; {
 		b, e := os.ReadFile(target)
 		if e == nil && string(b) == "817" {

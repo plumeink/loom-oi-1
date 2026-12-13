@@ -2,6 +2,7 @@ package ois
 
 import (
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -91,6 +92,7 @@ func (s *Server) openShared(ctx context.Context) error {
 		"CREATE TABLE IF NOT EXISTS loom_ois_mcp(ns TEXT NOT NULL,id TEXT NOT NULL,service TEXT NOT NULL,identity TEXT NOT NULL,initialized INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(ns,id))",
 		"CREATE TABLE IF NOT EXISTS loom_ois_mcp_work(ns TEXT NOT NULL,sid TEXT NOT NULL,request_id TEXT NOT NULL,attempt TEXT NOT NULL,cancelled INTEGER NOT NULL DEFAULT 0,expires BIGINT NOT NULL,PRIMARY KEY(ns,sid,request_id))",
 		"CREATE TABLE IF NOT EXISTS loom_ois_event_head(ns TEXT PRIMARY KEY,seq BIGINT NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS loom_ois_replay(ns TEXT NOT NULL,subscription TEXT NOT NULL,after_seq BIGINT NOT NULL,through_seq BIGINT NOT NULL,PRIMARY KEY(ns,subscription))",
 		"CREATE TABLE IF NOT EXISTS loom_ois_events(ns TEXT NOT NULL,seq BIGINT NOT NULL,source TEXT NOT NULL,event_id TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(ns,seq))",
 		"CREATE INDEX IF NOT EXISTS loom_ois_by_source ON loom_ois_events(ns,source,seq)",
 		"CREATE INDEX IF NOT EXISTS loom_ois_event_ref ON loom_ois_events(ns,event_id)",
@@ -123,6 +125,12 @@ func (s *Server) openShared(ctx context.Context) error {
 // saveLocked compares the authoritative revision. A stale administrative
 // writer cannot replace a newer grant, device identity or service definition.
 func (s *Server) saveLocked(next persisted) error {
+	return s.saveCatalogLocked(next, nil)
+}
+
+// A subscription's starting cursor, replay and registration share a commit.
+// Publishers lock the same revision for reading before staging live events.
+func (s *Server) saveCatalogLocked(next persisted, prepare func(context.Context, *sql.Tx) error) error {
 	if s.native == nil {
 		return writeState(s.cfg.Server.DataFile, next)
 	}
@@ -137,11 +145,24 @@ func (s *Server) saveLocked(next persisted) error {
 			delete(next.HostPairings, id)
 		}
 	}
+	tx, err := store.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if prepare != nil {
+		if err := s.lockCatalog(ctx, tx, true); err != nil {
+			return err
+		}
+		if err := prepare(ctx, tx); err != nil {
+			return err
+		}
+	}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
-	res, err := store.DB.ExecContext(ctx, "UPDATE loom_ois_catalog SET body=$1,revision=revision+1 WHERE ns=$2 AND revision=$3", string(data), store.Namespace, s.revision)
+	res, err := tx.ExecContext(ctx, "UPDATE loom_ois_catalog SET body=$1,revision=revision+1 WHERE ns=$2 AND revision=$3", string(data), store.Namespace, s.revision)
 	if err != nil {
 		return err
 	}
@@ -152,8 +173,36 @@ func (s *Server) saveLocked(next persisted) error {
 	if rows != 1 {
 		return errors.New("OIS catalog revision changed; reload before retry")
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	s.revision++
 	s.hostPairings = next.HostPairings
+	return nil
+}
+
+func (s *Server) lockCatalog(ctx context.Context, tx *sql.Tx, write bool) error {
+	store := s.native.store
+	q := "SELECT revision FROM loom_ois_catalog WHERE ns=$1"
+	if store.Postgres() {
+		if write {
+			q += " FOR UPDATE"
+		} else {
+			q += " FOR SHARE"
+		}
+	} else {
+		// Both publication and registration write in this transaction.
+		// Acquire SQLite's writer lock first to avoid a deferred read
+		// snapshot that cannot be upgraded after another replica writes.
+		q = "UPDATE loom_ois_catalog SET revision=revision WHERE ns=$1 RETURNING revision"
+	}
+	var revision int64
+	if err := tx.QueryRowContext(ctx, q, store.Namespace).Scan(&revision); err != nil {
+		return err
+	}
+	if revision != s.revision {
+		return errors.New("OIS catalog revision changed")
+	}
 	return nil
 }
 func (s *Server) refreshSharedLocked(ctx context.Context) error {

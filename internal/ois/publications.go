@@ -214,6 +214,24 @@ func aggregatePublication(channel string, cfg Channel, a protocol.AppInfo, p pro
 	return p.ID, h, svc
 }
 
+func workerInApp(app protocol.AppInfo, id string) bool {
+	return app.App != "" && (app.WorkerIDs == nil || slices.Contains(app.WorkerIDs, id))
+}
+
+func (s *Server) workerRegisteredLocked(channel, app, id string) bool {
+	// CLI listeners belong to the connection even if the management App
+	// isn't published. Their lifetime ends at the next fresh connection.
+	if app == "oic" {
+		return true
+	}
+	for _, a := range s.snapshots[channel].Apps {
+		if a.App == app {
+			return workerInApp(a, id)
+		}
+	}
+	return false
+}
+
 // A registration can maintain only its own explicitly approved names.
 // Interrupted links keep the definition, a complete withdrawal removes it.
 func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps []protocol.AppInfo, owner storage.Ownership) error {
@@ -259,6 +277,22 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 	index := make(map[string]protocol.AppInfo, len(apps))
 	for _, a := range apps {
 		index[a.App] = a
+	}
+	// Commit withdrawals together with the new catalog. A link outage
+	// alone says nothing about the lifetime of an App's workers.
+	if c := s.live[channel]; c != nil {
+		for id, sub := range s.state.AppSubscriptions {
+			if sub.Channel != channel {
+				continue
+			}
+			active := workerInApp(index[sub.App], sub.Worker)
+			if sub.App == "oic" {
+				active = c.registered
+			}
+			if !active {
+				delete(edit().AppSubscriptions, id)
+			}
+		}
 	}
 	for _, a := range apps {
 		manager := consider(publicationFor(channel, cfg, a))

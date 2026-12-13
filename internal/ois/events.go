@@ -88,13 +88,15 @@ func (s *Server) bindEventLocked(sub ActionSubscription) (EventSource, Source, s
 }
 
 type localJob struct {
-	Relay        *relayScope `json:"relay,omitempty"`
-	EventID      string      `json:"event_id,omitempty"`
-	Request      execRequest `json:"request"`
-	Subscription string      `json:"subscription,omitempty"`
-	Revision     string      `json:"revision"`
-	Source       EventSource `json:"source,omitempty"`
-	Missing      string      `json:"missing,omitempty"`
+	Relay          *relayScope `json:"relay,omitempty"`
+	EventID        string      `json:"event_id,omitempty"`
+	Cursor         string      `json:"cursor,omitempty"`
+	PreviousCursor string      `json:"previous_cursor,omitempty"`
+	Request        execRequest `json:"request"`
+	Subscription   string      `json:"subscription,omitempty"`
+	Revision       string      `json:"revision"`
+	Source         EventSource `json:"source,omitempty"`
+	Missing        string      `json:"missing,omitempty"`
 }
 
 func (s *Server) queueLocal(ctx context.Context, tx *sql.Tx, job localJob, principal, id string) (string, error) {
@@ -157,6 +159,9 @@ func (s *Server) publishEvent(ctx context.Context, c *connection, channel, host 
 		return fail("UNAVAILABLE", "cannot persist event")
 	}
 	defer tx.Rollback()
+	if err = s.lockCatalog(ctx, tx, false); err != nil {
+		return fail("UNAVAILABLE", "catalog changed; retry publication with the same event ID")
+	}
 	if c != nil {
 		if err = store.CheckOwner(ctx, tx, c.ownership); err != nil {
 			return fail("OWNERSHIP_CHANGED", "event owner changed")
@@ -233,6 +238,9 @@ func (s *Server) executeLocal(ctx context.Context, w storage.Work) (string, outc
 		return reject("INVALID_REQUEST", "bad internal dispatch")
 	}
 	if !time.Now().Before(*w.Command.Deadline) {
+		if w.Redelivery {
+			return reject("CALL_RESULT_UNKNOWN", "event delivery was not confirmed before expiry")
+		}
 		return reject("DEADLINE_EXCEEDED", "delivery expired before dispatch")
 	}
 	if job.EventID != "" {

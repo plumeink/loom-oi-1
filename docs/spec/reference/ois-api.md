@@ -50,7 +50,7 @@ Service 的 `access.require_https` 默认 `false`，与 Token 开关独立。设
 - HTTP JSON 请求正文和 OIC WebSocket 入站消息的上限分别为 1 MiB。一次正文或消息只接受一个 JSON 值；WebSocket 使用文本消息。
 - 通道、Host、App、Action、Service 和成员发布名（包括旧 Tool、vMCP ID）的配置标识匹配 `[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`。
 - 管理 PUT 与 REST 执行外层拒绝未知字段。`arguments`、`input_schema` 等对象内部不按这个规则限制键名；OIS 不用 Tool Schema 对业务输入做严格类型门禁。
-- 管理列表通常返回 `{"items": [...]}`，详情直接返回资源对象。无分页接口。
+- 管理列表通常返回 `{"items": [...]}`，详情直接返回资源对象。分页参数见各资源说明。
 - JSON 错误通常为下列结构；没有分配调用标识时省略 `call_id`。不支持的方法可能仅返回空正文 `405`，未知路由也可能使用 HTTP 默认 `404`。
 
 ```json
@@ -84,12 +84,22 @@ Service 的 `access.require_https` 默认 `false`，与 Token 开关独立。设
 | GET | `/api/v1/actions` | Action 列表；可用 `host_id`、`channel`、`app` 查询参数组合做精确筛选 |
 | GET | `/api/v1/services` | Service 列表及其有序成员、访问和发布配置 |
 | GET、PUT、DELETE | `/api/v1/services/{id}` | 读取、创建、完整替换或删除 Service。见 [Service 请求示例](service.md) |
+| GET | `/api/v1/subscriptions` | 持久 Action 绑定列表 |
+| GET、PUT、DELETE | `/api/v1/subscriptions/{id}` | 读取、创建、替换或删除持久 Action 绑定 |
+| GET | `/api/v1/app-subscriptions` | App 运行时订阅，支持按 `channel`、`app` 精确筛选。按 ID 升序返回，`limit` 为 1–200，默认 100。将返回的 `next_cursor` 作为下一页的 `cursor`，从该 ID 之后继续。 |
+| GET、DELETE | `/api/v1/app-subscriptions/{id}` | 读取或删除单条运行时订阅，包括断开连接的 worker。删除支持 `?dry_run=true`，不修改持久 Action 绑定。 |
 | GET | `/api/v1/tools` | 兼容管理的全局 Tool 列表 |
 | GET、PUT、DELETE | `/api/v1/tools/{tool_name}` | Tool 详情、创建/替换、删除 |
 | GET | `/api/v1/vmcps` | 兼容管理的 vMCP 列表 |
 | GET、PUT、DELETE | `/api/v1/vmcps/{vmcp_id}` | vMCP 详情、创建/替换、删除 |
 
 没有 App 详情独立路由、远程 `load/unload`、Host/Action 写接口或任意 Action 直调接口。App 的加载和卸载由对应机器的 OIC CLI 完成。
+
+`app-subscriptions` 只允许通过 HTTPS 或回环地址使用管理员身份访问。未设置管理凭据时需提供本机配对密钥。运行时订阅只能由消费方建立，管理接口不接受 PUT。删除后新事件不再投给该订阅，已发出的事件无法撤回，worker 也可重新订阅。删除通道或修改 `expected_host_id` 会清除该通道作为来源或接收方的运行时订阅。仅轮换凭据会保留订阅。
+
+每条记录含 `id`、`channel`、`app`、`worker`、`service`、`event`、固定 `source`、`created_at`（未知为 `null`）和登记时的身份短指纹 `principal_fingerprint`。`source_matches` 表示当前发布仍指向原来源，`principal_matches` 表示现有凭据与登记时一致。成功轮换凭据后，`principal_matches` 可以为假，`active` 仍可为真。`active` 取决于通道在线、worker 登记有效、来源一致且当前授权有效。检查连接时可单独查看 `channel_online` 和 `worker_registered`。
+
+`last_delivery` 按发布位置选取最近一条投递，返回 `event_ref`、`position`、`status` 和可用的 `request_id`、`code`。没有投递记录时为 `null`。该视图不返回事件正文、worker 结果、错误原文或完整凭据摘要。
 
 ### 2.1 创建、替换和持久化
 

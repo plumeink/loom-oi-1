@@ -76,6 +76,9 @@ type ServiceDeclaration struct {
 }
 
 type AppInfo struct {
+	// Process hosts send the complete live set (including []). Embedded
+	// clients without process workers may omit it and manage logical IDs.
+	WorkerIDs    []string            `json:"worker_ids,omitzero"`
 	Publications []Publication       `json:"publications,omitempty"`
 	Metadata     map[string]any      `json:"metadata,omitempty"`
 	Service      *ServiceDeclaration `json:"service,omitempty"`
@@ -117,6 +120,8 @@ type Frame struct {
 	Connection       string            `json:"connection,omitempty"`
 	WorkerID         string            `json:"worker_id,omitempty"`
 	SubscriptionID   string            `json:"subscription_id,omitempty"`
+	Cursor           string            `json:"cursor,omitempty"`
+	PreviousCursor   string            `json:"previous_cursor,omitempty"`
 	ExpectedRevision string            `json:"expected_revision,omitempty"`
 	PublishedApps    map[string]string `json:"published_apps,omitempty"`
 	Published        []string          `json:"published,omitempty"`

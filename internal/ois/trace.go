@@ -39,6 +39,14 @@ func traceRecord(r storage.RequestRecord) map[string]any {
 			Children []localReceipt  `json:"local_calls"`
 		}
 		row["status"] = r.Receipt.Status
+		if workerDelivery(e) {
+			switch r.Receipt.Status {
+			case "unknown":
+				row["status"] = "delivered_unconfirmed"
+			case "failed":
+				row["status"] = "rejected"
+			}
+		}
 		row["receipt_id"] = r.Receipt.MessageID
 		if json.Unmarshal(r.Receipt.Payload, &receipt) == nil {
 			if receipt.Call != "" {

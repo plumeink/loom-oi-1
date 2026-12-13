@@ -85,6 +85,7 @@ type Host struct {
 	mu              sync.RWMutex
 	lifecycle       sync.Mutex
 	registration    sync.Mutex
+	registered      chan struct{}
 	apps            map[string]*loadedApp
 	records         map[string]loadRecord
 	device          deviceState
@@ -108,6 +109,7 @@ func New(configPath string) (*Host, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Host{reloadLinks: make(chan chan error), peers: map[string]*connection{}, linkErrors: map[string]string{}, config: c, configPath: abs, apps: map[string]*loadedApp{}, records: map[string]loadRecord{}, calls: map[string]*callRecord{}, ctx: ctx, cancel: cancel}
+	h.registered = make(chan struct{})
 	if err = h.openDevice(); err != nil {
 		cancel()
 		return nil, err
@@ -527,6 +529,13 @@ func (h *Host) registrationLocked(formats []string) protocol.Frame {
 			}
 		}
 		info := protocol.AppInfo{App: s.App, Package: s.Package, Ready: s.Ready, Actions: s.Actions, Service: a.spec.definition.Service, Metadata: a.spec.definition.Metadata}
+		info.WorkerIDs = make([]string, 0, len(a.workers))
+		for _, w := range a.workers {
+			if w.alive.Load() {
+				info.WorkerIDs = append(info.WorkerIDs, w.identity)
+			}
+		}
+		slices.Sort(info.WorkerIDs)
 		if info.Service != nil {
 			request := *info.Service
 			request.AutoPublish = true
@@ -589,6 +598,8 @@ func (h *Host) registerPeer(p *connection) {
 		p.confirmed = snapshot
 		p.published = ack.PublishedApps
 		h.refreshRegisteredLocked()
+		close(h.registered)
+		h.registered = make(chan struct{})
 		close(p.notify)
 		p.notify = make(chan struct{})
 	}); err != nil {

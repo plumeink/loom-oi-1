@@ -1,6 +1,6 @@
 # OIApp v2 事件扩展
 
-**目标设计，待实现与验收。** 当前 OIC 按 [v1 清单和 worker 协议](app-runtime.md)加载应用。下文的 v2 清单用于设计和联调，不能直接交给只支持 v1 的 OIC。
+本文区分[已实现的运行时订阅协议](#worker-delivery)与下文的扩展设计。原有 Action 见 [v1 清单和 worker 协议](app-runtime.md)。
 
 ## 什么时候需要改 App
 
@@ -75,6 +75,33 @@ SDK 可以为原有的 Action 注册提供 `action` 辅助方法。`publish`、`
 主动调用指明 Service、已发布成员名和参数。OIC 核实发起实例，OIS 按该实例获准的消费身份校验绑定。调用回执只完成原请求，发起者无需订阅结果。调用 OCR 的权限与读取指定原件的权限分别校验。等待期间 SDK 或 worker 继续处理其他输入、回执和取消。[调用往返与失败语义](../architecture/host-events.md)
 
 执行器代原调用者组合多个工具时，须额外核验[受限委托](ois-access.md#delegation)。普通主动调用继续使用实例自己的身份。
+
+<a id="worker-delivery"></a>
+
+## 运行时订阅与恢复
+
+每条通道最多登记 1,024 份运行时订阅。进程型 OIC 随完整 App 快照上报 `worker_ids`，空列表表示进程已全部退出。App 卸载、进程退出或替换时，OIS 清除对应的订阅。短暂断线保留订阅，重连时按实际进程核对。命令行临时监听随连接替换失效。嵌入式 SDK 未提供进程列表时自行管理逻辑 worker 和退订。
+
+登记、投递入队和每次重投均校验当前 `app_consumers` 授权及事件来源。凭据轮换后，仍能访问原事件的订阅自动继续。撤权或改绑来源会拒绝投递。登记时的身份摘要仅用于审计。[管理员可查询和删除运行时订阅](ois-api.md)。
+
+### 订阅方如何接续
+
+1. worker 发送 `{"type":"subscribe","call_id":"listen-1","service":"wechat","event":"message_received"}`。OIC 补齐实例、worker 和请求身份。首次订阅从该来源当前的位置开始，成功结果含 `subscription_id`、`active` 和初始 `cursor`。重试同一次登记沿用请求 ID，OIS 返回原订阅和起点。
+2. `event` 帧含 `event_id`、`subscription_id`、`call_id`、`previous_cursor`、`cursor` 和 `payload`。先按 `event_id` 将事件幂等落盘，再以本次 `call_id` 返回 `result`。重复帧也要确认。可先持久化到本地收件箱，随后异步处理业务。每次重投使用新的 `call_id`。
+3. 允许并行和乱序。仅在 `previous_cursor` 等于已保存位置时推进到 `cursor`，再依次合并已持久化的后续位置。收到较晚的帧不能跳过缺口。订阅前就应准备好接收回调，首帧可能与登记回执交错。
+4. 新进程或需要补缺时，用新登记请求附带已连续落盘的 `cursor`。仍在使用旧订阅时先退订，避免并行消费两份订阅。游标绑定部署、接收通道与 Host、App、Service、事件及发布来源，覆盖范围不含短期密钥和进程 ID。篡改或跨范围使用会返回 `INVALID_CURSOR`。接收方应保存初始游标，以便首条事件丢失时也能补投。
+5. OIS 在登记事务中固定回放上界，后台分批补投区间 `(cursor, 上界]`。每批的投递任务与回放进度一起提交。上界后的发布由实时路径处理。重放会再次送达部分已处理事件，订阅方须沿用原有去重记录。
+
+### 确认与超时
+
+运行时事件采用有期限的至少一次投递。`server.request_timeout_ms` 限定每份投递的总窗口，等待单次确认约占四分之一。同一连接上任一次尝试的迟到确认在投递结束前仍有效。断线、失去确认或实例故障后，当前通道所有者可在租约到期后继续派发。超过总窗口需用游标恢复。该重试仅覆盖 worker 事件，普通 Action 和持久 Action 绑定仍使用单次执行保护。
+
+| 投递状态 | 含义 |
+| --- | --- |
+| `unconfirmed` | 已进入派发阶段，尚无最终回执 |
+| `succeeded` | 收到成功确认 |
+| `delivered_unconfirmed` | 派发后结果未知，不能断言消费失败 |
+| `rejected` | 授权或目标校验失败、派发前已过期，或 worker 明确拒绝。具体原因见 `code` |
 
 <a id="dynamic-actions"></a>
 

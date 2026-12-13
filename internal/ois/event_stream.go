@@ -19,6 +19,19 @@ func (s *Server) originLocked(src EventSource) string {
 	return storage.Digest(src.Channel, s.state.Channels[src.Channel].ExpectedHostID, src.App, src.Event)
 }
 
+func (s *Server) eventCursor(binding string, seq int64) string {
+	pos := binary.BigEndian.AppendUint64(nil, uint64(seq))
+	return base64.RawURLEncoding.EncodeToString(append(pos, s.catalogMAC(binding, pos)...))
+}
+
+func (s *Server) readEventCursor(binding, cursor string) (int64, bool) {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(cursor)
+	if err != nil || len(raw) != 40 || !hmac.Equal(s.catalogMAC(binding, raw[:8]), raw[8:]) {
+		return 0, false
+	}
+	return int64(binary.BigEndian.Uint64(raw[:8])), true
+}
+
 // Cursors are scoped to this deployment, credential, publication and source.
 // A fresh subscription starts at the current head instead of exposing history.
 func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
@@ -46,12 +59,12 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var seq int64
 	if last := r.Header.Get("Last-Event-ID"); last != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(last)
-		if err != nil || len(raw) != 40 || !hmac.Equal(s.catalogMAC(binding, raw[:8]), raw[8:]) {
+		var valid bool
+		seq, valid = s.readEventCursor(binding, last)
+		if !valid {
 			fail(400, "INVALID_CURSOR", "invalid event cursor")
 			return
 		}
-		seq = int64(binary.BigEndian.Uint64(raw[:8]))
 	} else if err := store.DB.QueryRowContext(ctx, "SELECT seq FROM loom_ois_event_head WHERE ns=$1", store.Namespace).Scan(&seq); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		fail(503, "UNAVAILABLE", "event position unavailable")
 		return
@@ -93,8 +106,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		pos := binary.BigEndian.AppendUint64(nil, uint64(next))
-		cursor := base64.RawURLEncoding.EncodeToString(append(pos, s.catalogMAC(binding, pos)...))
+		cursor := s.eventCursor(binding, next)
 		_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
 		if _, err = fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", cursor, event, body); err != nil || controller.Flush() != nil {
 			return

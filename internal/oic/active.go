@@ -11,11 +11,14 @@ import (
 // Worker-supplied identity, channel and credentials are never forwarded. This
 // lookup also excludes processes left behind by an unload or replacement.
 func (h *Host) handleWorkerRequest(w *worker, f protocol.Frame) protocol.Frame {
+	ctx, cancel := context.WithTimeout(h.ctx, time.Minute)
+	defer cancel()
 	// A worker may issue register_actions immediately after ready. Host loading
 	// publishes the instance atomically, possibly just after this read.
 	app := ""
 	for i := 0; ; i++ {
 		h.mu.RLock()
+		app = ""
 		for id, a := range h.apps {
 			for _, runtime := range a.workers {
 				if runtime == w {
@@ -27,7 +30,24 @@ func (h *Host) handleWorkerRequest(w *worker, f protocol.Frame) protocol.Frame {
 				break
 			}
 		}
-		if app != "" || i >= 100 || !w.alive.Load() || h.closed {
+		if !w.alive.Load() || h.closed {
+			h.mu.RUnlock()
+			return workerError(f.CallID, "FORBIDDEN", "inactive App")
+		}
+		// A startup subscription can precede both the initial link and
+		// the registration ACK. Wait for the exact instance on its link.
+		if f.Type == "subscribe" && f.ParentCallID == "" && h.awaitingRegistrationLocked(app, f.Connection) {
+			notify := h.registered
+			h.mu.RUnlock()
+			select {
+			case <-notify:
+				continue
+			case <-w.done:
+			case <-ctx.Done():
+			}
+			return workerError(f.CallID, "CHANNEL_UNAVAILABLE", "App registration unavailable")
+		}
+		if app != "" || i >= 100 {
 			break
 		}
 		h.mu.RUnlock()
@@ -71,8 +91,6 @@ func (h *Host) handleWorkerRequest(w *worker, f protocol.Frame) protocol.Frame {
 	if app == "" || id == "" || len(id) > 200 || ((f.ParentCallID != "" || f.Target == "caller") && !validParent) {
 		return workerError(id, "FORBIDDEN", "inactive App or parent call")
 	}
-	ctx, cancel := context.WithTimeout(h.ctx, time.Minute)
-	defer cancel()
 	if peer != nil {
 		ctx = context.WithValue(ctx, originKey{}, peer)
 	}
@@ -117,6 +135,16 @@ func (h *Host) handleWorkerRequest(w *worker, f protocol.Frame) protocol.Frame {
 		return workerError(id, "CALL_RESULT_UNKNOWN", "connection lost or call expired")
 	}
 	return protocol.Frame{Type: "result", CallID: id, Result: reply.Result, ResultFormat: reply.ResultFormat}
+}
+
+func (h *Host) awaitingRegistrationLocked(app, connection string) bool {
+	p, err := h.linkConfigLocked().profile(connection)
+	if err != nil || p.Paused || (app != "" && !p.allows(app, "")) {
+		return false
+	}
+	peer := h.peers[p.Name]
+	a := h.apps[app]
+	return peer == nil || a == nil || peer.confirmed[app] != (appSnapshot{a, a.publication})
 }
 
 // Delivery is pinned to the worker that subscribed. An instance restart

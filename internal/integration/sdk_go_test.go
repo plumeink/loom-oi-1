@@ -97,14 +97,15 @@ services:
 	if _, err = s.Call(ctx, "bridge", "call3", "other", "echo", src, "", payload); err == nil {
 		t.Fatal("accepted ungranted service")
 	}
-	sub, err := s.Subscribe(ctx, "bridge", "embedded-worker", "sub1", "echo", "changed")
+	sub, err := s.Subscribe(ctx, "bridge", "embedded-worker", "sub1", "echo", "changed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var subscription struct {
-		ID string `json:"subscription_id"`
+		ID     string `json:"subscription_id"`
+		Cursor string `json:"cursor"`
 	}
-	if json.Unmarshal(sub.Result, &subscription) != nil || subscription.ID == "" {
+	if json.Unmarshal(sub.Result, &subscription) != nil || subscription.ID == "" || subscription.Cursor == "" {
 		t.Fatalf("subscription: %s", sub.Result)
 	}
 	if _, err = s.Publish(ctx, "bridge", "changed", "event1", payload); err != nil {
@@ -112,9 +113,10 @@ services:
 	}
 	select {
 	case f := <-events:
-		if f.SubscriptionID != subscription.ID || f.Event != "changed" || f.WorkerID != "embedded-worker" || f.Payload["value"] != "accepted" {
+		if f.SubscriptionID != subscription.ID || f.Event != "changed" || f.WorkerID != "embedded-worker" || f.Payload["value"] != "accepted" || f.PreviousCursor != subscription.Cursor || f.Cursor == "" {
 			t.Fatalf("event: %+v", f)
 		}
+		subscription.Cursor = f.Cursor
 	case err := <-finished:
 		t.Fatal(err)
 	case <-ctx.Done():
@@ -122,6 +124,20 @@ services:
 	}
 	if _, err = s.Unsubscribe(ctx, "bridge", "embedded-worker", subscription.ID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err = s.Publish(ctx, "bridge", "changed", "event2", map[string]any{"value": "missed"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Subscribe(ctx, "bridge", "replacement", "sub2", "echo", "changed", subscription.Cursor); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case f := <-events:
+		if f.PreviousCursor != subscription.Cursor || f.Cursor == "" || f.Payload["value"] != "missed" || f.WorkerID != "replacement" {
+			t.Fatalf("replay: %+v", f)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 	register(nil)
 	if _, err = s.Call(ctx, "bridge", "call4", "echo", "echo", src, "", payload); err == nil {

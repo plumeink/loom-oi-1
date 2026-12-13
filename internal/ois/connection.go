@@ -248,6 +248,13 @@ func (c *connection) register(frame protocol.Frame) error {
 			return protocol.Err("INVALID_REQUEST", "App names must be valid and unique within the channel")
 		}
 		seen[app.App] = true
+		workers := make(map[string]bool)
+		for _, id := range app.WorkerIDs {
+			if !validID(id) || workers[id] {
+				return protocol.Err("INVALID_REQUEST", "worker IDs must be valid and unique within the App")
+			}
+			workers[id] = true
+		}
 		actions := make(map[string]bool)
 		for _, event := range app.Events {
 			if !validID(event.Name) || actions[event.Name] {

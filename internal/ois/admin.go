@@ -21,6 +21,21 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/"), "/")
+	if p[0] == "app-subscriptions" {
+		// Runtime records and delivery diagnostics need the same protection
+		// as trace data, even when the basic catalog is anonymous.
+		if !s.approvalAuth(w, r) {
+			return
+		}
+		if r.Method == http.MethodGet {
+			s.adminAppSubscriptions(w, r, p)
+			return
+		}
+		if r.Method != http.MethodDelete {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+	}
 	if r.Method == http.MethodGet {
 		if p[0] == "requests" || p[0] == "events" && len(p) > 1 {
 			if s.approvalAuth(w, r) {
@@ -37,7 +52,7 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		s.adminGet(w, r, p)
 		return
 	}
-	if len(p) != 2 || !validID(p[1]) || (p[0] != "channels" && p[0] != "tools" && p[0] != "vmcps" && p[0] != "services" && p[0] != "subscriptions") {
+	if len(p) != 2 || !validID(p[1]) || (p[0] != "channels" && p[0] != "tools" && p[0] != "vmcps" && p[0] != "services" && p[0] != "subscriptions" && p[0] != "app-subscriptions") {
 		writeError(w, 404, "", protocol.Err("NOT_FOUND", "management resource does not exist"))
 		return
 	}
@@ -85,6 +100,12 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch p[0] {
+	case "app-subscriptions":
+		if _, exists := next.AppSubscriptions[id]; !exists {
+			fail("NOT_FOUND", "App subscription not found")
+			return
+		}
+		delete(next.AppSubscriptions, id)
 	case "subscriptions":
 		_, exists := next.Subscriptions[id]
 		if r.Method == http.MethodDelete {
@@ -117,6 +138,15 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		if exists && (r.Method == http.MethodDelete || old.ExpectedHostID != ch.ExpectedHostID || old.CredentialEnv != ch.CredentialEnv) {
 			delete(next.HostTokens, id)
 			delete(next.Registrations, id)
+		}
+		// A reused channel ID must not transfer either side of a runtime
+		// subscription to another Host. Rotating keys keeps the same Host.
+		if r.Method == http.MethodDelete || old.ExpectedHostID != ch.ExpectedHostID {
+			for key, sub := range next.AppSubscriptions {
+				if sub.Channel == id || sub.Source.Channel == id {
+					delete(next.AppSubscriptions, key)
+				}
+			}
 		}
 		for sid, pub := range next.Published {
 			if pub.Channel == id && (r.Method == http.MethodDelete || !reflect.DeepEqual(ch, old)) {

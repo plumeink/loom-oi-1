@@ -86,6 +86,13 @@ func TestInitAdminAndInvitation(t *testing.T) {
 		t.Fatal("invalid diagnostics")
 	}
 	must("get", "instances")
+	must("get", "app-subscriptions", "--limit", "1", "--cursor", "sub_example")
+	if _, err := run("delete", "app-subscriptions", "sub_example", "--dry-run"); !errors.Is(err, errNotFound) {
+		t.Fatalf("expected missing runtime subscription: %v", err)
+	}
+	if _, err := run("get", "instances", "--cursor", "sub_example"); err == nil {
+		t.Fatal("accepted cursor on collection without pagination")
+	}
 	spec := filepath.Join(root, "host.yaml")
 	if err = os.WriteFile(spec, []byte("kind: channels\nid: trial\nspec: {expected_host_id: test}\n"), 0600); err != nil {
 		t.Fatal(err)

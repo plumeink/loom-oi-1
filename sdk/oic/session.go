@@ -200,13 +200,13 @@ func (s *Session) Publish(ctx context.Context, app, event, id string, payload ma
 	return s.Request(ctx, Frame{Type: "publish", App: app, Event: event, EventID: id, ChildID: id, Payload: payload})
 }
 
-// Subscribe registers a delivery handler identity for a service event. Keep
-// worker and id stable when restoring the same logical subscription.
-func (s *Session) Subscribe(ctx context.Context, app, worker, id, service, event string) (Frame, error) {
+// Subscribe starts at the current head (empty cursor) or replays after a
+// committed cursor. Retry the same registration with the same worker and id.
+func (s *Session) Subscribe(ctx context.Context, app, worker, id, service, event, cursor string) (Frame, error) {
 	if worker == "" || id == "" {
 		return Frame{}, errors.New("worker and subscription request id required")
 	}
-	return s.Request(ctx, Frame{Type: "subscribe", App: app, WorkerID: worker, ChildID: id, Service: service, Event: event})
+	return s.Request(ctx, Frame{Type: "subscribe", App: app, WorkerID: worker, ChildID: id, Service: service, Event: event, Cursor: cursor})
 }
 
 // Unsubscribe uses the opaque subscription_id returned by Subscribe.

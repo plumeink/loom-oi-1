@@ -25,7 +25,7 @@ import (
 
 var commands = []string{"init", "start", "stop", "restart", "status", "logs", "doctor", "version", "help", "get", "describe", "apply", "delete", "invite", "approve", "reject", "revoke", "trace"}
 var writable = []string{"channels", "tools", "vmcps", "services", "subscriptions"}
-var resources = []string{"hosts", "channels", "apps", "actions", "events", "services", "subscriptions", "grants", "pairings", "requests", "instances", "tools", "vmcps"}
+var resources = []string{"hosts", "channels", "apps", "actions", "events", "services", "subscriptions", "app-subscriptions", "grants", "pairings", "requests", "instances", "tools", "vmcps"}
 
 type options struct {
 	config string
@@ -38,7 +38,7 @@ func parseCLI(argv []string) (options, error) {
 	for i := 0; i < len(argv); i++ {
 		a := argv[i]
 		switch a {
-		case "--config", "--input", "--output", "-f", "--limit":
+		case "--config", "--input", "--output", "-f", "--limit", "--cursor":
 			i++
 			if i == len(argv) || argv[i] == "" {
 				return o, fmt.Errorf("%s requires a value", a)
@@ -70,7 +70,8 @@ func parseCLI(argv []string) (options, error) {
 	for f := range o.flags {
 		allowed := map[string][]string{
 			"--foreground": {"start", "restart"}, "-f": {"apply"}, "--limit": {"get", "logs"},
-			"--input": {"approve", "invite"}, "--output": {"invite"}, "--dry-run": {"apply", "delete"},
+			"--cursor": {"get"},
+			"--input":  {"approve", "invite"}, "--output": {"invite"}, "--dry-run": {"apply", "delete"},
 		}[f]
 		if allowed != nil && !slices.Contains(allowed, cmd) {
 			return o, fmt.Errorf("unsupported %s for %s", f, cmd)
@@ -79,6 +80,9 @@ func parseCLI(argv []string) (options, error) {
 	need := map[string]int{"get": 1, "describe": 2, "delete": 2, "approve": 1, "reject": 1, "revoke": 1, "trace": 1}[cmd]
 	if len(o.args) != need+1 && !(cmd == "doctor" && len(o.args) == 3) {
 		return o, fmt.Errorf("unexpected arguments for ois %s", cmd)
+	}
+	if o.flags["--cursor"] != "" && o.args[1] != "app-subscriptions" {
+		return o, errors.New("--cursor requires get app-subscriptions")
 	}
 	return o, nil
 }
@@ -109,6 +113,7 @@ func (o options) run(out io.Writer) error {
 		}
 		_, err := fmt.Fprintln(out, `ois [--config ois.yaml] init|start [--foreground]|stop|restart|status|logs|doctor|version
 ois get <resource> | describe <resource> <id> | doctor <resource> <id>
+ois get app-subscriptions [--limit 1..200] [--cursor <id>] | delete app-subscriptions <id> [--dry-run]
 ois apply -f <file> | delete <resource> <id> [--dry-run]
 ois invite --input @host.json --output <secret-file>
 ois approve <pairing-id> --input @approval.json | reject <pairing-id>
@@ -220,7 +225,7 @@ All commands support --json. Pass --input - to read from stdin.`)
 				return errors.New("invalid resource ID")
 			}
 			if cmd == "delete" {
-				if !slices.Contains(writable, kind) {
+				if !slices.Contains(writable, kind) && kind != "app-subscriptions" {
 					return errors.New("read-only resource")
 				}
 				method = "DELETE"
@@ -230,11 +235,18 @@ All commands support --json. Pass --input - to read from stdin.`)
 			}
 			path += "/" + url.PathEscape(id)
 		}
+		q := url.Values{}
 		if o.flags["--dry-run"] != "" {
-			path += "?dry_run=true"
+			q.Set("dry_run", "true")
 		}
 		if limit > 0 {
-			path += "?limit=" + strconv.Itoa(limit)
+			q.Set("limit", strconv.Itoa(limit))
+		}
+		if cursor := o.flags["--cursor"]; cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		if len(q) != 0 {
+			path += "?" + q.Encode()
 		}
 		result, err = client.request(method, path, nil)
 		if limit > 0 && err == nil {

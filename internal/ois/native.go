@@ -99,6 +99,7 @@ func (s *Server) startNative() error {
 		return err
 	}
 	n.background(n.presence)
+	n.background(s.processReplays)
 	s.nativeWorkers = 4
 	for range s.nativeWorkers {
 		n.background(s.processNative)
@@ -315,7 +316,12 @@ func (s *Server) processNative(ctx context.Context) {
 			return
 		}
 		id, res := s.executeNative(ctx, w)
-		if res.err != nil && res.err.Code == "OWNERSHIP_CHANGED" {
+		if id != "" && res.err != nil && res.err.Code == "CALL_RESULT_UNKNOWN" && workerDelivery(w.Command) && time.Now().Before(*w.Command.Deadline) {
+			// Let this attempt's short lease expire. Do not retry an ordinary
+			// Action or let a lost ACK spin in a tight requeue loop.
+			continue
+		}
+		if res.err != nil && res.err.Code == "OWNERSHIP_CHANGED" && id == "" {
 			_ = n.store.Relinquish(ctx, w)
 			pause(ctx, 50*time.Millisecond)
 			continue
@@ -332,6 +338,16 @@ func (s *Server) processNative(ctx context.Context) {
 		}
 	}
 }
+func workerDelivery(e wire.Envelope) bool {
+	if e.From != localSource || e.Type != "oi.dispatch" {
+		return false
+	}
+	var payload struct {
+		EventID string `json:"event_id"`
+	}
+	return json.Unmarshal(e.Payload, &payload) == nil && payload.EventID != ""
+}
+
 func nativeReply(e wire.Envelope, id string, res outcome) wire.Envelope {
 	payload := map[string]any{"call_id": id}
 	if len(res.localCalls) > 0 {

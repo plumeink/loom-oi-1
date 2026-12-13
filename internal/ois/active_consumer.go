@@ -180,7 +180,8 @@ func (c *connection) actionSubscription(f protocol.Frame) outcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	origin := c.origin(f)
-	if _, ok := s.appScopeLocked(origin); !ok {
+	scope, ok := s.appScopeLocked(origin)
+	if !ok {
 		return appDenied()
 	}
 	mine := func(sub ActionSubscription) bool { return sub.Origin != nil && *sub.Origin == origin }
@@ -194,7 +195,23 @@ func (c *connection) actionSubscription(f protocol.Frame) outcome {
 			src, dst, _, active := s.bindEventLocked(sub)
 			rows = append(rows, map[string]any{"id": id, "source": sub.Source, "target": sub.Target, "input_mapping": sub.InputMapping, "active": active, "revision": s.subscriptionRevisionLocked(sub, src, dst)})
 		}
-		return appReply(map[string]any{"items": rows})
+		// Workers can inspect only their own subscriptions. The local OIC
+		// command can also see its channel's Apps within its service grant.
+		runtime := []any{}
+		for _, id := range keys(s.state.AppSubscriptions) {
+			sub := s.state.AppSubscriptions[id]
+			if sub.Channel != origin.Channel || !slices.Contains(scope.Services, sub.Service) {
+				continue
+			}
+			if origin.App != "oic" && (origin.App != sub.App || f.WorkerID != sub.Worker) {
+				continue
+			}
+			if source, ok := s.eventSourceLocked(sub.Service, sub.Event, os.Getenv(scope.CredentialEnv), true); !ok || source != sub.Source {
+				continue
+			}
+			runtime = append(runtime, s.appSubscriptionViewLocked(id, sub, false))
+		}
+		return appReply(map[string]any{"items": rows, "app_subscriptions": runtime})
 	}
 	next := cloneState(s.state)
 	id := f.SubscriptionID
