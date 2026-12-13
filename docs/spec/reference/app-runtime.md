@@ -96,7 +96,7 @@ input_schema:
   type: object
   properties:
     cmd: {type: string}
-    yield_time_ms: {type: integer, default: 10000}
+    yield_time_ms: {type: integer, minimum: 0, maximum: 30000, default: 10000, description: '每次等待 0..30000 毫秒。若返回 session_id，用 write_stdin 传原句柄和空 chars 继续等待。'}
   required: [cmd]
 ```
 

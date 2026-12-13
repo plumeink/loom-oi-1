@@ -30,7 +30,7 @@ services:
     publish: {mcp: true}
     actions:
       - name: linux_exec_command
-        description: Run a Bash command on Linux151. Running commands return session_id; completed commands return exit_code. Use Linux paths and Bash syntax.
+        description: Run a Bash command on Linux151 using Linux paths. Use yield_time_ms of 0..30000 per call. If session_id is returned, poll linux_write_stdin with that session_id and chars="" until exit_code. Do not restart the command.
         source: {channel: linux-151, app: shell, action: exec_command}
         input_schema: &exec_schema
           type: object
@@ -38,26 +38,26 @@ services:
             cmd: {type: string, description: Literal shell command body.}
             workdir: {type: string, description: Existing working directory on the target.}
             tty: {type: boolean, default: false, description: Allocate a terminal for interactive input.}
-            yield_time_ms: {type: integer, minimum: 0, maximum: 30000, default: 10000}
+            yield_time_ms: {type: integer, minimum: 0, maximum: 30000, default: 10000, description: 'Wait 0..30000 ms for this response. Longer commands continue via write_stdin.'}
             max_output_tokens: {type: integer, minimum: 1, maximum: 20000, default: 10000}
           required: [cmd]
       - name: linux_write_stdin
-        description: Continue a session created by linux_exec_command. Empty chars waits for new output; nonempty input requires tty=true on the original execution.
+        description: Continue linux_exec_command by session_id. To wait, use chars="" and yield_time_ms of 0..30000 per call. Repeat while session_id is returned until exit_code. Nonempty input requires tty=true.
         source: {channel: linux-151, app: shell, action: write_stdin}
         input_schema: &stdin_schema
           type: object
           properties:
             session_id: {type: string}
             chars: {type: string, default: ''}
-            yield_time_ms: {type: integer, minimum: 0, maximum: 30000, description: Defaults to 5000 for empty input and 250 for nonempty input.}
+            yield_time_ms: {type: integer, minimum: 0, maximum: 30000, description: 'Wait 0..30000 ms per call. Defaults to 5000 with empty chars and 250 with input.'}
             max_output_tokens: {type: integer, minimum: 1, maximum: 20000, default: 10000}
           required: [session_id]
       - name: windows_exec_command
-        description: Run a PowerShell 7 command on the local Windows host. Use PowerShell syntax and Windows paths. Running commands return session_id; completed commands return exit_code.
+        description: Run a PowerShell 7 command on the local Windows host using Windows paths. Use yield_time_ms of 0..30000 per call. If session_id is returned, poll windows_write_stdin with that session_id and chars="" until exit_code. Do not restart the command.
         source: {channel: windows-local, app: shell, action: exec_command}
         input_schema: *exec_schema
       - name: windows_write_stdin
-        description: Continue a session created by windows_exec_command. Empty chars waits for new output; nonempty input requires tty=true on the original execution.
+        description: Continue windows_exec_command by session_id. To wait, use chars="" and yield_time_ms of 0..30000 per call. Repeat while session_id is returned until exit_code. Nonempty input requires tty=true.
         source: {channel: windows-local, app: shell, action: write_stdin}
         input_schema: *stdin_schema
     # Optional: require HTTPS, a Token, or both (independently).

@@ -30,6 +30,8 @@ oic --config /opt/oi/oic.yaml apps
 
 会话限于创建它的 worker、Service 和可信访问身份，同时只允许一次读写，冲突返回 `SESSION_BUSY`。两个 Action 使用清单中同一根 runtime。`exec_command` 默认等待 10000 毫秒。继续读取默认等待 5000 毫秒，写入默认等待 250 毫秒，允许范围为 0–30000 毫秒。未退出的命令可以通过 `session_id` 继续读取。达到输出预算时按头尾展示，结果标记 `output_truncated` 和 `omitted_bytes`，每批输出只交付一次。
 
+长命令只启动一次。想等一分钟时，先用 `yield_time_ms=30000`。若收到 `session_id`，在同一工作区调用 `write_stdin`，传入原 `session_id`、`chars=""` 和 `yield_time_ms=30000`。输出为空也按返回字段判断，仍有 `session_id` 时可以继续等待，收到 `exit_code` 时结束。直接传 `60000` 会在启动或写入前返回 `INVALID_ARGUMENT`，请修正参数。若传输中断导致结果未知，先核对执行状态，避免重复启动命令。
+
 `cancel` 按 `call_id` 定位。取消尚未交付结果的新执行会回收其进程，取消 `write_stdin` 结束该次读写等待。worker 关闭时回收会话和普通后代进程，重启或重新加载后需要重新创建会话。
 
 ## Host 配置

@@ -126,6 +126,39 @@ func TestLongExecutionPipeEOFAndIdentity(t *testing.T) {
 	}
 }
 
+func TestYieldRangeAndContinueSameSession(t *testing.T) {
+	e := testEngine(t, nil)
+	rejected := func(f protocol.Frame) {
+		t.Helper()
+		wantError(t, f, "INVALID_ARGUMENT")
+		d := f.Error.Details
+		hint, _ := d["hint"].(string)
+		if f.Error.Message != "yield_time_ms must be between 0 and 30000" ||
+			d["field"] != "yield_time_ms" || d["minimum"] != 0 || d["maximum"] != 30000 ||
+			!strings.Contains(hint, "write_stdin") || !strings.Contains(hint, `chars=""`) {
+			t.Fatalf("missing range or recovery hint: %+v", f.Error)
+		}
+	}
+	for _, ms := range []int{-1, 30001, 60000} {
+		rejected(e.Invoke(invocation("exec_command", map[string]any{"cmd": "echo unexpected", "yield_time_ms": ms})))
+	}
+	if len(e.sessions) != 0 || e.active != 0 {
+		t.Fatal("an invalid wait started a command")
+	}
+	start := result(t, e.Invoke(invocation("exec_command", map[string]any{"cmd": testDelayedOutput, "yield_time_ms": 0})))
+	if start.SessionID == "" {
+		t.Fatal("expected an unfinished command")
+	}
+	poll := func(ms int) protocol.Frame {
+		return e.Invoke(invocation("write_stdin", map[string]any{"session_id": start.SessionID, "chars": "", "yield_time_ms": ms}))
+	}
+	rejected(poll(60000))
+	end := result(t, poll(30000))
+	if end.ExitCode == nil || *end.ExitCode != 0 || !strings.Contains(start.Output+end.Output, "tail") {
+		t.Fatalf("failed to continue the same execution: %+v", end)
+	}
+}
+
 func TestRealTerminalInput(t *testing.T) {
 	e := testEngine(t, nil)
 	command := testPrompt

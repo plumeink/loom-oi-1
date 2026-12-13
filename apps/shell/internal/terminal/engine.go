@@ -504,7 +504,13 @@ func (e *Engine) waitArgs(m map[string]any, def int) (int, int, *protocol.Error)
 		return 0, 0, er
 	}
 	if yield < 0 || yield > 30000 {
-		return 0, 0, protocol.Err("INVALID_ARGUMENT", "yield_time_ms must be between 0 and 30000")
+		return 0, 0, &protocol.Error{
+			Code: "INVALID_ARGUMENT", Message: "yield_time_ms must be between 0 and 30000",
+			Details: map[string]any{
+				"field": "yield_time_ms", "minimum": 0, "maximum": 30000,
+				"hint": `Use at most 30000 ms per call. If you have a session_id, poll write_stdin with that session_id and chars="" until exit_code. Do not restart the command.`,
+			},
+		}
 	}
 	tokens, er := intArg(m, "max_output_tokens", 10000)
 	if er != nil {

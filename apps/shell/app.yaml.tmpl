@@ -6,23 +6,29 @@ runtime:
   command: [./runtime/{{.Binary}}]
 actions:
   exec_command:
-    description: Start one {{.Interpreter}} execution and return output with a session handle or exit code.
+    description: >-
+      Start one {{.Interpreter}} command. yield_time_ms is 0..30000 per call.
+      If session_id is returned, poll this workspace's write_stdin with that session_id and chars=""
+      until exit_code. Do not restart a running command.
     input_schema:
       type: object
       properties:
         cmd: {type: string}
         workdir: {type: string}
         tty: {type: boolean, default: false}
-        yield_time_ms: {type: integer, minimum: 0, maximum: 30000, default: 10000}
+        yield_time_ms: {type: integer, minimum: 0, maximum: 30000, default: 10000, description: 'Wait 0..30000 ms for this response. Longer commands continue via write_stdin.'}
         max_output_tokens: {type: integer, minimum: 1, default: 10000}
       required: [cmd]
   write_stdin:
-    description: Read pending output or write terminal input for an existing {{.Interpreter}} execution.
+    description: >-
+      Continue a {{.Interpreter}} command by session_id. To wait, use chars="" and yield_time_ms
+      of 0..30000 per call. Repeat while session_id is returned, even on empty output. Stop at exit_code.
+      Nonempty input requires tty=true.
     input_schema:
       type: object
       properties:
         session_id: {type: string}
         chars: {type: string, default: ''}
-        yield_time_ms: {type: integer, minimum: 0, maximum: 30000}
+        yield_time_ms: {type: integer, minimum: 0, maximum: 30000, description: 'Wait 0..30000 ms per call. Defaults to 5000 with empty chars and 250 with input.'}
         max_output_tokens: {type: integer, minimum: 1, default: 10000}
       required: [session_id]
