@@ -2,6 +2,8 @@
 
 Workspace 管理 Host 上的项目定义、实例选择、修订和重试回执。官方 [workspace](app.yaml) 通过 [Bundle](../../scripts/workspace/bundle.yaml) 取得限定目录和包的实例管理权，向 OIC 申请项目成员。OIS 将管理 Service 与各项目执行 Service 分别发布和授权。没有项目时仍可使用管理入口。
 
+**下一版的目录能力。** 仍安装同一个 `workspace` 包。共享项目使用固定目录，办公项目可按可信 Session、Agent 或用户分配目录。Agent 直接使用获准的原工具和相对路径，归档单独确认，WebDAV 可选。详见[目录契约与调用示例](../../docs/spec/reference/workspace-directories.md)和[验收](../../docs/spec/goals/ra-workspaces.md#directory-acceptance)。这些扩展尚未在当前清单和 worker 中实现。
+
 ## 安装和启动
 
 在仓库根目录构建本机或目标平台的包。Linux 示例在输出目录中还包含 Dockerfile 和 [容器配置](../../scripts/workspace/oic.yaml)。macOS 使用 `--os darwin --arch arm64` 或 `--arch amd64`，Windows 使用 `--os windows --arch amd64`，并在受控机安装 PowerShell 7。跨平台复制到 Unix 时需保留可执行位。

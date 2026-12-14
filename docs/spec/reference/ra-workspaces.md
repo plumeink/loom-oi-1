@@ -4,12 +4,15 @@
 
 [接入 Core 的目标路径](../architecture/host-events.md#ownership)保留 HTTP 发现和配对。RA 内嵌 [OIC SDK](ois-access.md)，复用本进程 Core，经目标 OIS 的 Redis 传递原生命令与回执，管理和执行成员均须遵守相同的绑定、授权和结果核验规则。不能同时用 HTTP 再执行一遍。
 
+**目录合并目标，待实现。** [共享和按身份分配目录](workspace-directories.md)沿用本页的管理入口、项目身份、工具别名和执行 Service。下文涉及 `directory_policy`、`webdav` 和按次约束有效根的条款是下一版要求。现有 [workspace 清单](../../../apps/workspace/app.yaml)仍按项目固定根组织。
+
 ## 哪些记录由谁维护
 
 | 对象 | 维护者 | 身份与职责 |
 | --- | --- | --- |
 | Host 与 Channel | 部署方、OIS 和 OIC | OIS 核验通道凭据和预期 Host。Host 可有多个工作区。改变连接地址不能改变 OIS 身份或接管另一个 Host。 |
-| 工作区定义与项目成员 | Host 上的官方 `workspace` OIApp | 默认管理实例 `workspace-manager` 持久保存 `workspace_id`、名称、环境、所选 App、成员与实例的映射、配置修订和期望启停状态。改名、重启或增减 App 不改变工作区 ID。 |
+| 工作区定义与项目成员 | Host 上的官方 `workspace` OIApp | 默认管理实例 `workspace-manager` 持久保存 `workspace_id`、名称、环境、目录策略、可选 WebDAV 配置引用、所选 App、成员与实例的映射、配置修订和期望启停状态。改名、重启或增减 App 不改变工作区 ID。 |
+| 主体与活动目录 | 官方 `workspace` OIApp | 保存主体绑定、相对位置、状态、修订及归档回执。主体与工作区可多对多，每个组合至多一个活动目录。与 OIS 的 Service 绑定分开维护。 |
 | 安装内容 | 独立 OIC | 本机 CLI 与内置 `oic` 管理 App 共用宿主实现。解析本地、可信 URL 或可选 Registry 来源，按 Bundle 安装包并初始化指定实例。记录安装结果，不维护项目定义。 |
 | App 实例与 worker | OIC | 按包和版本托管实例，核验管理主体、允许的操作与资源范围。实例 ID 对应独立配置和运行状态。同一包可创建多个实例，实例重启不改变逻辑身份，运行进程与句柄可失效。 |
 | Service、访问范围与绑定修订 | OIS | 按获准的托管申请核对真实来源、访问范围与修订，维护发布和可用性，保留调用来源与回执。管理入口与执行入口的用途由 Workspace 契约定义。 |
@@ -28,10 +31,10 @@
 | Action | 参数 | 效果和结果 |
 | --- | --- | --- |
 | `list_workspaces` | `cursor, limit` | 分页列出该管理入口下获准查看的全部工作区，含身份、名称、期望与实际状态、修订和关联执行 Service 的发布状态。首请求可省略游标。 |
-| `get_workspace` | `workspace_id` | 返回一个工作区的定义、环境范围、所选包、实例与实际成员、失败原因、配置及绑定修订，区分已接受的意图和已经可用的能力。 |
-| `list_available_apps` | `environment` | 从 OIC 已安装包清单筛选适配该环境的包，给出适配条件、配置项和可发布能力。未安装的包由获准主体通过本机 CLI 或内置 `oic` 管理 App 补齐，重新查询后再选。 |
-| `create_workspace` | `name, environment, apps` | 校验环境与包的授权及兼容性，持久分配工作区 ID，按所选包请求 OIC 创建实例并准备发布。返回 ID、配置修订和进度。 |
-| `update_workspace` | `workspace_id, revision, changes` | 以当前配置修订为条件修改名称、环境、配置或增减 App。修订不符时拒绝覆盖，返回可重新核对的状态。只重建受影响的绑定。 |
+| `get_workspace` | `workspace_id` | 返回一个工作区的定义、环境范围、目录策略、WebDAV 可用状态、所选包、实例与实际成员、失败原因、配置及绑定修订，区分已接受的意图和已经可用的能力。不返回其他主体的文件、目录名或凭据。 |
+| `list_available_apps` | `environment` | 从 OIC 已安装包清单筛选适配该环境的包，给出支持的目录策略、适配条件、配置项和可发布能力。未安装的包由获准主体通过本机 CLI 或内置 `oic` 管理 App 补齐，重新查询后再选。 |
+| `create_workspace` | `name, environment, apps, directory_policy?, webdav?` | 校验环境与包的授权及兼容性，省略目录策略时使用共享目录，WebDAV 默认关闭。持久分配工作区 ID，按所选包请求 OIC 创建实例并准备发布。返回 ID、配置修订和进度。 |
+| `update_workspace` | `workspace_id, revision, changes` | 以当前配置修订为条件修改名称、环境、目录策略、外部映射或增减 App。修订不符时拒绝覆盖，返回可重新核对的状态。只重建受影响的绑定。变更根或主体范围时先核对受影响数据与权限，禁止隐式合并。 |
 | `start_workspace` | `workspace_id` | 记录启动意图，复用有效实例，恢复缺少的实例并核对发布状态。已启动时可重复核对。 |
 | `stop_workspace` | `workspace_id` | 停止接受新的执行调用，停止该工作区实例并归还资源。保留定义、执行 Service 归属和文件。再次启动沿用原身份。 |
 | `delete_workspace` | `workspace_id` | 撤下该工作区执行入口并释放其独占实例，删除定义。保留项目文件、共享包及其他工作区。删除记录须足以拒绝旧绑定和识别重复请求。 |
@@ -59,7 +62,7 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 1. 管理 App 使用 OIC 的受限通用接口查询已装包、创建和配置实例、启停、检查状态及释放。OIC 核对申请者的实例管理范围，拒绝越权操作。管理 App 不直接启动 worker，不改写其他 App 清单，不持有 OIS 全局管理令牌。通用实例管理入口不能接管、改配或释放该管理 App 拥有的实例。管理 App 自身和包管理操作不经项目执行 Service 暴露。
 2. 兼容包按 Workspace 契约说明可适配的环境、配置映射和可发布 Action。管理 App 解释声明，匹配项目目录与执行身份，提交有效实例配置。OIC 按通用配置契约、Host 授权及资源边界核验，目标 App 再验证并报告实际可用成员。OIC 核心不解释工作区角色、项目目录匹配或特定 Action 名。新增兼容 App 无需在 RA、OIS 或 OIC 核心增加按包名判断的分支。
 3. 同一包在 A、B 两个工作区分别创建实例，独立维护配置、进程、句柄和状态。管理 App 依据稳定的项目身份和实例记录恢复对应关系。OIC 通过现有通道登记实际实例、成员契约、执行范围标识和就绪状态。固定来源保留 `channel/app/action` 的语义，其中 `app` 对应稳定的实际实例 ID。从发现、发布、预期来源检查到回执均须能区分同包的两个实例。旧单实例来源继续可用。旧引用若匹配了多个实例则报告歧义，禁止按启动顺序选取。
-4. 文件工具的相对路径、Shell 的初始目录和项目 Skill 根须映射到同一实际项目。管理 App 将项目根分别传给 Filesystem 的 `root`、Shell 的 `default_cwd`、Skills 的 `workspace`，核对实例返回的实际范围，拒绝混入其他项目成员。Shell 的起始目录本身不隔离进程。承诺的目录、容器、账户或网络限制须由执行环境实际落实，RA 的工作目录和身份不参与。一次进程内的 `cd` 不改变工作区定义。[Filesystem 固定根](oiapps/filesystem.md) · [Shell 进程和句柄](terminal-actions.md)
+4. 文件工具的相对路径、Shell 初始目录和项目 Skill 根须映射到同一有效目录。共享模式将项目根分别配置到 Filesystem 的 `root`、Shell 的 `default_cwd`、Skills 的 `workspace`。按身份分配时，每个成员都须执行[按调用约束目录](workspace-directories.md)的检查。不能只配置一个包含所有子目录的公共根。Shell 的起始目录本身不隔离进程，隔离承诺由执行环境落实。进程内 `cd` 不改变工作区定义。[Filesystem 固定根](oiapps/filesystem.md) · [Shell 进程和句柄](terminal-actions.md)
 5. Filesystem、Shell、Skills 是随装的基础组合。工作区允许选择其子集或其他适配包，OIS 不用预置文件、终端或 Skills 的 Action 数量判断工作区身份。一个组件故障时，撤回受影响成员，保留仍有独立有效绑定的能力。配置不兼容、缺包、权限不足或 worker 退出时列明对象、原因及可重试状态。
 
 ## 一份目录中的两种托管 Service
@@ -69,7 +72,7 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | Workspace 与 RA 插件约定的用途 | 目录中可核对的信息 | 消费方式 |
 | --- | --- | --- |
 | `loom.workspace.manager.v1` | 所属 Host、管理入口身份、可调用管理成员、可用性和诊断 | 用于查询和修改本机工作区，即便没有执行 Service 也能独立发现。管理 Action 不随工作区选择注入。 |
-| `loom.workspace.v1` | 所属 Host、稳定工作区 ID、关联管理入口、名称、可用性、绑定修订、实际成员及各自实例和执行范围 | 每个工作区一份聚合执行 Service。新 Session 根据获准且可用的条目选择，调用直接抵达对应实例。 |
+| `loom.workspace.v1` | 所属 Host、稳定工作区 ID、关联管理入口、名称、共享范围、可用性、绑定修订、实际成员及各自实例和执行范围 | 每个工作区一份聚合执行 Service。新 Session 根据获准且可用的条目选择，调用直接抵达对应实例。 |
 | 普通 Service | 既有业务发布名、成员契约、固定来源和访问策略 | 沿用普通 Service 的授权和选用方式，可按已有规则跨 Host 组合。 |
 
 管理实例提交 `metadata.capabilities` 等用途信息，OIS 在授权目录中转发获准的元数据。**元数据用于识别用途，不能证明实际来源、成员归属或授权。** OIS 和 OIC 核心不按特定 capability 值生成或识别工作区，不按工具名或目录拼接成员。RA 插件结合可核验的托管来源与用途契约识别管理和执行入口。两种工作区声明互斥。已知托管入口的声明丢失、冲突或版本无法识别时，插件暂停该入口并说明原因。普通 Service 自行附加同名声明不能取得托管身份或管理权。按 Host 托管的旧条目按[兼容规则](#legacy)处理。
@@ -88,6 +91,7 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 ```
 
 - 实际发布成员取工作区选定范围、OIC 已确认的实例能力和 OIS 允许发布范围的交集。可见成员再按消费身份过滤。一个工作区内部的成员发布名须唯一，冲突对相应成员报错，不允许后到覆盖先到。
+- 目录查询、归档和开启新目录使用同一官方包提供的项目执行成员，分别按项目范围授权。管理动作不进入该 Service。目录发现只描述共享范围和可用成员，不列主体、物理路径或个人目录。不按 Session 新建 Service、别名或 Registry 包。
 - 创建中、停止中、停用、无可用成员或发布失败时，管理目录仍可查看该工作区和原因，执行入口不可被新选。部分可用时仅发布可验证的可用成员。删除完成后撤下执行 Service，不能把旧 ID 转给新项目。
 - Host 离线或管理 App 失联时，OIS 和 RA 保留有权查看的上次状态及时间，标为离线或过期。不能将查询失败解释成空清单，也不能把离线管理操作报告为成功。失去执行登记时停止派发。重连后核对实际登记并恢复原身份。消费目录读取失败时不覆盖最后一次完整目录，原授权已撤回时不得继续按缓存调用。
 
@@ -108,11 +112,11 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 ## 通过 Workspace 读取 Skills
 
-官方 Skills App 的每个实例绑定一个 `workspace` 和一个 `home`。它按 OIS 传入的可信身份核对允许的根。工作区执行沿用当前项目绑定，模型无须传入文件根。普通 Service 仍按 `allowed_callers` 和可选的 `root_ids` 限制读取。[官方 Skills App](../../../apps/skills/README.md)
+官方 Skills App 的每个实例绑定一个 `workspace` 和一个 `home`。它按 OIS 传入的可信身份核对允许的根。工作区执行沿用当前项目及可信目录绑定，项目根取该次有效根，模型无须传入文件根。普通 Service 仍按 `allowed_callers` 和可选的 `root_ids` 限制读取。[官方 Skills App](../../../apps/skills/README.md)
 
 | 范围 | 在所选 Host 上解析 | 可见性 |
 | --- | --- | --- |
-| 项目 `workspace` | 所选项目的 `./.agents/skills`、`./.codex/skills` | 只查询当前项目获授的根。不同项目中的同名包各自保留。 |
+| 项目 `workspace` | 本次有效目录的 `./.agents/skills`、`./.codex/skills` | 只查询当前目录获授的根。不同项目中的同名包各自保留。 |
 | 用户 `home` | 当次工作区绑定的 OI 执行账户的 `~/.agents/skills`、`~/.codex/skills`，或显式配置的该账户主目录 | 同一执行账户、同一用户根且都获授时可跨项目看到同一份包。 |
 
 默认 `.agents/skills` 的产品标记是 `shared`，`.codex/skills` 是 `codex`。显式配置 `roots` 会替换默认根清单，两个范围均以所选 Host 和工作区配置为准。项目目录缺失时跳过该根。执行端必须拒绝改指其他项目的绑定，RA 服务的工作目录和主目录不参与查找。

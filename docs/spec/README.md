@@ -8,11 +8,13 @@
 | --- | --- | --- |
 | 从空设备开始部署、管理和使用 | [独立部署与脚本、Compose 初始化](architecture/system.md#deployment) · [Windows 首次接入到 Browser 打开网页](goals/packages.md#windows) · [应用交付时序](architecture/system.md#distribution) | [发行脚本与 Compose](../../scripts/standalone)用于独立部署，组合部署另验 |
 | 配置设备和安装应用 | [内置 oic 与可选 Registry](reference/packages.md) · [Bundle](reference/packages.md#bundle) · [接入与管理命令](reference/cli.md#target) | [本机和受权远程管理](../../internal/oic/management.go)与[可选分发源](../../internal/integration/registry_test.go) |
+| 判断新应用和部署逻辑应放在哪个仓库 | [跨仓分工目标](reference/repository.md#跨仓分工目标) | 官方基础应用、通用集合与 DevOps 的职责。迁出前的源码位置见同页工程目录 |
 | 让应用自己组合并维护 Service | [托管发布和 Metadata](reference/service.md#managed-publication) · [通用能力边界](principles/design.md) | [托管发布](../../internal/ois/publications.go)与[实例管理](../../internal/oic/instances.go)分别核权 |
 | 临时组合工具或发布可复用程序 | [Code Mode 契约与时序](reference/code-mode.md) · [验收](goals/host-events.md#code-mode-tests) | [执行器与程序版本](../../apps/code-mode/README.md)及[设备集成用例](../../internal/integration/code_mode_device_test.go) |
 | 让已有服务和设备通过同一协议接入 OIS | [标准接入与 OIC SDK](reference/ois-access.md) · [宿主内部结构](architecture/host-events.md#access) · [双向验收](goals/host-events.md#sdk-tests) | [Go SDK 的 WS/WSS 接入](../../sdk/oic/README.md)和 [Rust SDK 的 Core 传输](../../sdk/rust/README.md) |
 | OI 接入 Core 与应用协作 | [目标共识](../goal-shaping/current/host-events/design.md) · [验收](goals/host-events.md) · [目标架构与交互](architecture/host-events.md) | [主机间事件用例](../../internal/integration/events_test.go)覆盖协议。[微信触发 Today Use 原有 Action](goals/host-events.md#wechat-today-use)须单独核对真实应用。 |
 | 管理 Host 工作区并接入 RA | [本轮设计](../goal-shaping/current/service-management/design.md) · [Windows 工作区安装](goals/packages.md#windows-workspace) · [工作区与 Mac 双项目验收](goals/ra-workspaces.md) · [工作区契约](reference/ra-workspaces.md) | [Bundle 集成用例](../../internal/integration/managed_workspace_test.go)覆盖应用管理和托管发布。RA 的选择与刷新另验 |
+| 让 Agent 直接使用共享或独立目录 | [目录策略与调用示例](reference/workspace-directories.md) · [目录验收](goals/ra-workspaces.md#directory-acceptance) | 合并目标，待实现。可信身份、按需分配、归档、可选 WebDAV 与一次性迁移 |
 | 通过 OI 管理 Remote Agent | [目标共识](../goal-shaping/current/host-events/design.md#ra-management) · [授权与路由](architecture/host-events.md#ra-management) · [28 个可选 Action](reference/remote-agent.md) · [联验](goals/host-events.md#ra-management) | RA 内嵌 SDK 提供普通 App。已本地联验选定成员的发现、读写、主体授权与双副本读回 |
 | 组合 Host 盘点、Service 管理和 Skill 读取 | [接口、配置与验收](goals/service-management.md) · [设计快照](../goal-shaping/archive/creator-workspace/2026-11-24-service-skills/design.md) | `loom-oi` 盘点 Host 能力并管理 Service，`skills` 读取目标机现有目录。既有接口通过本地集成测试，按授权组合的跨仓场景待联验 |
 | 核对首版终端能力 | [beta 目标与范围](goals/beta.md) | 首版终端流程、两端交付、Done 和证据 |
