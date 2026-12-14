@@ -55,7 +55,7 @@ OIS 定义宿主怎样接入并使用能力。独立 OIC 与嵌入式 Go 宿主�
 
 ## 同一宿主既消费也提供能力
 
-下例表示两份 Service 的成员绑定，省略访问规则。名称仅用于联验，不能直接作为当前 beta 的部署配置。
+下例表示两份 Service 的成员绑定，省略访问规则。示例名称仅用于联验。部署时要配置实际的通道、实例与授权。
 
 ```yaml
 services:
@@ -77,13 +77,23 @@ services:
 
 <a id="caller"></a>
 
-### Core 原生调用的主体透传
+### Core 原生调用的主体透传（现行实现）
 
 `core.peers.<peer>.forward_caller` 默认为 `false`。只有显式信任的调用端可以在已认证的 `oi.invoke` 顶层附带 `caller`。它是非空 JSON 对象，编码上限 4096 字节。接收方须为已登记的 SDK 端点。OIS 按原消费身份核对 Service、成员和来源，向接收方转交 `caller` 并按实际发送端填入 `caller_peer`。接收方还需验证该端点是否有权为相关主体作证明。OIS 不解释对象中的业务字段。
 
 - 开启前为该 peer 单独配置签名密钥。如果旧密钥曾通过消费端配对下发，需要先轮换。启用后 `/api/v1/consumer/core` 不下发该 peer 的密钥或 Redis 连接信息，其他 peer 可继续按各自配置配对。
 - HTTP、MCP、普通 Action 参数和 Code Mode 脚本无法指定可信的主体。未携带 `caller` 的请求仍沿用原协议。需要主体证明的成员必须在缺失或不匹配时拒绝。
 - 例子见 [Remote Agent 管理 Service](remote-agent.md)。Code Mode 将受限子调用交回原发起端，由原发起端依据真实运行上下文提交。执行器不持有签名密钥。
+
+<a id="actor-identity"></a>
+
+### 统一调用身份（跨仓目标，待实现）
+
+以 [Core 的 ActorRef 与调用身份](https://github.com/wyw-ai/loom-core/blob/main/docs/spec/identity.md)为准。切换后，需要主体的跨部署命令只使用 `payload.invocation`，与 `arguments` 分开。调用端从受信运行环境生成实际主体 `caller`，以 `{issuer, subject}` 标识。可选 `on_behalf_of` 表示请求代表谁，须另验委托。可选 `initiator` 仅用于追溯。相邻端点验签、Service 凭据主体和实际行为主体分别核对。
+
+- OIS 验证来源、获授的服务成员与可转发范围。透明转发保留实际调用者和获准上下文。接收方核实发行方、转发链、操作范围和委托。Code Mode 不能用执行器身份代替实际调用者。收到事件后独立发起新操作的应用使用自己的身份。
+- 缺少入口所需的可信主体时拒绝。切换后不双写旧 `caller`、`caller_peer`，不从旧字段、业务参数或凭据名称补身份。原请求范围、服务主体、完整调用上下文、绑定与参数一起核对，重用请求键更换主体须报冲突。返回旧结果前复核读取权，回执沿原请求返回。
+- 事件里的署名不能授出下次操作权限。普通系统命令是否需要主体由对应契约规定。[联验](../goals/host-events.md#actor-identity)
 
 <a id="delegation"></a>
 

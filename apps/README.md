@@ -1,10 +1,12 @@
 # 官方 OIApp
 
-这里收录随项目维护的 App。独立运行的 App 包含清单、worker、依赖、构建入口、测试和使用说明，可单独构建。工作区管理 App 使用 OIC 的受限宿主接口，随 OIC 编译。
+这里收录随项目维护的 App。独立运行的 App 包含清单、worker、依赖、构建入口、测试和使用说明，可单独构建。独立 OIC 内置的是[设备管理 App](../docs/spec/reference/packages.md#oic-management)。新装工作区通过 Bundle 交付独立的 Workspace worker，按委托范围使用宿主接口。
 
 | App | 目标平台 | 构建入口 | 运行包 |
 | --- | --- | --- | --- |
-| [Workspace](workspace/README.md) | Linux、Windows、macOS | 仓库根目录执行 `python scripts/build-workspace.py --os <平台> --arch <架构> --out ./dist/oi` | OIS、内置管理 App 的 OIC、Filesystem、Shell 和 Skills 运行包 |
+| [Workspace](workspace/README.md) | Linux、Windows、macOS | 仓库根目录执行 `python scripts/build-workspace.py --os <平台> --arch <架构> --out ./dist/oi` | OIS、OIC、可选 Registry 与包含 Workspace、Filesystem、Shell 和 Skills 的 Bundle |
+| [Registry](registry/app.yaml) | 随目标平台构建 | 同上 | `apps/registry/`。按需安装，查询与发布权限分开。 |
+| [Code Mode](code-mode/README.md) | 有 Rust 工具链的目标主机 | App 目录内 `cargo build --release --locked` | `app.yaml` 和 `loom-code-mode`，负责受限 Lua 执行与程序管理 |
 | [Shell](shell/README.md) | Linux、macOS（Bash）、Windows（PowerShell 7） | 在 App 目录执行 `go run ./cmd/package -os <平台> -arch <架构> -out ./dist/shell` | `app.yaml` 和平台 worker |
 | [Filesystem](filesystem/README.md) | Windows amd64、Linux 和 macOS amd64/arm64 | `go run ./cmd/package -os <windows或linux或darwin> -arch <amd64或arm64>` | `dist/filesystem-<os>-<arch>/`，一份清单和一个 Go worker |
 | [Browser](browser/README.md) | Windows 11 x64、Ubuntu 24.04 x64 | 在目标平台运行 `npm ci`、`npm run install-browser`、`npm run package` | `dist/browser-*.zip` 或 `dist/browser-*.tar.gz`，解压后加载随包 Node、worker 与 Chromium |
@@ -13,7 +15,7 @@
 | [Loom OI](loom-oi/README.md) | Windows、Linux | App 目录下 `./build.ps1` 或 `sh ./build.sh` | 在管理 OIC 加载，按调用身份查询目录和管理 Service。 |
 | [Skills](skills/README.md) | Windows、Linux | App 目录下 `./build.ps1` 或 `sh ./build.sh` | 在目标 Host 加载，分层读取工作区和用户目录中的 Skill。 |
 
-独立 Go App 有自己的 `go.mod` / `go.sum`。Browser 使用自己的 npm lockfile。根模块的 `go test ./...` 包含工作区管理测试，各独立 App 模块分别测试。
+Workspace 和 Registry 使用根 Go 模块。单独维护的 Go 模块各有自己的 `go.mod` / `go.sum`。Browser 使用自己的 npm lockfile。根模块的 `go test ./...` 包含工作区管理测试，各独立 App 模块分别测试。
 
 要在 workbench Service 中组合 Computer Use、File Store 和 Filesystem，把 Host A 截图经服务端 AList 上传、下载并交给 agent 辨认，请使用配套的构建、部署与验收示例。[Host A 截图验收指南](../docs/guides/service-files.md)
 

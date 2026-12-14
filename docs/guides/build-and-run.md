@@ -1,4 +1,6 @@
-# 构建、部署与调用
+# 首版双主机 Shell 验收
+
+> 本文只复核原有 `workbench` 验收环境，脚本含固定远端地址和服务重启。新部署请按[源码构建](../../README.md#从源码开始)与[初始化及配对](../spec/reference/cli.md)操作。
 
 本指南在同一个 `workbench` Service 中发布四个固定命令工具。两个 Host 都加载 `shell`，Linux 工具执行 Bash，Windows 工具执行 PowerShell 7。[终端 Action 契约](../spec/reference/terminal-actions.md)
 
@@ -60,10 +62,10 @@ oic --config oic.yaml stop
 
 1. 列出依赖旧来源的 Service，保留配置副本。安排切换时先让旧命令结束，通过原来的 `write_stdin` 领取最后一次输出。OIC 重启或卸载旧 App 会结束该 worker 的会话，已有 `session_id` 无法在新实例续接。
 2. 在每台 Host 放置对应平台的 Shell 包，将旧 `app_config.bash` 或 `app_config.powershell` 的设置复制到 `app_config.shell`，保留本机工作目录、环境、限额和解释器设置。重启 OIC，执行 `oic --config oic.yaml load apps/shell/app.yaml`。用 `oic --config oic.yaml apps` 确认 `shell` ready 且 registered。
-3. 对每份受影响的 Service，用管理凭据读取 `GET /api/v1/services/{id}`。从响应取出完整的 `actions`、`access`、`publish` 构造 PUT 请求体。只把已确认属于旧官方命令 App 的成员的 `source.app` 改成 `shell`，保留该成员的 `source.channel`、`source.action`、发布名以及其余成员和访问设置。将整份定义 `PUT /api/v1/services/{id}`。沿用相同入口和工具名的消费者可继续调用。使用 `loom.expected_source` 的客户端应重新发现来源。旧 vMCP 的同名 Service 被原生 PUT 接管后，今后使用 Service 管理接口维护它。[Service API 与旧配置兼容规则](../spec/reference/service.md)
+3. 对每份受影响的 Service，用管理凭据读取 `GET /api/v1/services/{id}`。从响应取出完整的 `actions`、`events`、`access`、`publish` 构造 PUT 请求体。只把已确认属于旧官方命令 App 的成员的 `source.app` 改成 `shell`，保留该成员的 `source.channel`、`source.action`、发布名以及其余成员和访问设置。将整份定义 `PUT /api/v1/services/{id}`。沿用相同入口和工具名的消费者可继续调用。使用 `loom.expected_source` 的客户端应重新发现来源。旧 vMCP 的同名 Service 被原生 PUT 接管后，今后使用 Service 管理接口维护它。[Service API 与旧配置兼容规则](../spec/reference/service.md)
 4. 在 `tools/list` 中确认 Linux 和 Windows 的解释器及别名，分别执行短命令，再用同一 Host 上的 `write_stdin` 接续长命令。所有依赖方切换后，从对应 Host 执行 `oic --config oic.yaml unload bash` 或 `oic --config oic.yaml unload powershell`，移除旧包的加载记录。
 
-## 本次部署
+## 原 beta 环境的部署步骤
 
 `scripts/deploy.ps1` 构建两平台产物，并部署到 `admin@121.199.175.151:/home/admin/loom-oi-beta` 和当前 beta worktree 的 `.local/windows`。重复部署会先停止本次 beta 服务并保留持久状态。它不修改 main、alpha、其他 worktree 或远端其他服务。
 

@@ -10,7 +10,7 @@
 | 让宿主代申请静态 Action 的发布 | 新清单可提供 [`service` 声明](service.md#service-declaration)。无需为此实现事件协议或动态登记。既有包继续由获授权的调用方发布。 |
 | 一条事件到了就调用已有 Action | 部署者将获准的订阅绑定到已发布的 Service 成员，必要时配置输入映射。只要参数兼容，Today Use 的 v1 worker 照常接收 `invoke`、返回结果，无需认识事件。[绑定规则](../architecture/host-events.md#action-binding) |
 | 应用自己产生事实 | 在 v2 的 `events` 中描述可发布的事件，worker 在事实发生时发布。微信无需知道 Today Use、规则引擎或其他接收方的地址。 |
-| 应用要自己决定订阅、取消或调用 | v2 worker 在运行中向 OIC 发出请求。规则引擎可随 watch 调整订阅，按需调用 OCR。同一事实可以独立触发 Today Use 的普通 Action。 |
+| 应用要自己决定订阅、取消或调用 | v2 worker 在运行中向 OIC 发出请求。应用可按处理需要调整订阅并调用 OCR。同一事实可以独立触发 Today Use 的普通 Action。 |
 
 ## 最小发布者
 
@@ -49,7 +49,7 @@ events:
 
 App 继续使用 stdio JSON Lines 与 OIC 通信。SDK 可负责读写帧、关联请求、分派事件及接收回执，其他语言也可直接实现协议。应用无需接入 Redis、维护 OIS 连接或持有通道凭据。
 
-下面两段为独立应用的示意代码。函数签名、帧名和筛选表达式尚未定版。
+下面两段为独立应用的伪代码。实际帧和可用参数以 [OIC 处理逻辑](../../../internal/oic/active.go)与[集成用例](../../../internal/integration/events_test.go)为准。
 
 ```js
 // 微信 worker。事件类型和正文与清单对应。
@@ -70,7 +70,7 @@ const text = await oi.call("vision", "recognize", {image_ref})
 
 SDK 可以为原有的 Action 注册提供 `action` 辅助方法。`publish`、`subscribe`、`unsubscribe`、`call` 是新增的可选操作。订阅目标、调用对象和连接地址均无需作为新字段写入应用包。
 
-动态订阅由 OIS 核对来源、范围和接收方，生效后经目标 OIC 交给发起订阅的 worker。取消一份订阅只影响该订阅。发布受理、订阅生效、消费完成各自有独立含义。停止一条 watch 时，规则引擎仍应保留其他 watch 正在使用的共享订阅。
+动态订阅由 OIS 核对来源、范围和接收方，生效后经目标 OIC 交给发起订阅的 worker。取消一份订阅只影响该订阅。发布受理、订阅生效、消费完成各自有独立含义。应用停止一项处理时，应保留其他处理仍需使用的共享订阅。
 
 主动调用指明 Service、已发布成员名和参数。OIC 核实发起实例，OIS 按该实例获准的消费身份校验绑定。调用回执只完成原请求，发起者无需订阅结果。调用 OCR 的权限与读取指定原件的权限分别校验。等待期间 SDK 或 worker 继续处理其他输入、回执和取消。[调用往返与失败语义](../architecture/host-events.md)
 

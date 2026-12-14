@@ -1,6 +1,6 @@
 # Code Mode · 临时执行与程序发布
 
-**目标设计，待实现与联验。** 官方 `code-mode` OIApp 提供受限 Lua 执行器。调用者可以临时组合多项工具，也可以把同一段代码保存为有版本的程序，发布成普通 Action。两种方式共用执行器和子调用记录。已发布程序可以独立于创作它的 Agent 和 Session 使用。
+**执行契约。** [应用说明](../../../apps/code-mode/README.md)和[设备集成测试](../../../internal/integration/code_mode_device_test.go)记录 OI 侧支持范围。跨仓授权和调用按本文联验。 官方 `code-mode` OIApp 提供受限 Lua 执行器。调用者可以临时组合多项工具，也可以把同一段代码保存为有版本的程序，发布成普通 Action。两种方式共用执行器和子调用记录。已发布程序可以独立于创作它的 Agent 和 Session 使用。
 
 [交付验收](../goals/host-events.md#code-mode-tests) · [实例动态登记](app-events.md#dynamic-actions) · [受限委托](ois-access.md#delegation) · [RA 接入](https://github.com/wyw-ai/loom-remote-agent/blob/main/docs/spec/architecture/oi-integration.md#code-mode)
 
@@ -24,19 +24,19 @@ return tools.parallel({
 
 ## 提供哪些 Action
 
-以下是目标接口草案。身份、委托、调用标识和期限走可信调用上下文。表中只列业务参数，字段编码与并发更新的具体形式待联调。
+下表列出[应用清单](../../../apps/code-mode/app.yaml)中的业务参数，`?` 表示可省略。身份、委托、调用标识和期限走可信调用上下文。跨部署的调用身份按[接入协议](ois-access.md#actor-identity)推进。
 
 | Action 与参数 | 行为和结果 |
 | --- | --- |
-| `execute(code, input)` | 运行一次，返回结果或可核对的执行状态。保留执行记录，不自动创建程序。 |
+| `execute(code, input?)` | 运行一次，返回结果或可核对的执行状态。保留执行记录，不自动创建程序。 |
 | `list_programs(query?, cursor?)` | 分页查找可见程序，区分最新保存修订、当前登记修订和对外可用状态。 |
 | `get_program(id, revision?)` | 读取指定修订的代码、说明、契约和依赖声明。省略修订时读取最新保存版本，并标明生效版本。 |
-| `save_program(id, code, schema, description)` | 首次保存创建程序，后续保存产生不可变修订。保存内容含依赖声明，具体传参形式待定。若编辑依据的版本已过期，返回冲突并保留已保存版本。 |
-| `test_program(id, input)` | 开始时固定待测修订，校验输入、执行并检查输出，返回修订和子调用记录。默认使用模拟结果或明确获准的只读能力，遇到未模拟的写操作停止并报告。 |
+| `save_program(id, code, schema, description, dependencies?, expected_revision?)` | 首次保存创建程序，后续保存产生不可变修订。可通过 `dependencies` 声明依赖，以 `expected_revision` 指定编辑依据。若编辑依据的版本已过期，返回冲突并保留已保存版本。 |
+| `test_program(id, revision?, input?, mocks?)` | 开始时固定待测修订，校验输入、执行并检查输出，返回修订和子调用记录。默认使用模拟结果或明确获准的只读能力，遇到未模拟的写操作停止并报告。 |
 | `publish_program(id, revision)` | 核验发布权、指定修订、依赖和执行授权，将该程序登记为本实例的 Action。返回实际登记状态和来源，另列 Service 发布情况。 |
 | `unpublish_program(id)` | 停止该程序的新调用，撤回实例登记，保留草稿、历史和执行记录。 |
 | `delete_program(id)` | 删除已下线程序。仍在提供服务或有在途执行时返回原因。保留核对旧调用所需的身份和修订记录。 |
-| `list_executions(program_id, cursor?)` | 在可见范围内分页核对程序各次执行的修订、状态、子调用和结果引用。临时执行沿原 OI 调用查询。 |
+| `list_executions(program_id?, cursor?)` | 在可见范围内分页核对程序各次执行的修订、状态、子调用和结果引用。临时执行沿原 OI 调用查询。 |
 
 使用已发布的某一项能力，只需要对应的 Service 成员权限。读取源码、管理程序、执行任意代码以及查看执行详情分别授权。取消与查询单次执行优先沿用 OI 对原调用的操作。
 

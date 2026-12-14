@@ -2,7 +2,7 @@
 
 ## 从空白设备到第一次使用
 
-**已确认目标，待实现与联验。** OI 可以独立部署。人通过发行脚本安装或使用 Docker Compose 自动初始化。RA 可复用同一发行物组合部署；停止 RA 后 OIS、OIC 和应用仍能服务其他客户端。
+**已确认目标。** 设备管理与托管发布已有[集成覆盖](../../../../internal/integration/device_management_test.go)。真实设备与 RA 的联验另看下文。 OI 可以独立部署。人通过发行脚本安装或使用 Docker Compose 自动初始化。RA 可复用同一发行物组合部署；停止 RA 后 OIS、OIC 和应用仍能服务其他客户端。
 
 - 设备持有人安装 OIC、填写 OIS 地址，配对时确认设备及远程管理范围。独立 OIC 在进程内提供 `oic` 管理 App，本机 CLI 和远程 Action 共用宿主的配置、安装、实例与应用源管理逻辑。获准的管理者可以从远端装上第一个应用。仅允许连接的设备仍能在本地配置和修复。
 - 空设备无需预装其他 App 或填写 Registry。可先从本地交付目录或受信 HTTPS 地址安装。需要搜索和版本分发时再安装 Registry，或接入现有源；发行方可选用 File Store 保存产物。连接 OIS 不改变设备信任的源。
@@ -10,11 +10,11 @@
 - 普通应用可在清单中声明 Service，OIC 代为申请；管理应用也能动态申请。OIS 按受信主体、实际登记和发布授权维护固定来源，按消费授权给调用者可用成员。已有应用可以继续由获授权的调用方发布。
 - Bundle 是可选的安装清单，可随完整目录交付或经应用源发布。它声明安装输入、包和初始化实例；业务定义由运行中的应用维护。重装和升级尊重后续变更。
 
-验收从 `canfuu-windows` 首次接入开始。Agent 远程安装 Browser，经获准发布并刷新工具，在原对话中打开 GitHub。成功依据是目标设备上浏览器真实打开的页面。另验不运行 RA 的独立路径。[部署和组成](../../../spec/architecture/system.md#deployment) · [跨仓验收](../../../spec/goals/packages.md#windows) · [管理契约](../../../spec/reference/packages.md) · [CLI 草案](../../../spec/reference/cli.md#target)
+验收从 `canfuu-windows` 首次接入开始。Agent 远程安装 Browser，经获准发布并刷新工具，在原对话中打开 GitHub。成功依据是目标设备上浏览器真实打开的页面。另验不运行 RA 的独立路径。[部署和组成](../../../spec/architecture/system.md#deployment) · [跨仓验收](../../../spec/goals/packages.md#windows) · [管理契约](../../../spec/reference/packages.md) · [CLI](../../../spec/reference/cli.md#target)
 
 ## 工作区管理与按项目执行
 
-现有内置工作区管理与旧版按 Host 聚合都要保留可核验的项目身份、选择和授权。[现有协议与迁移](../../../spec/reference/ra-workspaces.md#legacy)
+存量内置工作区管理和按 Host 聚合的部署迁移时，须核验项目身份、选择和授权。新安装直接采用 Bundle 和通用托管发布。[存量协议与迁移](../../../spec/reference/ra-workspaces.md#legacy)
 
 - 官方 Workspace Bundle 准备 `workspace`、`filesystem`、`shell`、`skills` 四个包，只初始化管理实例。首次配置明确后，管理实例自行创建默认项目。也可以单独安装管理应用，从零个项目开始。它通过管理 Service 列举、创建、修改、启停和删除工作区。停止最后一个项目后仍能管理。管理权单独授予，默认关闭。
 - 管理 App 保存项目身份、名称、执行环境、所选 App 和期望状态。它解释各包适配契约，按项目申请具体实例和配置。OIC 核实资源范围并托管实例。停止保留定义，删除保留项目文件。

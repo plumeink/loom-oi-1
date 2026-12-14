@@ -1,20 +1,22 @@
 # OI 接入 Loom Core 的目标架构
 
-**已确认，待实现。** OIS 定义统一接入协议，通过 Service 发布能力并核定使用范围。独立 OIC 和已有服务可以用同一个 OIC SDK 接入。Core 负责消息传递、路由和恢复。何时发布事实、怎样消费或调用其他能力由应用决定。
+**架构与验收边界。** OIS 定义统一接入协议，通过 Service 发布能力并核定使用范围。独立 OIC 和已有服务可以用同一个 OIC SDK 接入。Core 负责消息传递、路由和恢复。何时发布事实、怎样消费或调用其他能力由应用决定。
 
 [目标与验收](../goals/host-events.md) · [Service 发布边界](../reference/service.md#event-members) · [OIApp v2 清单与运行契约](../reference/app-events.md)
 
-## 改造前后
+## 从单次调用到双向协作
 
 两图从左到右依次是 Agent 和其他客户端、OIS、包含 OIC 与 OIApp 的 Host。图中的应用仅用于说明数据流。
 
-**当前实现**。Remote Agent 使用 OIS 的 HTTP 目录与调用接口，MCP 客户端可从 MCP 调用同一 Service 成员。OIS 校验权限和成员绑定，再向目标通道发送 `invoke`，按连接和 `call_id` 收回结果。Host 原本就能经 WS/WSS 上报登记、心跳和回执。worker 尚无通用的主动调用或事件发布入口。代码入口为 [OIS 调用](../../../internal/ois/invoke.go)、[OIS 连接](../../../internal/ois/connection.go)和 [OIC worker](../../../internal/oic/worker.go)。
+**早期调用路径，供对照。** RA 经 OIS 的 HTTP 目录与调用接口消费 Service，MCP 客户端可调用同一成员。OIS 按目标通道派发并关联结果。当时的图没有展示后来增加的设备主动调用、事件、订阅和已有服务的反向入口。
 
 ![改造前，Agent 经 HTTP 或 MCP 调用 OIS，OIS 将请求发往固定 Host，结果沿原调用返回](assets/host-events-before.svg)
 
-**目标设计。** 左上和左下展示同一 RA 消费工具、提供入口两个方向。RA 内嵌 OIC SDK，复用进程中的 Core 直连 OIS 的 Redis。右侧的独立 OIC 通过 SDK 复用 WS/WSS，设备和 worker 无需连接 Redis。OIS 的多个实例可共同组成一个逻辑端点，无需单独部署 Core 或另装事件 Service。
+**双向接入。** 左上和左下展示同一 RA 消费工具、提供入口两个方向。RA 内嵌 OIC SDK，复用进程中的 Core 直连 OIS 的 Redis。右侧的独立 OIC 通过 SDK 复用 WS/WSS，设备和 worker 无需连接 Redis。OIS 的多个实例可共同组成一个逻辑端点，无需单独部署 Core 或另装事件 Service。
 
 ![接入 Core 后的 Agent、OIS 与 Host。微信发布事实，Today Use 通过已有 Action 消费，规则 App 独立订阅](assets/host-events-after.svg)
+
+[OIS 原生通信](../../../internal/ois/native.go)、[跨实例转交](../../../internal/ois/relay.go)、[事件与绑定](../../../internal/ois/events.go)和[订阅补投](../../../internal/ois/subscription_replay.go)各有实现。图中的微信、Today Use 与规则应用是联合验收示例。按[场景](../goals/host-events.md)单独验证真实应用和跨部署效果。调用身份从现行主体透传转到[统一契约](../reference/ois-access.md#actor-identity)仍需实现。
 
 本规范采用 [Loom Core](https://github.com/wyw-ai/loom-core) 的统一事件协议与路由契约（`docs/spec/protocol.md` 和 `docs/spec/routing.md`）。消息语义、订阅进度、归属代次和重投规则由 Core 定义。通道、实例、Service 和执行身份由 OI 解释。项目与能力契约由提供方和使用方解释。两侧各自部署，跨部署信封携带获准的正文或可读取的引用，不能只传对端私库中的事件 ID。
 
@@ -89,7 +91,7 @@ SDK 只实现宿主接入职责。独立 OIC 在其上托管本机 worker，RA �
 - 向已登记的 Core 逻辑端点交付时，OIS 仍核对通道和成员。若同一端点的合格副本共享处理状态且没有独占资源，可在同一订阅内竞争收件。详见[路由条件](../reference/ois-access.md#routing)。
 - OIS-A 回答目录查询时应看到 B 或 C 的有效登记。托管发布、撤权与改绑依据部署级状态。项目定义留在 Host 的管理 App。同一绑定从 B 切到 C 不改变工作区身份、工具来源或订阅位置。若实际实例、执行范围或成员契约被替换，按原绑定和修订复核，不能静默换目标。
 
-[现行 Server](../../../internal/ois/server.go) 的连接、登记和等待记录在进程内，[工作区发布](../../../internal/ois/workspace_publication.go)也读取本地连接。多实例实现须补足共享状态、持久收件与接管。HTTP 分页游标、配对中的请求和 MCP 会话也须能由正确实例接续，不能把临时进程身份当作逻辑部署身份。
+[Server](../../../internal/ois/server.go) 在实例内持有真实连接和等待记录。[跨实例转交](../../../internal/ois/relay.go)负责将调用交给持有者。多副本验收还须核对[工作区发布](../../../internal/ois/workspace_publication.go)、目录可见性、HTTP 分页游标、配对请求、MCP 会话与故障接管，不能从一次转交成功推断所有状态都能跨实例接续。
 
 ### RA 读取 Windows 文件
 
@@ -101,16 +103,14 @@ Windows OIC 从 B 重连到 C 后，B 释放或失效，C 重新登记并取得�
 
 ## 一条订阅直接调用已有 Action
 
-一份授权订阅可以把已发布的事件绑定到已发布的 Action。由 OIS 管理这份绑定，并代指定的消费身份发起普通调用。目标 App 不需订阅、接收事件帧、接入 SDK 或修改清单。这里的 YAML 描述 OIS 侧的关系，字段名用于说明语义，当前版本尚不能加载该配置。
+一份授权订阅可以把已发布的事件绑定到已发布的 Action。由 OIS 管理这份绑定，并代指定的消费身份发起普通调用。目标 App 不需订阅、接收事件帧、接入 SDK 或修改清单。下面是启用 Core 的 OIS 配置片段。须事先发布来源和目标，并让环境变量 `OI_EVENT_BINDING_TOKEN` 引用的身份同时获得两侧授权。见[绑定校验](../../../internal/ois/events.go)与[跨主机测试](../../../internal/integration/events_test.go)。
 
 ```yaml
-id: wechat-to-today
-source:
-  service: wechat
-  event: message_received
-target:
-  service: today-use
-  action: record_message
+subscriptions:
+  wechat-to-today:
+    source: {service: wechat, event: message_received}
+    target: {service: today-use, action: record_message}
+    credential_env: OI_EVENT_BINDING_TOKEN
 ```
 
 示例中获准的正文为 `{"sender":"alice","content":"测试消息 817"}`。如果已有 Action 就接收这两个字段，原样传入正文。假设目标改用 `text` 接收内容，可在绑定上声明 `input_mapping: {sender: sender, text: content}`，左边是目标参数，右边是正文中的来源字段。目标只收到映射选出的值。这一步生成 Service 调用参数，和 OIC 按目标 App 清单进行的本地参数适配分开。不得传入整份事件信封、私有上下文或调用凭据。
@@ -173,7 +173,7 @@ RA 在自身事务内一并记录收件、业务结果或可恢复待办及 Core
 
 ### 规则应用调用已发布的 Agent 入口
 
-规则引擎作为普通 OIApp 独立订阅微信事实，执行自己的 watch。命中后使用已发布的 `one.call_agent`。对 OIS 而言，这是一次普通 Service 调用。下图与[同一宿主的双向绑定示例](../reference/ois-access.md#ra-entry)使用相同来源。
+规则引擎作为普通 OIApp 独立订阅微信事实，按应用自己的规则判断。命中后使用已发布的 `one.call_agent`。对 OIS 而言，这是一次普通 Service 调用。下图与[同一宿主的双向绑定示例](../reference/ois-access.md#ra-entry)使用相同来源。
 
 ```mermaid
 sequenceDiagram

@@ -31,7 +31,9 @@ RA 的模型通过 `search_tools` 找到当前 Session 获准的 `{service}_{act
 
 首次联合部署时，RA 发行脚本的 `--ra-management <策略文件>` 或 Compose 的 `LOOM_RA_MANAGEMENT` 同步生成两端配置。发布者显式列出 `caller_agents` 和 `actions`，按需指定目标、可读字段和允许修改的字段。RA 的 `--ra-home` 独立启用维护脚本的文件入口，使用独立凭据。重启沿用原配置。复用已有 OIS 时在两端分别授权。操作示例见 `wyw-ai/loom-remote-agent` 的 `deploy/README.md`。
 
-有 Agent 发起调用时，RA 从 Run 确定主体，将部署、所有者和 Agent ID 放入原生调用的 `caller`。OIS 按[主体透传](ois-access.md#caller)核验并填写 `caller_peer`。目标 RA 还核对来源、消费身份、发起端点、调用者、资源和可见范围。Code Mode 脚本仅传业务参数。普通 HTTP 请求不携带这种证明，不能借受信端点的权限调用。
+**当前实现。** 有 Agent 发起调用时，RA 从 Run 确定主体，将部署、所有者和 Agent ID 放入原生调用的 `caller`。OIS 按[主体透传](ois-access.md#caller)核验并填写 `caller_peer`。目标 RA 还核对来源、消费身份、发起端点、调用者、资源和可见范围。Code Mode 脚本仅传业务参数。普通 HTTP 请求不携带这种证明，不能借受信端点的权限调用。
+
+**统一身份目标。** 切换到 [`payload.invocation`](ois-access.md#actor-identity) 后，RA 依据调用者的受信绑定核验真实归属、委托与自身字段限制。代表他人操作也不能绕过自改限制。以下旧字段测试不代表新契约已通过。
 
 `internal/ois/caller_test.go` 检查可信端点、默认拒绝、参数隔离与密钥分发。RA 的 `tests/deployment_e2e.py` 通过本地 OIS、OIC 和 Code Mode 验证按需发现、列举、读取、有限修改、新建后读回，以及主体和字段越权拒绝。两个使用独立 HOME 的 RA 进程共享 PostgreSQL 时，另一进程能读回修改和新建结果。联验还覆盖会话、Run 与事件的授权查询，以及拒绝未核准的插件内容、按摘要安装和按修订启用插件。更完整的场景见[跨仓验收](../goals/host-events.md#ra-management)。
 

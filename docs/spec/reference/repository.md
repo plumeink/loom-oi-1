@@ -1,6 +1,6 @@
 # 目录与工程约定
 
-本页描述当前 beta 的代码、配置、文档和运行产物组织。接口与字段见同目录的 [CLI](cli.md)、[OIS API](ois-api.md)、[配置](configuration.md)、[App runtime](app-runtime.md)及[终端 Action](terminal-actions.md)。
+本页描述代码、配置、文档和运行产物组织。接口与字段见同目录的 [CLI](cli.md)、[OIS API](ois-api.md)、[配置](configuration.md)、[App runtime](app-runtime.md)及[终端 Action](terminal-actions.md)。
 
 ## 源码与交付
 
@@ -8,8 +8,12 @@
 | --- | --- |
 | `cmd/ois/` | OIS CLI 程序入口 |
 | `cmd/oic/` | OIC CLI 程序入口 |
-| `internal/ois/` | 中心配置、API、MCP、连接与调用交付 |
-| `internal/oic/` | 本地配置、输入适配、worker 生命周期与 OIS 连接 |
+| `internal/ois/` | 配置、HTTP/MCP/SSE、Core 端点、连接与调用交付 |
+| `internal/oic/` | 本地配置、设备管理、包、实例、worker 生命周期与 OIS 连接 |
+| `sdk/` | 应用和服务嵌入的 OIC 接入实现，见[接入协议](ois-access.md) |
+| [Workspace](../../../apps/workspace/README.md) | 工作区管理、成员及[官方 Bundle](../../../scripts/workspace/bundle.yaml) |
+| [Code Mode](../../../apps/code-mode/README.md) | 独立的受限代码执行应用 |
+| [Registry](../../../apps/registry/app.yaml) | 可选的包与 Bundle 目录、版本与产物引用 |
 | `internal/protocol/` | WS 和 JSONL 共用的业务无关消息结构 |
 | [apps/shell](../../../apps/shell/README.md) | 独立 Go 模块，含清单模板、worker、会话与终端实现、构建和测试。Linux 包使用 Bash 和 PTY，Windows 包使用 PowerShell 7 和 ConPTY |
 | [apps/filesystem](../../../apps/filesystem/README.md) | 扩展版独立 Go 模块，根内文件操作、图像预览、平台包生成和测试 |
@@ -23,7 +27,9 @@
 
 主模块为 `github.com/wyw-ai/loom-oi`。Shell 模块 `github.com/wyw-ai/loom-oi/apps/shell` 拥有独立的 `go.mod` 和 `go.sum`，整个目录可复制到仓库外构建。主模块和 Shell 各自通过 JSONL 协议接入，CI 使用 Go 1.26.3。
 
-`scripts/build.ps1` 在 `dist/{linux,windows}-amd64/` 生成 OIS/OIC，在 `dist/apps/shell-linux/` 和 `dist/apps/shell-windows/` 生成对应平台的 amd64 Shell 包。单独构建 Shell 时输出到 App 内的 `dist/`。[构建步骤](../../../apps/shell/README.md)
+包含工作区 Bundle 的跨平台发行使用 [build-workspace.py](../../../scripts/build-workspace.py)，详见[构建步骤](../../../README.md#从源码开始)。
+
+首版验收脚本 `scripts/build.ps1` 在 `dist/{linux,windows}-amd64/` 生成 OIS/OIC，在 `dist/apps/shell-linux/` 和 `dist/apps/shell-windows/` 生成对应平台的 amd64 Shell 包。单独构建 Shell 时输出到 App 内的 `dist/`。[构建步骤](../../../apps/shell/README.md)
 
 App 需要一份 YAML 描述及可用的 runtime 入口。Shell 的发行清单均命名为 `app.yaml`，Linux 包启动 `runtime/oiapp-shell`，Windows 包启动 `runtime/oiapp-shell.exe`。两个 Action 共同使用同一个 worker。[App runtime](app-runtime.md)
 

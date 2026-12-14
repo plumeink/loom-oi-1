@@ -2,9 +2,9 @@
 
 本文提供访问方式的配置与部署示例。完整字段、默认值、路径和持久化规则以 [OIS/OIC 配置参考](../spec/reference/configuration.md)为准，接口行为见 [OIS API](../spec/reference/ois-api.md)。
 
-默认传输使用 **HTTP + 无 Token**。oi 提供 HTTP API 和 MCP 两种消费接入方式，共用下述访问配置。本版 MCP 验收入口为 `http://121.199.175.151:25100/mcp/workbench`，选择 Streamable HTTP，无需认证头或 CA 文件；直接 HTTP 调用使用 [`POST /api/v1/exec`](../spec/reference/ois-api.md#3-rest-执行)。OIC 默认通过 HTTP 地址派生 WS 连接。
+[`ois init`](../spec/reference/cli.md)生成回环监听、管理员凭据和本地 Core 配置。以下为首版双主机验收手写的 HTTP/WS 匿名配置，文中的地址和部署脚本仅对应当时的测试环境。新部署从[源码构建与初始化](../../README.md#从源码开始)开始。OIC 从所配 HTTP(S) 地址派生 WS(S) 连接。
 
-## 默认配置
+## 首版手写配置
 
 ```yaml
 version: 1
@@ -81,7 +81,7 @@ OIC 只需在通道启用认证时增加 `ois.credential_env`。Agent 只需在�
 
 OIC/OIS CLI 内部的回环管理凭据仍由程序自动管理，不需要 Agent 配置。
 
-## 加载与部署
+## 原 beta 环境的加载与部署
 
 `ois --config ois.yaml start` 每次读取监听、TLS、管理认证配置。channels/tools/vmcps 首次从 YAML 导入，此后通过管理 API 修改持久配置；不会在重启时用旧 YAML 覆盖 API 更新。
 

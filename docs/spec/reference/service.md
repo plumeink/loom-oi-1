@@ -1,14 +1,14 @@
 # Service 发布与调用
 
-Service 是本版 beta 的发布和访问单位。OIS 用同一份配置提供 REST 与可选 MCP 入口。可运行的 Host A 示例把三个 App 的六个 Action 发布到一个 workbench。[部署指南](../../guides/service-files.md) · [完整 OIS 接口](ois-api.md)
+Service 是 OIS 的发布和访问单位。Action 可经 REST、可选 MCP 或授权原生调用，事件订阅见[成员类型](#event-members)。可运行的 Host A 示例把三个 App 的六个 Action 发布到一个 workbench。[部署指南](../../guides/service-files.md) · [完整 OIS 接口](ois-api.md)
 
-当前 OIS 包含[内置工作区发布及旧版按 Host 聚合](ra-workspaces.md#legacy)。目标支持应用声明成员后由 OIC 代申请，也支持管理实例动态申请托管发布。已有普通 Service、固定来源和旧客户端继续可用。
+[内置工作区发布及旧版按 Host 聚合](ra-workspaces.md#legacy)仅供存量核查。新项目支持应用声明成员后由 OIC 代申请，也支持管理实例动态申请托管发布。已有普通 Service、固定来源和旧客户端继续可用。
 
 <a id="managed-publication"></a>
 
-## 目标扩展 · 托管发布与 Metadata
+## 托管发布与 Metadata
 
-**待实现。** 普通 Service 由获授权的调用方维护。托管 Service 由获准的 App 实例申请并维护，静态声明可交由 OIC 代表该实例办理。OIS 共用同一份发布目录，记录管理主体、稳定发布标识、允许的成员来源、访问策略和绑定修订。托管权决定谁能改定义，和 Core 选取当前连接持有进程的 Ownership 分开。
+[托管发布实现](../../../internal/ois/publications.go)与[多项目集成用例](../../../internal/integration/managed_workspace_test.go)提供核对入口。 普通 Service 由获授权的调用方维护。托管 Service 由获准的 App 实例申请并维护，静态声明可交由 OIC 代表该实例办理。OIS 共用同一份发布目录，记录管理主体、稳定发布标识、允许的成员来源、访问策略和绑定修订。托管权决定谁能改定义，和 Core 选取当前连接持有进程的 Ownership 分开。
 
 1. **声明。** App 可在清单中声明可选 `metadata`，实例登记和 Service 发布分别携带适用于自身的元数据。`metadata.capabilities` 是带版本的契约标识列表。提供方说明操作、参数、结果与语义，识别该版本的消费者核对实际暴露的成员。组合 Service 可以只暴露一部分成员，不能自动合并所有源包的能力声明。
 2. **申请。** OIC 按下述静态声明代申请，或转交管理实例提出的成员、对外名称和用途。OIC 核实发起实例、管理主体及可代管范围。OIS 按发布授权、固定来源、实例身份和有效登记验证申请。用户指定某个 Host 的后续新增范围时，授权绑定受信发布主体与允许的资源范围，不能靠自报标签纳入授权。
@@ -21,7 +21,7 @@ Service 是本版 beta 的发布和访问单位。OIS 用同一份配置提供 R
 
 <a id="service-declaration"></a>
 
-### 应用声明与自动发布 · 待实现
+### 应用声明与自动发布
 
 普通包可在清单根部声明一份期望发布的 Service。下例是 [Browser 联验](packages.md#browser)新增的片段。
 
@@ -45,17 +45,17 @@ service:
 | Service | 一份可持久化的发布配置，包含成员、访问规则和协议发布选项。同一来源可被不同 Service 复用。 |
 | Service 成员 | 以 Service 内唯一的发布名引用固定的 `(channel, app, action)`。同名来源可分别命名。MCP 将成员呈现为 Tool。 |
 
-发布者选定来源后，Agent 以成员的发布名发起调用。OIS 检查访问规则、成员归属及来源可用性，再把请求路由到对应 OIC。OIC 与 worker 沿用已有的调用、回执和取消链路。Agent 可以依次调用不同 App。现行版本只组合和发布 Action。
+发布者选定来源后，Agent 以成员的发布名发起调用。OIS 检查访问规则、成员归属及来源可用性，再把请求路由到对应 OIC。OIC 与 worker 沿用已有的调用、回执和取消链路。Agent 可以依次调用不同 App。Service 的 `events` 独立声明事件成员及其固定来源。
 
-### 目标扩展 · 运行时登记的成员
+### 运行时登记的成员
 
 应用可按[协商后的动态登记](app-events.md#dynamic-actions)提供新的 Action。以 [Code Mode](code-mode.md#publication) 为例，保存程序只产生实例内的修订，`publish_program` 请求登记可用来源。OIS 依据已有或新配置的 Service 发布关系及授权决定谁能调用。对外成员沿用原固定来源，绑定同时核对程序修订。允许使用该成员不包含管理程序或执行任意代码的权限。
 
 <a id="event-members"></a>
 
-## 目标扩展 · Event 成员
+## Event 成员
 
-接入 Core 后，Service 仍是发布和访问单位。以下扩展待实现，后文的现行 API 示例不包含这些字段。
+每个 `events[]` 含 `source.channel`、`source.app`、`source.event` 和可选 `name`，省略 `name` 时使用源事件名。见[Service 结构](../../../internal/ois/service.go)及[事件来源定义](../../../internal/ois/events.go)。完整替换时须核对并提交要保留的所有成员。
 
 | 成员 | 固定来源 | 授权目录与使用方式 |
 | --- | --- | --- |

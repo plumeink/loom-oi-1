@@ -1,6 +1,6 @@
 # CLI 与进程生命周期
 
-[当前可用命令](#current)按仓库实现列出。[目标 CLI](#target)列出后续的 [OIC 操作](#oic-cli)、[OIS 管理](#ois-cli)和[脚本约定](#cli-options)，命令拼写与参数均为草案。
+[本机进程和开发加载](#current) · [首次接入](#target) · [OIC 的设备、应用和消费命令](#oic-cli) · [OIS 管理](#ois-cli) · [脚本约定](#cli-options)。使用各自二进制的 `help --json` 核对命令。
 
 配置字段见[配置参考](configuration.md)，App 定义与 worker 协议见 [App runtime](app-runtime.md)，命令执行参数见[终端 Actions](terminal-actions.md)。
 
@@ -8,35 +8,20 @@
 
 ## 命令与参数
 
-**当前实现。** `ois` 目前从配置文件启动，未配置 `server.listen` 时默认 `:25100`。`oic` 的 v1 配置要求 `host.id`、`channel.id` 和 `ois.url`。消费方的[浏览器配对](ois-api.md)目前只授予选定的消费与管理范围，不能用来代替 OIC 的通道绑定。
+从空目录启动 `ois start` 会为缺失的默认文件 `ois.yaml` 执行[初始化](../../../internal/ois/bootstrap.go)。新配置监听 `127.0.0.1:25100`，生成本机管理员凭据并启用本地 Core。也可用 `ois init` 预先创建并检查配置。手写文件省略监听地址时仍采用 `:25100`。首次使用 `oic start` 可以只初始化本机，接入已有 OIS 用 `oic connect`。设备配对与[消费授权](ois-api.md)分别管理。
 
 ```text
+ois [--config <path>] init
 ois [--config <path>] start [--foreground]
-ois [--config <path>] status
-ois [--config <path>] stop
-ois help
-
+ois [--config <path>] status | stop | restart
 oic [--config <path>] start [--foreground]
-oic [--config <path>] install <app.yaml>
-oic [--config <path>] uninstall <app-code>
-oic [--config <path>] packages
+oic [--config <path>] status | stop | restart
 oic [--config <path>] load <app.yaml>
-oic [--config <path>] unload <app-code>
 oic [--config <path>] apps
-oic [--config <path>] status
-oic [--config <path>] stop
-oic help
+oic [--config <path>] unload <app-code>
 ```
 
-Windows 可执行文件带 `.exe`。没有子命令时显示帮助。`help`、`--help`、`-h` 不需要读取配置文件。
-
-| 参数 | 默认 | 作用 |
-|---|---|---|
-| `--config <path>` | 当前目录的 `ois.yaml` 或 `oic.yaml` | 指定服务配置；相对路径先按执行 CLI 时的当前目录转为绝对路径。可放在子命令前后。 |
-| `--foreground` | 不启用 | 仅用于 `start`，让服务留在前台。 |
-| `--help`、`-h` | 不启用 | 显示帮助。 |
-
-当前公开参数仅限上表，暂不提供 `--version`、`restart`、系统服务安装或开机启动命令。`--config` 必须使用独立的下一个参数，当前不支持 `--config=path`。`load`、`unload`、`install` 和 `uninstall` 各要求一个位置参数，其他业务子命令不接受位置参数。成功退出码为 `0`，参数、配置或操作失败为 `1`，错误写入 stderr。
+省略 `--config` 使用当前目录的 `ois.yaml` 或 `oic.yaml`，Windows 可执行文件带 `.exe`。`--foreground` 适合容器或外部服务管理器。更多命令与适用参数见下文的 [OIC](#oic-cli) 和 [OIS](#ois-cli) 表格。
 
 ## start、status 与 stop
 
@@ -57,7 +42,7 @@ Windows 可执行文件带 `.exe`。没有子命令时显示帮助。`help`、`-
 | OIS | `running`、主 `listen`、`channels.configured/online`、`apps.registered/available`、`tools.configured/available`、`vmcps` 与 `services` 数量。登记计数可包含已离线通道的最后快照。可用计数要求在线且完成登记。 |
 | OIC | `running`、`connected`、`host_id`、`channel_id`、`app_count`，以及存在错误时的 `last_error`。`connected` 表示通道已绑定；App 登记状态另看 `apps`。 |
 
-找不到有效本地服务记录时，`status` 返回 `{"running":false}`。已有记录但控制请求失败时，只有确认 PID 已退出才返回该结果，否则报错。除帮助外，CLI 都需要能读取指定的配置文件来定位状态目录。
+找不到有效本地服务记录时，`status` 返回 `{"running":false}`。已有记录但控制请求失败时，只有确认 PID 已退出才返回该结果，否则报错。本机进程控制以配置对应的状态目录定位实例。
 
 `stop` 请求资源清理，然后等待服务进程退出，正常输出 `{"stopped":true}`。停止未运行的服务会报错。前台服务也可以通过 Ctrl+C 停止；Linux 还处理 SIGTERM。日常停止使用 CLI，不需要手工处理 PID 或本地控制凭据。
 
@@ -65,17 +50,9 @@ Windows 可执行文件带 `.exe`。没有子命令时显示帮助。`help`、`-
 - 停止 OIC 会取消宿主调用、关闭 worker 并回收其托管进程；保留 App 加载记录。再次启动重载 App，但旧命令 `session_id` 不恢复。
 - OIC 通道断开后会重连并重新登记；worker 崩溃后不会自动重启。
 
-## OIC 的 install、packages、uninstall
+## 安装与本机开发加载的区别
 
-**当前只管理本机已解包、可供工作区选用的包。** 三个命令均要求本机 OIC 已启动且配置了 `workspace_manager`。OIC 通过本机控制接口接收操作。运行工作区的远程调用者不能借此提交本机路径或安装代码。
-
-| 命令 | 现行行为与限制 |
-| --- | --- |
-| `oic install <app.yaml>` | CLI 将本机路径转为绝对路径。OIC 读取 v1 定义，核验 `workspace.root_field`、`workspace.actions`、角色及本机许可后保存包代码与清单路径，返回 `code`、`version`、`root_field`、`actions`。不会复制文件、下载依赖、启动 worker 或发布 Service。 |
-| `oic packages` | 合并 `workspace_manager.packages` 和本机安装记录，逐项重新读取清单，按包代码排序。结果对象的 `apps` 是可用包，`errors` 按包代码列出失败原因。与 `oic apps` 的实例状态分开查询。 |
-| `oic uninstall <app-code>` | 仅移除本机安装记录，成功返回 `{"uninstalled":true}`。包未安装、受配置管理或仍被工作区选用时拒绝。即使已停止工作区，也须先解除选用。保留原包文件和项目数据。 |
-
-同一代码与路径可以重复安装。另一目录中的同名包须先卸载旧记录。由 `workspace_manager.packages` 配置的入口不能被 CLI 覆盖或移除。安装后原目录必须保持可读。此处的 `install` 尚不接受包名、URL、Bundle 或 `--set`。
+新部署用 [`install` 和 `run`](#oic-cli) 管理包与实例，`packages` 调用内置管理的 `list_apps`。直接加载开发目录用下文的 `load`。旧 `workspace_manager` 配置仍有 [LegacyWorkspacePackage](../../../cmd/oic/commands.go) 分支，无额外选项安装旧清单可能仅记录原路径。新工作区统一按 [Bundle](packages.md#bundle) 安装，不依赖此分支。
 
 ## OIC 的 load、apps、unload
 
@@ -101,7 +78,7 @@ OIS 暂不可达时也可以在本机加载 App，登记保持待完成状态。
 
 `oic unload <app-code>` 先删除该 App 的持久加载记录并撤销当前登记，再关闭其 worker。已有执行句柄失效；关闭阶段若报错，不会恢复已删除的记录或登记。对未加载且没有记录的 App 卸载会报 `NOT_FOUND`。
 
-重启 OIC 时重新读取保存路径上的 App YAML 和启动配置中的 `app_config`，不保存 App 包副本。恢复失败的 App 保留记录并显示为不可用，不阻止其他 App 恢复；保存记录中的 App code 不能悄悄变更。修改 OIC YAML 中的本机配置需要重启 OIC，单独 `load` 不会重新读取 OIC 配置。
+直接用 `load` 加载的 App 在 OIC 重启时重新读取保存路径上的 App YAML 和启动配置中的 `app_config`，这条开发路径不保存包副本。恢复失败的 App 保留记录并显示为不可用，不阻止其他 App 恢复；保存记录中的 App code 不能悄悄变更。修改 OIC YAML 中的本机配置需要重启 OIC，单独 `load` 不会重新读取 OIC 配置。
 
 ## 状态文件与本地控制
 
@@ -126,19 +103,17 @@ OIS 的业务持久配置另由 `server.data_file` 指定，不必位于 `state_
 
 ## 当前实现依据
 
-[CLI 生命周期](../../../internal/servicecmd/service.go) · [OIS 入口](../../../cmd/ois/main.go) · [OIC 入口](../../../cmd/oic/main.go) · [Shell worker](../../../apps/shell/cmd/worker) · [OIC 本地 App 管理](../../../internal/oic/host.go) · [工作区包操作](../../../internal/oic/packages.go) · [工作区包核验](../../../internal/oic/managed.go) · [安装、恢复与移除测试](../../../internal/oic/managed_test.go)
+[OIS 命令与资源](../../../cmd/ois/commands.go) · [OIC 管理和安装](../../../cmd/oic/commands.go) · [服务消费](../../../cmd/oic/consumer.go) · [设备 CLI 集成用例](../../../internal/integration/device_cli_test.go) · [CLI 生命周期](../../../internal/servicecmd/service.go) · [OIS 入口](../../../cmd/ois/main.go) · [OIC 入口](../../../cmd/oic/main.go) · [Shell worker](../../../apps/shell/cmd/worker) · [OIC 本地 App 管理](../../../internal/oic/host.go) · [工作区包操作](../../../internal/oic/packages.go) · [工作区包核验](../../../internal/oic/managed.go) · [安装、恢复与移除测试](../../../internal/oic/managed_test.go)
 
 <a id="target"></a>
 
-## 目标 CLI · 待实现
+## 新装与管理
 
-以下为目标行为和命令草案。与上文同名的命令保留现有用法，新增参数、安装来源、授权流程及多实例能力以本节为设计目标。现有二进制请使用[当前清单](#current)。
-
-**OIC 管本机，也作为获准客户端使用 OIS。OIS 管接入关系、对外发布、授权和投递。** 同一个服务端契约支撑 CLI、管理页面、受限管理 App 和嵌入 OIC SDK 的宿主。CLI 无需直接改数据库、写 Redis 或进入其他 Pod 的目录。
+**OIC 管本机，也作为获准客户端使用 OIS。OIS 管接入关系、对外发布、授权和投递。** CLI 无需直接改数据库、写 Redis 或进入其他 Pod 的目录。
 
 ### 第一次接入
 
-[手动引导脚本和自动 Compose](../architecture/system.md#deployment)共用以下目标命令与本机状态。脚本允许交互确认，Compose 初始化任务等依赖就绪后按预授权非交互执行，缺少授权时列出待办。初始化任务只负责本次部署的受管环境，另一台机器通过自己的 OIC 接入。已有部署复用身份和安装记录，同一次初始化只执行一次。
+[手动引导脚本和自动 Compose](../architecture/system.md#deployment)使用发行目录内的二进制和各自的持久目录。脚本允许交互确认，Compose 初始化任务等依赖就绪后按预授权非交互执行，缺少授权时列出待办。初始化任务只负责本次部署的受管环境，另一台机器通过自己的 OIC 接入。已有部署复用身份和安装记录，同一次初始化只执行一次。
 
 以下为单机默认端口示例。接入已有 OIS 时跳过 `ois start`，改用实际服务地址。无需先安装工作区或配置 Registry。
 
@@ -150,7 +125,7 @@ oic apps
 oic services
 ```
 
-1. `ois start` 负责首次初始化。`oic connect` 在首次配对获准后按需启动本机 OIC，已有进程则复用。只做本机管理时也可单独执行 `oic start`。独立 OIC 内置 `oic` 管理 App。本机安装与设备接入均可在未配置 Registry 时完成。
+1. `ois start` 负责首次初始化。`oic connect` 在首次配对获准后按需启动本机 OIC，已有进程则复用。只做本机管理时也可单独执行 `oic start`。独立 OIC 内置 `oic` 管理逻辑。没有允许的管理 Action 时，不会把管理 App 登记给远端。本机安装与设备接入均可在未配置 Registry 时完成。
 2. `oic connect` 只需 OIS 地址。OIC 发现并核对逻辑 OIS 身份，打开授权页面，展示设备信息和核对码。管理员确认设备与允许范围后，OIS 创建或复用该设备的 Host、Channel 绑定，OIC 保存本机连接和受限凭据，沿 WS/WSS 建连、重连并登记。跨机器使用已配置的 HTTPS 地址与 WSS。授权页面或一次性邀请也可在另一台有浏览器的机器上操作。
 3. **分别核准设备登记、发布、远程管理和消费范围。** 配对时可同时确认管理主体与成员范围。已获预授权或确认后，OIC 自动申请该机私有管理 Service，OIS 据实核验、发布并授权。只允许设备上线时，`oic apps` 可见本机实例，`oic services` 仍可能为空，也不开放远程安装。管理范围可稍后补授。
 接入后即可进行[无 Registry 安装 Browser 并在当前 Run 使用](packages.md#browser)的验证。
@@ -165,7 +140,7 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 <a id="oic-cli"></a>
 
-## OIC 命令草案
+## OIC 命令
 
 ### 本机进程和连接
 
@@ -173,7 +148,7 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | --- | --- |
 | `oic start [--foreground]`、`oic stop`、`oic restart` | 启停本机宿主，按保存的期望状态恢复连接与实例。进程重启不自动补做结果未明的调用。 |
 | `oic status`、`oic logs`、`oic doctor` | 查看本机服务状态、日志和诊断。分别列出连接、认证、登记、实例就绪和发布可见性，不以端口连通代替调用就绪。 |
-| `oic connect <url>`、`oic connections` | 发起配对，列出持久连接名、已核实的 OIS 身份、通道、当前连接与授权状态。同一地址的身份变化时要求重新核实。 |
+| `oic connect <url>`、`oic connect --invite <secret-file>`、`oic connections` | 发起配对，列出持久连接名、已核实的 OIS 身份、通道、当前连接与授权状态。同一地址的身份变化时要求重新核实。 |
 | `oic disconnect <connection>`、`oic forget <connection>` | 前者断开并暂停自动重连，保留配置以便再次连接。后者移除本地连接记录与对应凭据。服务端授权的撤销单独核对。 |
 | `oic autostart enable`、`oic autostart disable` | 在支持的平台配置或取消登录自启。禁用后保留安装和连接记录。 |
 | `oic version`、`oic help` | 查看程序版本、协议能力和命令用法。 |
@@ -186,10 +161,11 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | --- | --- |
 | `oic config get [section]`、`oic config update --input <patch>` | 查看可见配置或按修订更新获准字段。 |
 | `oic registries`、`oic registry add <name> <endpoint>`、`oic registry remove <name>` | 列出、添加或移除可选发行源。管理源需独立授权，移除源保留已装内容。 |
-| `oic search <keyword> --packages` | 在可用 Registry 查找可安装的包与版本。未带该选项的 `search` 查询远端 Service。 |
-| `oic install <source> [--set k=v]…` | 来源可为本地清单、获准 URL 或能从已配置源解析的包名。安装普通包使其可供实例使用，安装 Bundle 按已确认计划处理依赖、配置和实例。`--set` 只填写声明的参数。 |
+| `oic trust <url> --sha256 <digest>` | 在本机登记经过核实的可信来源和摘要，远程安装无法自行添加信任。 |
+| `oic search <keyword> --packages [--registry <name>]` | 在可用 Registry 查找可安装的包与版本。未带该选项的 `search` 查询远端 Service。 |
+| `oic install <source> [--sha256 digest] [--version version] [--dry-run] [--set k=v]…` | 来源可为本地清单、获准 URL 或能从已配置源解析的包名。安装普通包使其可供实例使用，安装 Bundle 按已确认计划处理依赖、配置和实例。`--set` 只填写声明的参数。 |
 | `oic packages`、`oic inspect <package>` | 查询本机已安装包、来源、版本、配置要求、使用者与诊断。包可用和实例运行分别呈现。 |
-| `oic upgrade <package>`、`oic uninstall <package>` | 核对版本和引用关系，显示受影响的实例。不能静默替换在途执行使用的版本或连带删除项目数据。 |
+| `oic upgrade <package> [source]`、`oic uninstall <package>` | 核对版本和引用关系，显示受影响的实例。不能静默替换在途执行使用的版本或连带删除项目数据。 |
 | `oic validate <app.yaml>` | 静态检查清单、契约和本机所需配置，报告缺失项，不启动 worker。 |
 | `oic load <app.yaml>`、`oic reload <instance>`、`oic unload <instance>` | 直接加载本机开发目录，重新读取或卸载对应实例。保留旧版按 App code 操作单实例的兼容入口。卸载实例不删除源文件。 |
 | `oic run <package> [--name <name>] [--set k=v]…` | 从已安装包创建并运行实例。相同包可有不同配置与实例身份。启动已有实例用 `app start`。 |
@@ -235,7 +211,7 @@ oic call project-docs.read_file --input '{"path":"README.md"}' --connection offi
 
 <a id="ois-cli"></a>
 
-## OIS 命令草案
+## OIS 命令
 
 ### 启动与部署
 
@@ -246,7 +222,7 @@ oic call project-docs.read_file --input '{"path":"README.md"}' --connection offi
 | `ois status`、`ois logs`、`ois doctor` | 查看当前进程、服务就绪度、日志及配置和依赖检查结果。区分 HTTP、WS/WSS、原生通信及管理能力的状态。 |
 | `ois version`、`ois help` | 查看程序版本、协议能力和用法。 |
 
-**首次初始化只创建本机可确定的默认项。** 现行版省略 `server.listen` 时采用 `:25100`，目标回环默认值适用于新安装。对外开放仍须由部署者明确配置监听、公开地址、受保护的传输和管理授权。单机可使用 SQLite。经 Core 的跨部署原生通信需要可用的 Redis Streams 和受限通信身份。所选模式缺少必需依赖时，诊断须列出缺项，不能将本机接口可用报告为跨部署已就绪。
+**首次初始化只创建本机可确定的默认项。** 现行版省略 `server.listen` 时采用 `:25100`，回环地址写入新生成的默认配置。对外开放仍须由部署者明确配置监听、公开地址、受保护的传输和管理授权。单机可使用 SQLite。经 Core 的跨部署原生通信需要可用的 Redis Streams 和受限通信身份。所选模式缺少必需依赖时，诊断须列出缺项，不能将本机接口可用报告为跨部署已就绪。
 
 多 Pod 通过 `ois start --foreground` 启动。同一逻辑部署使用共同的 PostgreSQL 权威库、Core 命名空间、Redis 和一致的身份配置，分别保留自己的运行身份、连接及本地进程控制目录。并发首启协调迁移。`stop` 只停当前进程，逻辑部署的状态通过 `get instances` 等管理操作查询。OIC 重连到其他 Pod 后通道管理与 Core 自动交接归属，使用者无需重新配对或指定处理 Pod。见[目标架构](../architecture/host-events.md#ownership)和[标准接入协议](ois-access.md)。
 
@@ -258,8 +234,8 @@ oic call project-docs.read_file --input '{"path":"README.md"}' --connection offi
 | --- | --- |
 | `ois get <resource>`、`ois describe <resource> <id>` | 列出有权查看的资源或核查单项配置、来源、状态和修订。 |
 | `ois apply -f <file>`、`ois delete <resource> <id>` | `apply` 仅用于可写定义，检查修订、引用及管理归属。不得覆盖其他应用托管的 Service。`delete` 也支持清理运行时订阅，可先用 `--dry-run` 验证。 |
-| `ois invite` | 创建有期限、限定目标和授权范围的接入邀请，供无头设备或自动化引导使用。 |
-| `ois approve <pairing-id>`、`ois reject <pairing-id>` | 不使用浏览器时，管理员也能核对设备、配对码和申请范围，再明确批准或拒绝。 |
+| `ois invite --input @host.json --output <secret-file>` | 创建有期限、限定目标和授权范围的接入邀请，供无头设备或自动化引导使用。 |
+| `ois approve <pairing-id> --input @approval.json`、`ois reject <pairing-id>` | 不使用浏览器时，管理员也能核对设备、配对码和申请范围，再明确批准或拒绝。 |
 | `ois revoke <grant-id>` | 撤销已生效授权，后续请求重新核验。对已发出的操作仍须核对原执行状态。 |
 | `ois trace <request-id>`、`ois trace <event-id>` | 按请求追踪受理、派发、子请求和回执，或按事实追踪各订阅的投递结果。只返回获准查看的记录。 |
 | `ois doctor <resource> <id>` | 诊断指定资源，定位依赖、授权、固定来源、实际登记、当前持有者或处理进度等问题。 |
@@ -284,11 +260,11 @@ ois trace req-41
 
 <a id="cli-options"></a>
 
-## 脚本与诊断约定 · 草案
+## 脚本与诊断约定
 
 | 参数 | 适用范围 |
 | --- | --- |
-| `--json`、`--help`、`help --json` | 输出可解析结果或帮助。机器可读帮助列出命令、参数、默认行为、可用条件和输出结构。普通输出优先显示对象、状态及可执行的下一步。 |
+| `--json`、`--help`、`help --json` | 输出可解析结果或帮助。OIS 返回命令、资源和可写类型，OIC 返回用法、标志与前提。 |
 | `--input <json>`、`--input @<file>`、`--input -` | 从内联 JSON、文件或标准输入读取一份业务输入。与 `apply -f` 的资源定义、`subscribe` 的订阅定义分开。 |
 | `--set <key>=<value>` | 可重复，设置包、Bundle 或实例声明的参数。敏感值使用受支持的凭据引用，不在列表、日志或诊断里回显。 |
 | `--dry-run` | 对支持预演的变更只输出校验、计划、影响对象和缺少的权限。无法预演时明确报错，不能转为真实操作。 |

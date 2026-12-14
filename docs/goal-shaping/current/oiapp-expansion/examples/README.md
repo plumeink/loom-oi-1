@@ -118,4 +118,4 @@ MCP 客户端连接同一服务的 `/mcp/workbench`，在 `tools/call` 的 `para
 
 两份 `app.yaml` 和 OIS binding 都给出完整的输入 Schema。输出结构由各 App 的 JSON Schema 描述，供契约测试和消费端使用。OIC 做基础类型绑定，worker 还需检查完整条件分支、实际 UTF-8 字节数、文件 revision、会话归属和选区边界。
 
-这批 YAML 是设计样例。当前仓库的 OIC 严格读取 App 字段，遇到新的 `result_format` 会拒绝加载整份清单。两个 worker、OIC/OIS 对图像格式的协商以及 Windows/Linux 发行包仍待实现并做端到端验收。现有验证覆盖清单结构、25 份调用参数和 OIS 绑定；实际截图、本地读写和真实客户端显示属于发行验收。[逐项实现方式](../design.md) · [验收清单](../acceptance.md)
+这批 YAML 保留封板时的样例。实现使用[官方应用清单和 Schema](../../../../spec/reference/oiapps/README.md)与[图像结果契约](../../../../spec/reference/app-runtime.md)。Windows 和 Linux 开发实测见[验证记录](../../../../reports/oiapp-expansion/verification.md)。发行前仍需核对实际截图、本地读写和真实客户端显示。[逐项实现方式](../design.md) · [验收清单](../acceptance.md)

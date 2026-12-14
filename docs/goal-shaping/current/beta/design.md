@@ -2,7 +2,9 @@
 
 本轮 `first-flow` 已于 2026-11-10 结束并归档；这里保留已确认的设计意图，后续开发查阅[项目规范](../../../spec/README.md)。本轮最终补充：多 runtime 初始化按每个 worker 分别等待最多 10 秒，详见下文加载规则。
 
-状态：已确认的首版设计，包含 2026-11-10 用户追加的默认 HTTP/WS、无 Token 及可选 HTTPS/Token 配置。用户已明确授权现有 151 与本机部署切换到新默认。此前启用 HTTPS 与独立 Token 的 A01–A13 结果保留为历史验收；新访问模式与迁移另有实测记录，二者不互相替代。配置规则见[访问配置](../../../guides/access-configuration.md)，运行步骤见[实现说明](../../../guides/build-and-run.md)，实际结果与标准见[验收规格](acceptance.md)及[验收报告](../../../reports/beta/acceptance-report.md)，讨论来源见[沟通笔记](../../archive/beta/2026-11-10-first-flow/notes.md)。
+> 本页保留 2026-11-10 确认的首版范围。下文 HTTP/WS、无 Token 的默认设置与具体主机仅对应当时的验收环境。新部署从[初始化和配对](../../../spec/reference/cli.md)开始。
+
+此前启用 HTTPS 与独立 Token 的 A01–A13 结果保留为历史验收；新访问模式与迁移另有实测记录，二者不互相替代。配置规则见[访问配置](../../../guides/access-configuration.md)，运行步骤见[实现说明](../../../guides/build-and-run.md)，实际结果与标准见[验收规格](acceptance.md)及[验收报告](../../../reports/beta/acceptance-report.md)，讨论来源见[沟通笔记](../../archive/beta/2026-11-10-first-flow/notes.md)。
 
 ## 目的与范围
 
@@ -117,7 +119,7 @@ App 描述层仍需保留。如果接入对象只是一组远程 HTTP 接口、�
 
 开发及设计文档使用 beta 分支的独立 worktree；main、alpha 和历史实验 worktree 保留，alpha 的未提交改动不修改或删除。
 
-冻结阶段仅处理文档，随后用户已授权完整开发和部署验收。实现语言、库和存储介质是工程内部选择，须满足已冻结契约；这不再是未决产品目标。
+冻结阶段仅处理文档，后续的开发和部署记录见首版报告。实现语言、库和存储介质是工程内部选择，须满足已冻结契约；这不再是未决产品目标。
 
 验收部署与绑定：
 

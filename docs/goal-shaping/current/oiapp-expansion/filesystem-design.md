@@ -1,6 +1,6 @@
 # Filesystem oiapp 技术设计（已确认）
 
-状态：Filesystem 设计于 2026-11-17 确认，`view_image` 的原尺寸、软目标及局部细节规则于 2026-11-19 确认。本文记录设计基线，运行验收待实现后执行。范围见[主设计](design.md)，沟通过程见[笔记](../../archive/oiapp-expansion/2026-11-20-initial-scope/notes.md)。
+状态：Filesystem 设计于 2026-11-17 确认，`view_image` 的原尺寸、软目标及局部细节规则于 2026-11-19 确认。本文记录设计基线，运行情况见[验证记录](../../../reports/oiapp-expansion/verification.md)。范围见[主设计](design.md)，沟通过程见[笔记](../../archive/oiapp-expansion/2026-11-20-initial-scope/notes.md)。
 
 本设计以 beta 提交 `9f935d8` 的 App/worker 边界为基础。交付一个独立 Go App，首版正式支持 Linux 和 Windows，提供七个 Action：read_file、write_file、edit_file、list_directory、find_files、search_content、view_image。
 
@@ -508,7 +508,7 @@ EOF
 
 [MCP 2025-11-25 Tools 规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#image-content)允许 tools/call 的 `result.content` 直接包含原生 ImageContent，例如 `{"type":"image","mimeType":"image/png","data":"<完整Base64>"}`。这是协议支持的图像内容，不是要求模型从文本中解码 Base64。
 
-当前工程的 [internal/ois/mcp.go](../../../../internal/ois/mcp.go) 第296–299行仍将整个业务 payload 序列化成一个 text 块，并附 structuredContent；App 即使返回 type:image 对象，也会被包进文本。因此只安装 Filesystem App 不能获得原生视觉结果。必须同步实施下述显式 OIC/OIS 通用结果扩展；再由支持图像的消费端把 ImageContent 实际交给视觉模型，通过第12节的端到端验收后才宣称 view_image 可用。Browser 当前视口 screenshot 复用同一通用链路；两项共享结果格式，不互相扩展为文件传输或对方的输入能力。
+首版只把业务结果作为文本和结构化 JSON 返回。现行 [OIC/OIS 图像结果契约](../../../spec/reference/app-runtime.md)提供原生图像内容。还要由支持图像的消费端把 ImageContent 实际交给视觉模型，通过第 12 节的端到端验收。Browser 的 `screenshot` 复用同一链路。两项共享结果格式，职责各自独立。
 
 推荐保留 protocol:1，新增可协商的 result_format，缺省 json：
 

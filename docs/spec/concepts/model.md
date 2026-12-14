@@ -1,28 +1,28 @@
 # 概念与标识
 
-oi（loom-oi）让 Agent 调用不同机器上的受控能力。当前把受控端的能力包装成 App 和 Action，经 OIC 接入 OIS，由 Service 按固定来源组合和发布，并提供 HTTP API 和 MCP 两种接入方式。本版通过 MCP 验证完整使用流程，未来扩展更多消费方式。下列术语适用于当前 beta；整体关系见[架构](../architecture/system.md)。
+OI 让应用和 Agent 发现、调用和订阅获准的跨设备能力。服务端按固定来源发布 Service 成员。HTTP API 与 MCP 提供调用入口，SSE 只向外推送事件，原生接入可经 Core 传递命令与回执。整体关系见[架构](../architecture/system.md)。
 
 ## 组成
 
 | 概念 | 定义与职责 | 当前标识或组织方式 |
 | --- | --- | --- |
-| oi / loom-oi | 项目整体，连接消费者与不同机器上的受控能力 | 当前消费接入为 HTTP API 与 MCP；组件包括 OIS、OIC 与 App |
-| OIS | 中心服务，维护 Service、成员的固定绑定和兼容发布配置，处理管理、MCP 与 REST 调用并转交执行 | `ois` CLI 启动的服务进程 |
-| OIC | 受控侧通用宿主，加载本地 App 描述，托管 worker，连接 OIS，适配并交付参数 | `oic` CLI 启动的服务进程 |
+| oi / loom-oi | 连接消费者与不同机器上的受控能力 | OIS、独立 OIC、OIC SDK 与 OIApp |
+| OIS | 核验来源、发布、授权与路由，管理连接和订阅 | 由 `ois` 启动，逻辑部署可有多个进程 |
+| 独立 OIC | 受控侧宿主，连接 OIS，管理设备、包、实例与 worker，转交调用和事件 | `oic` 启动的进程，内置设备管理能力 |
 | Host | 实际承载 OIC 和 App 的宿主机 | 本地显式配置 `host.id`；不是 Agent 的路由参数 |
-| 通道 | OIS 配置的固定 OIC 连接入口 | `channel.id`；OIS 配置 `expected_host_id`，一条通道只接受一个活动连接 |
-| App / oiapp | 一组相关 Action 的接入单位，包含 YAML 描述和配套业务实现 | 本地 `app.code`，例如 `shell`、`filesystem` |
+| 通道 | OIS 核准的逻辑接入身份，设备侧可通过配对建立 | `channel.id`；OIS 配置 `expected_host_id`，一条通道只接受一个活动连接 |
+| App / oiapp | 提供 Action、发布事件或主动消费的应用，独立包包含 YAML 和相应实现 | 本地 `app.code`，例如 `shell`、`filesystem` |
 | Action | App 内可调用的操作，声明本地输入及执行入口 | `actions` 的键，例如 `exec_command`；在通道和 App 范围内定位 |
 | runtime / worker | runtime 声明启动方式；worker 是 OIC 按该配置托管的实际进程 | 通过 stdin/stdout 上的 JSON Lines 接受调用 |
-| Service | 把一个或多个通道的 Action 按固定来源组合，设置访问规则和 MCP 发布选项 | 例如 `/mcp/workbench` |
-| Service 成员 / MCP Tool | 在 Service 内以唯一发布名引用一项 Action | `source.channel/app/action`，例如 `linux_exec_command` 指向 `linux-151/shell/exec_command` |
+| Service | 按固定来源发布 Action 或 Event，设置访问规则和 MCP 发布选项 | 例如 `/mcp/workbench` |
+| Action 成员 / MCP Tool | 在 Service 内以唯一发布名引用一项 Action | `source.channel/app/action`，例如 `linux_exec_command` 指向 `linux-151/shell/exec_command` |
 | vMCP | beta 的兼容发布配置，导入后展开为同 ID 的 Service | 仍在旧管理接口下维护的资源见 [Service 兼容规则](../reference/service.md) |
 
 Host 承载 App，App 组织 Action。Host 和 Action 登记视图来自 OIC。Service 可发布多台 Host 的 Shell 成员，每次调用只派发到该成员的固定通道。
 
 “Node”不作为 Host 的别名。未来若引入逻辑节点或负载池，需要单独定义；当前没有该实体。
 
-### 接入 Core 后的概念（目标）
+### 接入、订阅与通道归属
 
 | 概念 | 在 OI 中的含义 |
 | --- | --- |
@@ -38,7 +38,7 @@ Host 承载 App，App 组织 Action。Host 和 Action 登记视图来自 OIC。S
 
 同一个 App 可以提供 Action、发布 Event，或者只主动订阅和调用。接入方式见[标准协议](../reference/ois-access.md)、[目标架构](../architecture/host-events.md)和[清单扩展](../reference/app-events.md)。
 
-### 应用从分发到使用（目标）
+### 应用从分发到使用
 
 | 概念 | 可据此判断什么 |
 | --- | --- |

@@ -1,6 +1,6 @@
 # OIApp 分发、Bundle 与包管理
 
-**目标契约，待实现。** 本页定义职责、安装效果与失败边界。Action 名、参数和 YAML 为接口草案，现行二进制支持范围见 [CLI](cli.md)。[架构与时序](../architecture/system.md#distribution) · [联验](../goals/packages.md)
+**安装、授权与失败边界。** 当前实现见[设备管理接口](../../../internal/oic/management.go)、[安装器](../../../internal/oic/install.go)和 [CLI](cli.md)。[架构与时序](../architecture/system.md#distribution) · [联验](../goals/packages.md)
 
 ## 一套宿主管理能力，两个入口
 
@@ -25,6 +25,8 @@
 2. **发布地址。** 可从受信的 HTTP(S) 地址取清单和产物，或在本地检出 Git 仓库后按路径安装。Git 分支名、重定向后的地址和同名文件都不能代替确认过的内容版本。
 3. **可选 Registry。** 初始可无任何源，后续再按需添加。按源、类型、名称和版本解析，配置默认源后可用短名。App 和 Bundle 重名、同名源或版本不唯一时，返回带来源和类型的候选，要求明确选择。保留官方源和私有源各自的身份与访问配置，不因一个源失败转向另一个同名包。
 
+[当前安装器](../../../internal/oic/artifact.go)要求远程请求的最终来源与目标机批准的 SHA-256 匹配，含从 Registry 解析出的地址。可由本机管理员预先执行 `oic trust <source> --sha256 <digest>`。在请求中填入摘要或拥有查包权限均不能自行批准该来源。新来源须重新核实。
+
 通过 Registry 分发时，发布者先把平台产物交给 File Store，核对回执后，向 Registry 提交清单与产物引用。Registry 校验发布范围、版本、平台和引用，Bundle 发布时固定可复现的清单及其子包来源。同一发布者、源、类型、名称、版本和平台下，重交相同内容返回原记录，不能用不同字节覆盖已发布版本。废弃标志供选择和升级时提示，不改变已安装实例。
 
 跨环境推荐将发行源作为独立的只读连接。目标 Host 按已核验的源 OIS 身份、Registry Service 和凭据引用通过 HTTPS 查包，无需把本机管理入口注册到源 OIS、让业务 OIS 共享 Redis 或给消费者安装权。隔离网可选本地镜像或离线交付。源不可用只影响依赖它的查询和下载，不中断已装实例。
@@ -44,23 +46,14 @@
 | 目标 Host | 在项目目录之外持久保存来源、清单版本和摘要、已解析的包版本、初始化实例标识及操作结果。正式安装后持有可用的包内容，不要求原始交付目录一直存在 |
 | 运行中的应用 | 持久保存项目定义及后续变更。运行时不从 Bundle 回读业务状态 |
 
-示例交付目录包含 `bundle.yaml` 和 `apps/{workspace,filesystem,shell,skills}/` 下各自的清单与运行文件。发布版按目标平台提供所需产物。以下为官方工作区组合的示意格式。
+示例交付目录包含 `bundle.yaml` 和 `apps/{workspace,filesystem,shell,skills}/` 下各自的清单与运行文件。发布版按目标平台提供所需产物。下例对应[官方清单](../../../scripts/workspace/bundle.yaml)。`delegation` 约束管理实例可使用的包、路径字段、实际根目录与发布权。
 
 ```yaml
 version: 1
-bundle:
-  code: workspace
-  name: Loom Workspace
-  version: "1.0.0"
+bundle: {code: workspace, name: Loom Workspace, version: "1.0.0"}
 inputs:
-  root:
-    type: directory
-    title: 工作区目录
-    required: true
-  name:
-    type: string
-    title: 工作区名称
-    default: "${host.name}"
+  root: {type: directory, title: 工作区目录, required: true}
+  name: {type: string, title: 工作区名称, default: "${host.name}"}
 packages:
   - path: ./apps/workspace/app.yaml
   - path: ./apps/filesystem/app.yaml
@@ -70,9 +63,13 @@ instances:
   - id: workspace-manager
     package: workspace
     autostart: true
+    delegation:
+      packages: [filesystem, shell, skills]
+      directory_fields: {filesystem: root, shell: default_cwd, skills: workspace}
+      roots: ["${inputs.root}"]
+      publish: true
     config:
-      environments:
-        projects: "${inputs.root}"
+      environments: {projects: "${inputs.root}"}
       available_apps: [filesystem, shell, skills]
       default_workspace:
         name: "${inputs.name}"
@@ -92,7 +89,7 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 ## Registry OIApp 的 Action
 
-下表中 `?` 表示可省略。源和发布者身份由授权上下文核实。列表支持按需分页，搜索只返回摘要。
+下表中 `?` 表示可省略。[Registry 清单](../../../apps/registry/app.yaml)默认仅申请发布六个查询成员。`publish_package`、`publish_bundle` 和 `deprecate_package` 需单独发布和授权。搜索只返回摘要。
 
 | Action | 参数 | 结果和作用 |
 | --- | --- | --- |
@@ -119,12 +116,12 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | `update_config` | `patch, expected_revision` | 仅按可写字段和修订更新，说明是否需重启。不能借此放宽授权、改信任源或绕过实例归属 |
 | `list_apps` | 无 | 列出已安装的包、版本和状态，区别于运行中的实例 |
 | `inspect_app` | `name` | 查看安装来源、契约、配置要求、共享引用与故障 |
-| `plan_install` | `source, version?, inputs?, instance?, service?` | 解析单包或 Bundle，预览变更、必要输入和权限差额，返回可核对的计划，未提交不启动实例 |
+| `plan_install` | `source, sha256?, version?, inputs?, instance?, service?` | `inputs` 供 Bundle 使用，`instance`、`service` 供单包使用。预览变更、必要输入和权限差额，返回可核对的计划，未提交不启动实例 |
 | `install_app` | `plan_id` | 复核原计划，在获准范围内安装、初始化并申请发布，返回分项状态和稳定引用 |
-| `upgrade_app` | `name, version?` | 列明受影响的实例并按核准版本升级 |
+| `upgrade_app` | `name, source?, version?, sha256?` | 列明受影响的实例并按核准版本升级 |
 | `uninstall_app` | `name` | 核对共享引用，仅卸载不再使用的内容 |
 | `list_instances` | `package?` | 查看获准实例、管理主体、修订、就绪和登记状态 |
-| `create_instance` | `package, name, config` | 从已安装包创建独立实例，返回稳定身份 |
+| `create_instance` | `package, name, config?` | 从已安装包创建独立实例，返回稳定身份 |
 | `update_instance` | `instance_id, patch, expected_revision` | 校验归属及配置修订，报告变更和重启要求 |
 | `start_instance` | `instance_id` | 启动已有实例，核对实际就绪、登记和发布状态 |
 | `stop_instance` | `instance_id` | 停止实例，保留定义并报告登记失效 |
@@ -132,7 +129,7 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | `list_registries` | 无 | 列出可见源、默认项和可用状态，空列表有效 |
 | `add_registry` | `name, endpoint, credential_ref?` | 按源管理授权核实并配置源，凭据由宿主解析 |
 | `remove_registry` | `name` | 解除源配置，保留已安装包及历史来源 |
-| `search_packages` | `keyword, registry?` | 在已配置的源搜索 App 与 Bundle。未配源时提示可选来源，本地或可信 URL 安装无须此步 |
+| `search_packages` | `keyword, registry?, limit?, cursor?` | 在已配置的源搜索 App 与 Bundle。未配源时提示可选来源，本地或可信 URL 安装无须此步 |
 
 ## 谁确认，怎样重试
 

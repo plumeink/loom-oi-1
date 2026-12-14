@@ -1,6 +1,6 @@
 # 工作区管理、实例与托管发布
 
-**目标设计，待实现与联验。** 已有内置工作区和按 Host 聚合的旧方案见[现有协议与迁移](#legacy)。目标由官方 `workspace` OIApp 决定项目如何组织，OIC 和 OIS 分别提供通用的实例管理和托管发布。Remote Agent（RA）按同一份授权目录维护 Agent 和 Session 的选择。[目标与 MAC-WS-01](../goals/ra-workspaces.md#mac-ws-01) · [包和 Bundle](packages.md) · [连接与配对协议](ois-api.md#消费者连接和配对)
+**工作区接入契约。** 新装使用[官方 Bundle](../../../scripts/workspace/bundle.yaml)，已有内置工作区和按 Host 聚合的部署见[存量协议与迁移](#legacy)。由官方 `workspace` OIApp 决定项目如何组织，OIC 和 OIS 分别提供通用的实例管理和托管发布。Remote Agent（RA）按同一份授权目录维护 Agent 和 Session 的选择。[目标与 MAC-WS-01](../goals/ra-workspaces.md#mac-ws-01) · [包和 Bundle](packages.md) · [连接与配对协议](ois-api.md#消费者连接和配对)
 
 [接入 Core 的目标路径](../architecture/host-events.md#ownership)保留 HTTP 发现和配对。RA 内嵌 [OIC SDK](ois-access.md)，复用本进程 Core，经目标 OIS 的 Redis 传递原生命令与回执，管理和执行成员均须遵守相同的绑定、授权和结果核验规则。不能同时用 HTTP 再执行一遍。
 
@@ -44,7 +44,7 @@
 
 ## 从 Bundle 到第一个项目
 
-下面是目标安装命令，需使用支持 Bundle 的新版 CLI。在已获准接入 OIS 的 Host 上，由操作者确认本机根目录及项目名称。
+在[构建产物目录](../../../apps/workspace/README.md)执行下面的命令。先用 `oic connect` 接入 OIS，确认本机根目录及项目名称。可追加 `--dry-run` 预览安装计划。
 
 ```sh
 oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-windows
@@ -127,16 +127,16 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 RA 的标准安装器随装独立 OIC，复用已有本机 OIC 身份，核对指定 OIS 的通道与预期 Host。获准接入后复用[同一 Bundle 初始化流程](#bootstrap)，不另建项目或手配 Service。重复启动、RA 扩容或列表为空均不能重置用户的停用、删除决定。待配对、包未就绪或环境不支持时显示实际状态。容器内目录以 OIC 所在环境的可见挂载为准。
 
-目前三个基础 App 的官方发行说明覆盖 Linux、Windows。本次还须提供能在目标 Mac 原生安装、加载的 OIC、管理 App 及三个基础 App，并在同一机器的两个项目验收文件、Bash 和 Skill 读取。[现有 OIC 命令](cli.md) · [MAC-WS-01 验收步骤](../goals/ra-workspaces.md#mac-ws-01)
+[构建脚本](../../../scripts/build-workspace.py)支持 `--os darwin`。构建成功后仍须在目标 Mac 上验证 OIC、管理 App 及三个基础 App 的原生运行，并在同一机器的两个项目验收文件、Bash 和 Skill 读取。[现有 OIC 命令](cli.md) · [MAC-WS-01 验收步骤](../goals/ra-workspaces.md#mac-ws-01)
 
 <a id="legacy"></a>
 
-## 现有协议与迁移
+## 存量协议与迁移
 
-以下描述当前可用实现，解释新机制如何接续现有绑定。
+以下仅帮助识别存量部署和规划迁移。新装按上方 Bundle 路径接入。
 
 - **现有接入。** `/.well-known/loom-oi` 提供 `loom-oi-connect.v1` 与持久实例 ID。HTTP 目录、配对授权和执行独立于 MCP 发布。OIS 可通过配对范围 `workspaces` 或专用 `workspaces.credential_env` 授予现有工作区访问权。OIC 仍使用设置了 `expected_host_id` 和 `credential_env` 的通道注册。[配置参考](configuration.md) · [现有 HTTP API](ois-api.md)
-- **现有管理模式。** 配置 `workspace_manager` 后，OIC [内置加载管理 App](../../../internal/oic/managed.go)，在 [`workspaces.json`](../../../apps/workspace/app.go) 中保留初始化记录和项目定义。现行 [`oic install`](../../../internal/oic/packages.go) 依赖该模式，只登记已解包的本地清单路径。OIS [按工作区专用逻辑发布](../../../internal/ois/workspace_publication.go)管理 Service 与逐项目执行 Service，并生成用途声明。迁移时复用已核验的管理实例、项目、初始化记录和发布身份，不能再以新装为由初始化一次。
+- **现有管理模式。** 配置 `workspace_manager` 后，OIC [内置加载管理 App](../../../internal/oic/managed.go)，在 [`workspaces.json`](../../../apps/workspace/app.go) 中保留初始化记录和项目定义。[旧包管理分支](../../../internal/oic/packages.go)只登记已解包的本地清单路径。新包由[通用安装器](../../../internal/oic/install.go)处理。OIS [按工作区专用逻辑发布](../../../internal/ois/workspace_publication.go)管理 Service 与逐项目执行 Service，并生成用途声明。迁移时复用已核验的管理实例、项目、初始化记录和发布身份，不能再以新装为由初始化一次。
 - **旧版按 Host 组合。** 未启用管理 App 的 Host 可继续按 `app.code` 装载和恢复单个实例。官方 App 报告角色，OIC 核验固定目录，OIS 以已认证 Host、通道及根标识配对 `files`、`terminal` 和可选 `skills`，按 Host 维护 `ra-workspace-<host>` 一类托管 Service。一个 Service 的 `workspaces[]` 可包含多个 `workspace_ref`，各有 `host, channel, revision, members`。目录只提供有效项目，失联后撤回。该模式按固定的 9 个文件和终端工具，或加上 2 个 Skills 工具进行组合。[OIS 现有实现](../../../internal/ois/workspace.go) · [OIC 现有声明](../../../internal/oic/workspace.go)
 - **现有派发。** 通过 `POST /api/v1/exec` 同时提交 `service, action, arguments, expected_source` 和 `workspace: {workspace_ref, revision}`。使用 `Loom-Expected-Instance` 核验 OIS。发布名与预期来源、项目或修订不符时拒绝派发。保留原有 `content.v1`、取消和回执语义。
 - **迁移要求。** 升级时以旧 OIS 身份、原 Service、原项目引用及已验证的实际绑定建立到新工作区及执行 Service 的明确映射。一个旧项目最多迁移一次。原有使用权不得扩大为管理权。可确定的旧选择继续落在原项目，新旧目录并存时同一能力不重复登记。无法证明同一绑定的选择标为待确认，禁止按名字或目录相似度改投。旧 Run 和回执保留原身份，已失效的引用不得绑到新建项目。人工 Service、普通 HTTP、既有 MCP 和独立单实例 App 的用法保持兼容。

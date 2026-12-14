@@ -1,6 +1,6 @@
 # 独立部署、远程管理和应用交付
 
-**本轮目标，待实现与联验。** 当前二进制的能力以 [CLI 现状](../reference/cli.md)为准。这里定义脚本、Compose、内置管理入口和托管发布完成后的行为。[部署规则](../architecture/system.md#deployment) · [安装时序](../architecture/system.md#distribution) · [管理契约](../reference/packages.md)
+**交付目标与验收。** 已有[设备管理集成测试](../../../internal/integration/device_management_test.go)，当前命令见 [CLI](../reference/cli.md)。Windows 与 RA 联验须另行核对。这里定义脚本、Compose、内置管理入口和托管发布完成后的行为。[部署规则](../architecture/system.md#deployment) · [安装时序](../architecture/system.md#distribution) · [管理契约](../reference/packages.md)
 
 ## 最少需要人做什么
 

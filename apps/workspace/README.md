@@ -1,6 +1,6 @@
 # Workspace OIApp
 
-Workspace 管理 Host 上的项目定义、实例选择、修订和重试回执。官方清单 [app.yaml](app.yaml) 随 OIC 编译。启用后 OIC 登记一个 `workspace` 管理 App，通过受限宿主接口启动各项目的独立 worker。OIS 发布独立的管理 Service 和各工作区的执行 Service。管理入口即使没有项目也能使用。
+Workspace 管理 Host 上的项目定义、实例选择、修订和重试回执。官方 [workspace](app.yaml) 通过 [Bundle](../../scripts/workspace/bundle.yaml) 取得限定目录和包的实例管理权，向 OIC 申请项目成员。OIS 将管理 Service 与各项目执行 Service 分别发布和授权。没有项目时仍可使用管理入口。
 
 ## 安装和启动
 
@@ -10,7 +10,20 @@ Workspace 管理 Host 上的项目定义、实例选择、修订和重试回执�
 python scripts/build-workspace.py --os linux --arch amd64 --out ./dist/oi
 ```
 
-把整个输出目录复制到 Host。在该目录创建 `oic.yaml`，将 Host、通道和地址替换为已在 OIS 配置的值。先在 Host 建好环境根目录。相对配置路径以 `oic.yaml` 所在目录为基准。通道连接凭据从进程环境读取。
+把整个输出目录复制到 Host，进入该目录。已有 OIS 连接时跳过第一步。先创建要使用的工作目录，按实际地址、路径和项目名称执行。可在安装命令末尾追加 `--dry-run` 预览。
+
+```sh
+./oic connect https://ois.example.org
+./oic install ./workspace-bundle/bundle.yaml --set root=/srv/projects --set name=devbox
+./oic packages
+./oic apps
+```
+
+例如 Windows 在发行目录运行 `./oic.exe install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-windows`。首次接入须由 OIS 管理员核准设备。安装成功后还需检查[成员发布和访问范围](../../docs/spec/reference/ra-workspaces.md)，允许安装包不会自动获得项目文件访问权。添加成员时需要安装包、委托范围和项目设置三者一致。
+
+## 存量 workspace_manager 配置核查
+
+下列配置与包路径登记仅适用于[原有内置加载方式](../../docs/spec/reference/ra-workspaces.md#legacy)，新装走上面的 Bundle 流程。核对已有 `oic.yaml` 时，将 Host、通道和地址替换为已在 OIS 配置的值。先在 Host 建好环境根目录。相对配置路径以 `oic.yaml` 所在目录为基准。通道连接凭据从进程环境读取。
 
 ```yaml
 version: 1
@@ -42,7 +55,7 @@ app_config:
 - `filesystem.root`、`shell.default_cwd`、`skills.workspace` 由 OIC 按选中的项目分别设置。Filesystem 默认只读。Skills 如果已指定 `allowed_callers`，需在本机明确设置 `allow_managed_workspaces: true` 才能用于托管工作区。
 - `directory` 为环境根下的相对路径，省略时使用环境根。管理端无法指定其他根、命令行或凭据。不同工作区应选择不同目录才能分开存放文件。Shell 会校验初始工作目录，命令进程仍继承所在账户或容器的权限。需要系统级隔离时请分别部署受限账户或容器。
 
-## 安装其他包
+### 存量模式下的其他包
 
 将已审查的完整包解压到 Host 上固定的受信位置。已有的普通 App 清单增加以下声明后，worker 需要实际接受 `config.project_root` 并将发布的操作约束到项目范围内。
 

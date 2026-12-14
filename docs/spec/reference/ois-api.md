@@ -1,10 +1,10 @@
 # OIS 接口参考
 
-本文描述 beta 当前实现的 OIS HTTP、MCP 和 OIC 接入接口。新部署使用 Service 管理固定来源、访问规则和 MCP 发布。旧 Tool、vMCP 管理路由继续服务于兼容配置。[Service 契约与迁移](service.md) · [配置参考](configuration.md) · [App 运行协议](app-runtime.md)
+本文说明 OIS 的 HTTP API、MCP、SSE 与 OIC 接入边界。新部署使用 Service 管理固定来源、访问规则和 MCP 发布。旧 Tool、vMCP 管理路由继续服务于兼容配置。[Service 契约与迁移](service.md) · [配置参考](configuration.md) · [App 运行协议](app-runtime.md)
 
-[OIS 标准接入协议与 OIC SDK](ois-access.md)、[Core 原生通信及外部事件订阅](../architecture/host-events.md)属于待实现目标。外部 SSE 与 MCP 端点分开，原有 MCP 对 GET 的限制继续适用。RA 自身的 Run 流由 RA 提供。
+[标准接入协议与 OIC SDK](ois-access.md)支持 WS/WSS 或 Core 通信。对外 [SSE](#sse) 提供单向事件流。外部 SSE 与 MCP 端点分开，原有 MCP 对 GET 的限制继续适用。RA 自身的 Run 流由 RA 提供。
 
-客户端通过实例发现、消费目录和配对接口接入 OIS。现有[内置工作区管理及按 Host 组合](ra-workspaces.md#legacy)复用这些入口。目标改用[应用申请的托管发布](service.md#managed-publication)，Workspace 契约由管理 App 与消费插件解释。[内置 `oic` 管理 App](packages.md#oic-management)在设备配对确认管理范围后申请本机私有 Service。可选 Registry 通过普通 Service 发布。[设备配对](cli.md#target)分别核验登记、发布及管理范围，下文消费配对不能直接取得这些权限。
+客户端通过实例发现、消费目录和配对接口接入 OIS。现有[内置工作区管理及按 Host 组合](ra-workspaces.md#legacy)复用这些入口。新接入使用[应用申请的托管发布](service.md#managed-publication)，Workspace 契约由管理 App 与消费插件解释。[内置 `oic` 管理 App](packages.md#oic-management)在设备配对确认管理范围后申请本机私有 Service。可选 Registry 通过普通 Service 发布。[设备配对](cli.md#target)分别核验登记、发布及管理范围，下文消费配对不能直接取得这些权限。
 
 第 7 节规定 `content.v1` 在 REST 和 MCP 中的成功回执，支持 Filesystem 等 App 返回原生图像。
 
@@ -44,6 +44,14 @@ Service 的 `access.require_https` 默认 `false`，与 Token 开关独立。设
 | 撤销 | 用同一管理身份调用 `GET /api/v1/consumer/grants` 列出授权 ID 与关联的 Service，`DELETE /api/v1/consumer/grants/{id}` 即时撤销。删除 Service 或修改其访问策略会解除该 Service 的既有授权。 |
 
 配对页面、配对流程、配对令牌均使用 HTTPS 或本机回环连接。容器端口只绑定到宿主回环时，可按[配置参考](configuration.md)显式指定单个宿主 bridge 对端。调用方提供的转发头不会改变传输判定。有效的配对令牌可访问消费目录，并通过 REST 或已发布的 MCP 使用公开 Service 和授权时明确选择的受保护 Service。公开 Service 的调用继续沿用匿名身份；对受保护 Service 的调用使用 `paired:<grant_id>:<service_id>`。两种调用均遵从 Service 的 HTTPS 要求及 App 自己的访问规则。撤销后的令牌即使访问公开 Service 也会被拒绝。HTTP 执行正文可携带 `expected_source: {channel,app,action}`，与当前发布名所指来源不一致时返回 `409 BINDING_CHANGED`，不执行调用。
+
+<a id="sse"></a>
+
+### 外部事件订阅
+
+`GET /api/v1/consumer/events?service=<id>&event=<name>` 订阅已发布的 Event。需要启用 Core，未启用返回 503。按 Service 访问规则核验凭据和来源。返回 `text/event-stream`，只发送订阅后的事件。消息中的 `id` 是恢复游标，`data` 含 `event_id, service, event, payload`。订阅方保存处理完的游标，重连时用 `Last-Event-ID` 继续，按事件身份去重。游标绑定来源、Service、成员和调用凭据，失配返回 `INVALID_CURSOR`。原授权或来源失效会终止推送。
+
+SSE 不接收调用。发起操作走 HTTP、MCP 或已核准的原生通道。设备上的应用经 OIC 订阅或使用 [Action 绑定](../architecture/host-events.md#action-binding)，无需另开 SSE。[服务端实现](../../../internal/ois/event_stream.go)
 
 ### 1.1 JSON 与标识符
 

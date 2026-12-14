@@ -1,20 +1,18 @@
 # loom-oi 项目规范
 
-这里维护已交付的 beta 契约和后续目标。Service、官方 File Store 和 Windows 桌面截图已通过 Host A 的原件上传、取回和 Agent 读图验收。[Host A 验收记录](../reports/service-files/acceptance.md) · [Filesystem 与 Browser 分平台开发验证](../reports/oiapp-expansion/verification.md)
-
-oi 的目标是让 Agent 调用不同机器上的受控能力。目前提供 HTTP API 与 MCP 接入，本版通过 MCP 验证完整流程，未来会加入更多消费方式。具体范围见[目标与范围](goals/beta.md)。
+以[概念](concepts/model.md)、[系统架构](architecture/system.md)和[调用与事件流](architecture/host-events.md)为开发入口。下表区分本仓代码与目标验收。源码和测试用例能说明实现范围，跨平台、跨仓和多副本测试须另核对实际结果。首版 beta 的交付记录仅覆盖当时场景。
 
 ## 从哪里读起
 
 | 阅读目的 | 入口 | 内容 |
 | --- | --- | --- |
-| 从空设备开始部署、管理和使用 | [独立部署与脚本、Compose 初始化](architecture/system.md#deployment) · [Windows 首次接入到 Browser 打开网页](goals/packages.md#windows) · [应用交付时序](architecture/system.md#distribution) | 独立 OI、可选组合部署和跨仓验收。待实现 |
-| 配置设备和安装应用 | [内置 oic 与可选 Registry](reference/packages.md) · [Bundle](reference/packages.md#bundle) · [目标 CLI](reference/cli.md#target) | 本地与远程共用安装逻辑。待实现 |
-| 让应用自己组合并维护 Service | [托管发布和 Metadata](reference/service.md#managed-publication) · [通用能力边界](principles/design.md) | 管理主体与可信来源、可选的能力契约、旧应用兼容。待实现 |
-| 临时组合工具或发布可复用程序 | [Code Mode 契约与时序](reference/code-mode.md) · [验收](goals/host-events.md#code-mode-tests) | 官方 OIApp 的受限执行、版本管理、实例登记和 Service 发布。待实现 |
-| 让已有服务和设备通过同一协议接入 OIS | [标准接入与 OIC SDK](reference/ois-access.md) · [宿主内部结构](architecture/host-events.md#access) · [双向验收](goals/host-events.md#sdk-tests) | 独立 OIC 托管 worker，RA 等服务在进程内登记能力。WS/WSS 与 Core 共用固定来源和授权规则。待实现 |
-| OI 接入 Core 与应用协作 | [目标共识](../goal-shaping/current/host-events/design.md) · [验收](goals/host-events.md) · [目标架构与交互](architecture/host-events.md) | RA 原生接入、通道归属、独立订阅与 App 主动调用。[微信触发 Today Use 原有 Action](goals/host-events.md#wechat-today-use)为主验收。待实现 |
-| 管理 Host 工作区并接入 RA | [本轮设计](../goal-shaping/current/service-management/design.md) · [Windows 工作区安装](goals/packages.md#windows-workspace) · [工作区与 Mac 双项目验收](goals/ra-workspaces.md) · [工作区契约](reference/ra-workspaces.md) | 从内置工作区与旧版聚合方式迁移到应用自主管理、托管发布和插件识别。待实现及联验 |
+| 从空设备开始部署、管理和使用 | [独立部署与脚本、Compose 初始化](architecture/system.md#deployment) · [Windows 首次接入到 Browser 打开网页](goals/packages.md#windows) · [应用交付时序](architecture/system.md#distribution) | [发行脚本与 Compose](../../scripts/standalone)用于独立部署，组合部署另验 |
+| 配置设备和安装应用 | [内置 oic 与可选 Registry](reference/packages.md) · [Bundle](reference/packages.md#bundle) · [接入与管理命令](reference/cli.md#target) | [本机和受权远程管理](../../internal/oic/management.go)与[可选分发源](../../internal/integration/registry_test.go) |
+| 让应用自己组合并维护 Service | [托管发布和 Metadata](reference/service.md#managed-publication) · [通用能力边界](principles/design.md) | [托管发布](../../internal/ois/publications.go)与[实例管理](../../internal/oic/instances.go)分别核权 |
+| 临时组合工具或发布可复用程序 | [Code Mode 契约与时序](reference/code-mode.md) · [验收](goals/host-events.md#code-mode-tests) | [执行器与程序版本](../../apps/code-mode/README.md)及[设备集成用例](../../internal/integration/code_mode_device_test.go) |
+| 让已有服务和设备通过同一协议接入 OIS | [标准接入与 OIC SDK](reference/ois-access.md) · [宿主内部结构](architecture/host-events.md#access) · [双向验收](goals/host-events.md#sdk-tests) | [Go SDK 的 WS/WSS 接入](../../sdk/oic/README.md)和 [Rust SDK 的 Core 传输](../../sdk/rust/README.md) |
+| OI 接入 Core 与应用协作 | [目标共识](../goal-shaping/current/host-events/design.md) · [验收](goals/host-events.md) · [目标架构与交互](architecture/host-events.md) | [主机间事件用例](../../internal/integration/events_test.go)覆盖协议。[微信触发 Today Use 原有 Action](goals/host-events.md#wechat-today-use)须单独核对真实应用。 |
+| 管理 Host 工作区并接入 RA | [本轮设计](../goal-shaping/current/service-management/design.md) · [Windows 工作区安装](goals/packages.md#windows-workspace) · [工作区与 Mac 双项目验收](goals/ra-workspaces.md) · [工作区契约](reference/ra-workspaces.md) | [Bundle 集成用例](../../internal/integration/managed_workspace_test.go)覆盖应用管理和托管发布。RA 的选择与刷新另验 |
 | 通过 OI 管理 Remote Agent | [目标共识](../goal-shaping/current/host-events/design.md#ra-management) · [授权与路由](architecture/host-events.md#ra-management) · [28 个可选 Action](reference/remote-agent.md) · [联验](goals/host-events.md#ra-management) | RA 内嵌 SDK 提供普通 App。已本地联验选定成员的发现、读写、主体授权与双副本读回 |
 | 组合 Host 盘点、Service 管理和 Skill 读取 | [接口、配置与验收](goals/service-management.md) · [设计快照](../goal-shaping/archive/creator-workspace/2026-11-24-service-skills/design.md) | `loom-oi` 盘点 Host 能力并管理 Service，`skills` 读取目标机现有目录。既有接口通过本地集成测试，按授权组合的跨仓场景待联验 |
 | 核对首版终端能力 | [beta 目标与范围](goals/beta.md) | 首版终端流程、两端交付、Done 和证据 |
@@ -25,13 +23,13 @@ oi 的目标是让 Agent 调用不同机器上的受控能力。目前提供 HTT
 | 理解模块如何配合 | [系统架构](architecture/system.md) | 调用链、进程边界、加载发现、持续执行和故障生命周期 |
 | 开发、配置或接入具体接口 | 下列技术参考 | 当前字段、命令、协议和行为边界 |
 
-初次阅读建议先看目标、概念和架构；修改某个模块时再进入对应参考。部署和首次运行直接看[运行指南](../guides/build-and-run.md)，切换访问方式看[配置示例](../guides/access-configuration.md)。
+初次阅读建议先看目标、概念和架构；修改某个模块时再进入对应参考。首次安装看[发行脚本与 Compose](../../README.md#从源码开始)，复查终端示例看[运行指南](../guides/build-and-run.md)，切换访问方式看[配置示例](../guides/access-configuration.md)。
 
 ## 技术参考
 
 | 文档 | 覆盖范围 |
 | --- | --- |
-| [现行 CLI](reference/cli.md#current) · [目标 CLI 草案](reference/cli.md#target) | 区分当前可执行的命令与待实现的接入、包管理、服务消费和故障诊断操作 |
+| [现行 CLI](reference/cli.md#current) · [OIC 与 OIS 命令](reference/cli.md#target) | 本机生命周期、配对、包与实例管理、服务消费和诊断 |
 | [包管理契约](reference/packages.md#actions) · [Bundle 示例](reference/packages.md#bundle) | 内置 [`oic` 管理入口](reference/packages.md#oic-management)、可选 Registry、分发来源、安装输入与恢复规则 |
 | [OIS API](reference/ois-api.md) | 已有管理、REST、MCP 与 OIC 接入接口，以及扩展版图像结果的 HTTP/MCP 映射 |
 | [OIS/OIC 配置](reference/configuration.md) | 启动配置、持久定义、HTTP/HTTPS、各范围 Token 与路径规则 |
@@ -41,9 +39,9 @@ oi 的目标是让 Agent 调用不同机器上的受控能力。目前提供 HTT
 | [Filesystem 与 Browser](reference/oiapps/README.md) | 开发用输入输出、25 个 Action 的 YAML、主机配置、会话、失败回执和图像边界 |
 | [目录与工程约定](reference/repository.md) | 主工程与独立 App 模块、构建交付、文档、运行产物及验证入口 |
 
-技术参考中，beta 章节描述实际支持的范围，扩展版章节描述本分支的图像与 App 契约。beta 的多 runtime App 按已确认规则逐个初始化，每个 worker 的 ready 等待上限为 10 秒，不设整次 load 总共 10 秒的截止时间。
+技术参考按协议和模块维护。例子中的主机与凭据名只用于说明绑定，部署前须按实际授权配置。多 runtime 初始化和 worker 的 ready 超时见[运行时协议](reference/app-runtime.md)。
 
-[App 目录](../../apps/README.md)列出构建和加载入口。Shell 在同一独立模块内提供 Linux Bash 和 Windows PowerShell 7 两个平台包。Computer Use 当前交付 Windows 交互桌面的 `screenshot`，通用桌面输入控制属于后续范围。
+[App 目录](../../apps/README.md)列出构建和加载入口。Shell 在同一独立模块内提供 Linux/macOS Bash 和 Windows PowerShell 7 的平台包。Computer Use 当前交付 Windows 交互桌面的 `screenshot`，通用桌面输入控制属于后续范围。
 
 ## 规范与证据的关系
 

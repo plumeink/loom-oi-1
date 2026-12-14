@@ -2,7 +2,7 @@
 
 本轮共识于 2026-11-20 封板。[开发规范](../../../spec/reference/oiapps/README.md)维护后续接口约定，[封板归档](../../archive/oiapp-expansion/2026-11-20-initial-scope/design.md)保留本轮选择及当时的设计材料。
 
-本版目标是让 Agent 通过 OIS API/MCP，在指定机器上读写文件、操作网页，并能按需看见结果。已确认 **Filesystem 7 项、Browser 18 项**。其中 23 项返回普通 JSON，`view_image` 和 `screenshot` 共用有界图像结果，支持查看整图和读取局部小字。以下按 Action 列出主要输入、受控端执行方式和调用方可核对的结果。这是待实现的设计基线，发布情况以[端到端验收项](acceptance.md)的实际执行结果为准。
+本版目标是让 Agent 通过 OIS API/MCP，在指定机器上读写文件、操作网页，并能按需看见结果。已确认 **Filesystem 7 项、Browser 18 项**。其中 23 项返回普通 JSON，`view_image` 和 `screenshot` 共用有界图像结果，支持查看整图和读取局部小字。以下按 Action 列出主要输入、受控端执行方式和调用方可核对的结果。开发实测见[验证记录](../../../reports/oiapp-expansion/verification.md)，发布情况以[端到端验收项](acceptance.md)的实际执行结果为准。
 
 [YAML 与参数手册](examples/README.md)列出每个 Action 的必填、可选字段及组合约束，并附 [Filesystem 完整 app.yaml](examples/filesystem/app.yaml)、[Browser 完整 app.yaml](examples/browser/app.yaml) 和 [25 份调用参数](examples/arguments.yaml)。
 

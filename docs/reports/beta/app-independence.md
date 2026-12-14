@@ -4,7 +4,7 @@
 
 ## 交付结果
 
-- [Bash](../../../apps/bash/README.md) 和 [PowerShell](../../../apps/powershell/README.md) 分别位于 `apps/bash`、`apps/powershell`，自带 YAML、独立 Go 模块、依赖、worker、测试、构建入口和使用说明。
+- 本次验收时 Bash 和 PowerShell（现已合并为 [Shell](../../../apps/shell/README.md)）分别位于 `apps/bash`、`apps/powershell`，自带 YAML、独立 Go 模块、依赖、worker、测试、构建入口和使用说明。
 - 删除主模块的 `cmd/oiapp-terminal`、`internal/terminal` 以及原 `examples/apps` 定义；主模块移除 PTY 依赖。OIC 保留通用加载、输入适配、转发与进程托管。
 - App 自有命令、终端、会话、输出与子进程回收实现，不依赖主工程内部包、`go.work`、本地 `replace` 或另一个 App。JSONL protocol 1、App code、两 Action 和 OIS 固定绑定保持兼容。
 - 构建脚本生成两套 OIS/OIC，以及 `dist/apps/bash`、`dist/apps/powershell` 运行包；CI 将每个 App 源码复制到仓库外，在对应平台独立构建和测试。

@@ -9,7 +9,7 @@
 <marker id="arr-x" markerUnits="userSpaceOnUse" viewBox="0 0 20 20" markerWidth="20" markerHeight="20" refX="17.5" refY="10" orient="auto"><path d="M0 0 L20 10 L0 20 L5 10 Z" fill="#B92B69"/></marker>
 </defs>
 <rect x="0" y="0" width="3540" height="1992" fill="white" stroke="none" rx="0" stroke-width="2.3" />
-<text x="46" y="60" font-size="24.5" font-weight="700" text-anchor="start" fill="#245887" letter-spacing="2.5">LOOM OI     /     C4 MODEL    ·    LEVEL 3      /      01   当前实现</text>
+<text x="46" y="60" font-size="24.5" font-weight="700" text-anchor="start" fill="#245887" letter-spacing="2.5">LOOM OI     /     C4 MODEL    ·    LEVEL 3      /      01   早期架构</text>
 <text x="46" y="148" font-size="60" font-weight="760" text-anchor="start" fill="#102D4D" >工具调用与结果回传</text>
 <text x="677" y="143" font-size="33" font-weight="560" text-anchor="start" fill="#58708A" >改造前</text>
 <path d="M2040 110 L2104 110" stroke="#165CC7" stroke-width="4.8" stroke-linecap="round" fill="none" marker-end="url(#arr-c)"/>

@@ -1,6 +1,6 @@
 # OI 接入 Core、Host 事件与 OIApp 主动调用
 
-**目标已确认，待实现与验收。** OI 让不同机器上的应用既能响应调用，也能主动发布事实、订阅事件和使用已获授权的能力。已有 App 可以原样参与新流程。OIS 负责发布、授权及调用关联，内嵌的 Loom Core 负责传递和路由，OIC SDK 实现宿主接入，独立 OIC 另负责本机实例，业务判断留在应用内。
+**目标与联合验收。** [主机间事件](../../../internal/integration/events_test.go)和[嵌入式接入](../../../internal/integration/sdk_go_test.go)已有集成用例。真实 App、受托身份与跨仓场景分别核对。 OI 让不同机器上的应用既能响应调用，也能主动发布事实、订阅事件和使用已获授权的能力。已有 App 可以原样参与新流程。OIS 负责发布、授权及调用关联，内嵌的 Loom Core 负责传递和路由，OIC SDK 实现宿主接入，独立 OIC 另负责本机实例，业务判断留在应用内。
 
 [目标共识](../../goal-shaping/current/host-events/design.md) · [标准接入协议](../reference/ois-access.md) · [目标架构与交互](../architecture/host-events.md) · [清单与运行协议扩展](../reference/app-events.md) · [当前调用链](../architecture/system.md)
 
@@ -71,6 +71,14 @@
 | 由固定 `one.call_agent` 投递，尝试覆盖目标。另测限范围的动态入口与指定 Session 投递 | 固定目标不能改，动态目标越界被拒。入口只确认可靠收件，不能凭入口权限调用 `send_message`、查看事件或控制 Run。另授会话权限后按目标归属处理。 |
 | 更新请求提交后丢失回执，切换副本并重投。再换参数复用请求标识，最后撤销授权 | 重投关联原结果，无重复修订、投递或安装。同键异参失败。撤权后新调用被拒，缓存目录和 `refresh_catalog` 不能恢复权限。 |
 | 对照 Agent 目录、插件与 OI 管理 App | `refresh_catalog` 不改变在途调用或当前 Run 的选择。`refresh_context` 留在 RA。RA 插件安装权不包含设备安装、工作区管理或 Service 发布权。`loom-oi` 和 `skills` 仍可[独立使用](service-management.md)。 |
+
+<a id="actor-identity"></a>
+
+### 统一调用身份的联合验收（待实现）
+
+1. 让同一实际 Agent 直接调用并经 Code Mode 委托同一成员。沿 [统一身份](../reference/ois-access.md#actor-identity)核对真实调用者、可代表的主体、最初发起者和 Service 凭据。若仅有发起者记录，不能据此获得代理权限。
+2. 更换 Pod 后重送同一次请求，核对原回执。改调用者、被代表方或参数重用原请求键时拒绝。撤权后即使已知请求号也不能读取受限结果。
+3. 只给旧字段、业务参数伪造的身份或未经信任的转发证明。要求身份的成员一律拒绝。再用收到事件后独立发起调用的 App 验证，新操作以 App 自己的身份核权。
 
 <a id="code-mode-tests"></a>
 

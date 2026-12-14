@@ -236,6 +236,6 @@ Windows 对应命令为 `Start-Sleep -Seconds 600; Write-Output 'done'`。之后
 ## 10. 实现依据
 
 - [共享的命令执行和会话管理](../../../apps/shell/internal/terminal) · [子进程管理](../../../apps/shell/internal/procgroup)
-- [Linux PTY](../../../apps/shell/internal/terminal/process_linux.go) · [Windows ConPTY](../../../apps/shell/internal/terminal/process_windows.go)
+- [Unix PTY](../../../apps/shell/internal/terminal/process_unix.go) · [Windows ConPTY](../../../apps/shell/internal/terminal/process_windows.go)
 
 这些链接用于定位当前实现和已有测试，不表示维护本文时重新执行了功能验收。返回[规范入口](../README.md)。
