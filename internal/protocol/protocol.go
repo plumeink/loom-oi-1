@@ -31,6 +31,7 @@ type ToolDescriptor struct {
 }
 
 type Context struct {
+	ExecutionGrant  *ExecutionGrant   `json:"execution_grant,omitempty"`
 	Tools           *[]ToolDescriptor `json:"tools,omitempty"`
 	BindingRevision string            `json:"binding_revision,omitempty"`
 	ActionRevision  string            `json:"action_revision,omitempty"`
@@ -117,41 +118,44 @@ type EventInfo struct {
 // Frame is an envelope, not a schema for application results. Application
 // payloads remain opaque to the two generic hosts.
 type Frame struct {
-	Connection       string            `json:"connection,omitempty"`
-	WorkerID         string            `json:"worker_id,omitempty"`
-	SubscriptionID   string            `json:"subscription_id,omitempty"`
-	Cursor           string            `json:"cursor,omitempty"`
-	PreviousCursor   string            `json:"previous_cursor,omitempty"`
-	ExpectedRevision string            `json:"expected_revision,omitempty"`
-	PublishedApps    map[string]string `json:"published_apps,omitempty"`
-	Published        []string          `json:"published,omitempty"`
-	ChildID          string            `json:"child_id,omitempty"`
-	ParentCallID     string            `json:"parent_call_id,omitempty"`
-	Target           string            `json:"target,omitempty"`
-	Service          string            `json:"service,omitempty"`
-	Actions          []ActionInfo      `json:"actions,omitempty"`
-	ExpectedSource   *Source           `json:"expected_source,omitempty"`
-	Event            string            `json:"event,omitempty"`
-	EventID          string            `json:"event_id,omitempty"`
-	Payload          map[string]any    `json:"payload,omitempty"`
-	Type             string            `json:"type,omitempty"`
-	Protocol         int               `json:"protocol,omitempty"`
-	CallID           string            `json:"call_id,omitempty"`
-	HostID           string            `json:"host_id,omitempty"`
-	ChannelID        string            `json:"channel_id,omitempty"`
-	Host             *HostInfo         `json:"host,omitempty"`
-	Apps             []AppInfo         `json:"apps,omitempty"`
-	App              string            `json:"app,omitempty"`
-	Action           string            `json:"action,omitempty"`
-	Handler          string            `json:"handler,omitempty"`
-	Handlers         []string          `json:"handlers,omitempty"`
-	Input            map[string]any    `json:"input,omitempty"`
-	Config           map[string]any    `json:"config,omitempty"`
-	Context          Context           `json:"context,omitempty"`
-	Result           json.RawMessage   `json:"result,omitempty"`
-	ResultFormat     string            `json:"result_format,omitempty"`
-	ResultFormats    []string          `json:"result_formats,omitempty"`
-	Error            *Error            `json:"error,omitempty"`
+	OperationID          string            `json:"operation_id,omitempty"`
+	ControllerGeneration int64             `json:"controller_generation,omitempty"`
+	ExecutionRoute       *ExecutionRoute   `json:"execution_route,omitempty"`
+	Connection           string            `json:"connection,omitempty"`
+	WorkerID             string            `json:"worker_id,omitempty"`
+	SubscriptionID       string            `json:"subscription_id,omitempty"`
+	Cursor               string            `json:"cursor,omitempty"`
+	PreviousCursor       string            `json:"previous_cursor,omitempty"`
+	ExpectedRevision     string            `json:"expected_revision,omitempty"`
+	PublishedApps        map[string]string `json:"published_apps,omitempty"`
+	Published            []string          `json:"published,omitempty"`
+	ChildID              string            `json:"child_id,omitempty"`
+	ParentCallID         string            `json:"parent_call_id,omitempty"`
+	Target               string            `json:"target,omitempty"`
+	Service              string            `json:"service,omitempty"`
+	Actions              []ActionInfo      `json:"actions,omitempty"`
+	ExpectedSource       *Source           `json:"expected_source,omitempty"`
+	Event                string            `json:"event,omitempty"`
+	EventID              string            `json:"event_id,omitempty"`
+	Payload              map[string]any    `json:"payload,omitempty"`
+	Type                 string            `json:"type,omitempty"`
+	Protocol             int               `json:"protocol,omitempty"`
+	CallID               string            `json:"call_id,omitempty"`
+	HostID               string            `json:"host_id,omitempty"`
+	ChannelID            string            `json:"channel_id,omitempty"`
+	Host                 *HostInfo         `json:"host,omitempty"`
+	Apps                 []AppInfo         `json:"apps,omitempty"`
+	App                  string            `json:"app,omitempty"`
+	Action               string            `json:"action,omitempty"`
+	Handler              string            `json:"handler,omitempty"`
+	Handlers             []string          `json:"handlers,omitempty"`
+	Input                map[string]any    `json:"input,omitempty"`
+	Config               map[string]any    `json:"config,omitempty"`
+	Context              Context           `json:"context,omitempty"`
+	Result               json.RawMessage   `json:"result,omitempty"`
+	ResultFormat         string            `json:"result_format,omitempty"`
+	ResultFormats        []string          `json:"result_formats,omitempty"`
+	Error                *Error            `json:"error,omitempty"`
 }
 
 func ID(prefix string) string {

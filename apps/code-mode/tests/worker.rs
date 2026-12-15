@@ -95,6 +95,18 @@ fn publication_is_confirmed_and_revision_pinned() -> Result<()> {
     assert_eq!(w.read()?["result"]["revision"], r3);
     assert_eq!(w.ask("p", "pair", json!({"n":2}))?["result"], 3);
     assert_eq!(w.ask("current", "pair", json!({"n":2}))?["result"], 4);
+    assert_eq!(
+        w.ask("pinned", "pair", json!({"n":2, "__program_revision":r3}))?["result"],
+        4
+    );
+    assert_eq!(
+        w.ask(
+            "stale-handler",
+            "pair",
+            json!({"n":2, "__program_revision":r2})
+        )?["type"],
+        "error"
+    );
     assert_eq!(w.ask("p", "pair", json!({"n":0}))?["type"], "error");
     let withdrawal = w.ask("off", "unpublish_program", json!({"id":"pair"}))?;
     assert_eq!(withdrawal["actions"], json!([]));

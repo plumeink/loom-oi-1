@@ -14,6 +14,8 @@ import (
 )
 
 type connection struct {
+	localRoutes sync.Map
+	executions  executionStore
 	*sdk.Session
 	profile   ConnectionConfig
 	secondary bool
@@ -149,6 +151,7 @@ func (h *Host) connect() error {
 }
 
 func (h *Host) serveLink(ctx context.Context, p *connection) error {
+	defer p.executions.close()
 	name := p.profile.Name
 	h.mu.Lock()
 	if h.closed || ctx.Err() != nil {
@@ -171,6 +174,7 @@ func (h *Host) serveLink(ctx context.Context, p *connection) error {
 	}()
 	h.publishRegistration()
 	return p.Serve(ctx, sdk.Handlers{
+		Revoke: p.executions.revoke,
 		Invoke: func(ctx context.Context, f protocol.Frame) protocol.Frame { return h.receiveInvoke(ctx, p, f) },
 		Event:  func(ctx context.Context, f protocol.Frame) protocol.Frame { return h.dispatchEvent(ctx, p, f) },
 	})

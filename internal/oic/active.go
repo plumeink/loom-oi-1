@@ -10,8 +10,11 @@ import (
 )
 
 func waitsForRegistration(f protocol.Frame) bool {
+	if f.OperationID != "" {
+		return false
+	}
 	return f.ParentCallID == "" && (f.Type == "subscribe" || f.Type == "unsubscribe" ||
-		f.Type == "publish" || f.Type == "request" && f.Target == "service")
+		f.Type == "catalog" || f.Type == "publish" || f.Type == "request" && f.Target == "service")
 }
 
 // Called in stdout order after taking one of the worker's 64 active slots.
@@ -110,6 +113,17 @@ func (h *Host) handleWorkerRequest(ctx context.Context, w *worker, f protocol.Fr
 		}
 	}
 	peer := h.peers[f.Connection]
+	if f.OperationID != "" && f.Connection == "" {
+		for _, p := range h.peers {
+			if p.controls(w, f.OperationID) {
+				if peer != nil && peer != p {
+					h.mu.RUnlock()
+					return workerError(f.CallID, "FORBIDDEN", "ambiguous operation binding")
+				}
+				peer = p
+			}
+		}
+	}
 	r := h.calls[f.ParentCallID]
 	validParent := r != nil && r.worker == w && r.app == h.apps[app] && r.finished.IsZero()
 	if validParent {
@@ -152,6 +166,14 @@ func (h *Host) handleWorkerRequest(ctx context.Context, w *worker, f protocol.Fr
 	f.ChannelID = ""
 	f.HostID = ""
 	f.Context = protocol.Context{}
+	f.ExecutionRoute = nil
+	f.ControllerGeneration = 0
+	if f.OperationID != "" {
+		if peer == nil || f.Type != "request" {
+			return workerError(id, "FORBIDDEN", "missing execution binding")
+		}
+		return h.executionRequest(ctx, peer, w, f, sent)
+	}
 	if f.Type == "register_actions" {
 		return h.handleRegisterActions(ctx, app, f, w)
 	}
@@ -178,12 +200,18 @@ func (h *Host) handleWorkerRequest(ctx context.Context, w *worker, f protocol.Fr
 		case <-ctx.Done():
 		}
 	}()
+	if reply, handled := h.tryLocal(ctx, peer, w, f, sent); handled {
+		return reply
+	}
 	reply, err := peer.RequestWithDispatch(ctx, f, sent)
 	if err != nil {
 		if reply.Error != nil {
 			return protocol.Frame{Type: "error", CallID: id, Error: reply.Error}
 		}
 		return workerError(id, "CALL_RESULT_UNKNOWN", "connection lost or call expired")
+	}
+	if reply.ExecutionRoute != nil {
+		peer.cacheRoute(w, f, reply.ExecutionRoute)
 	}
 	return protocol.Frame{Type: "result", CallID: id, Result: reply.Result, ResultFormat: reply.ResultFormat}
 }

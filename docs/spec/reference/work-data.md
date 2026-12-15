@@ -2,7 +2,7 @@
 
 [目标](../../goal-shaping/current/work-data/design.md) · [配乐验收](../goals/work-data.md#music)
 
-**目标契约。** 本仓计划分别交付 `sql-use` 和 `obsidian` 两个官方 OIApp，以下接口待实现。现有 [Filesystem](oiapps/filesystem.md) 和 [File Store](oiapps/file-store.md) 沿用各自的契约。[memory-use](https://github.com/wyw-ai/memory-use/blob/main/docs/spec/README.md) 在独立仓库维护。五个应用按需组合，均可独立完成自身的读写。
+**实现范围。** [sql-use](../../../apps/sql-use/README.md) 支持本机 SQLite 工作库。[obsidian](../../../apps/obsidian/README.md) 读写本地 Vault。下文列完整目标，已实现的参数和限制以各自的清单与实测为准。现有 [Filesystem](oiapps/filesystem.md) 和 [File Store](oiapps/file-store.md) 沿用各自的契约。[memory-use](https://github.com/wyw-ai/memory-use/blob/main/docs/spec/README.md) 在独立仓库维护。五个应用按需组合，均可独立完成自身的读写。
 
 ## Agent 从哪里开始
 

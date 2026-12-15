@@ -80,7 +80,7 @@ SDK 可以为原有的 Action 注册提供 `action` 辅助方法。`publish`、`
 
 ## 哪些传输变化对已有应用透明
 
-**目标，待实现。** [普通请求](../../../internal/oic/active.go)由 OIC 识别实际 worker。升级 OIS 和 OIC 后，命中[获准的本机路径](../architecture/host-events.md#local-routing)时，调用端仍发原 Service 请求，目标仍收到同样的 `invoke`。无需修改 `app.yaml`、业务代码、SDK 或配置地址。原先只能接收调用的应用仍只能接收调用。`target=host` 的本机管理入口不承担应用间通信。
+[普通请求](../../../internal/oic/active.go)由 OIC 识别实际 worker。升级 OIS 和 OIC 并在 OIS 允许具体成员的[本机路径](ois-access.md#execution-grant)后，调用端仍发原 Service 请求，目标仍收到同样的 `invoke`。无需修改 `app.yaml`、业务代码、SDK 或配置地址。原先只能接收调用的应用仍只能接收调用。`target=host` 的本机管理入口不承担应用间通信。主动消费的进程 worker 还可发 `{"type":"catalog","call_id":"..." }`，由 OIS 仅返回该 App 当前获准服务的来源和可用修订。
 
 | 两端已有能力 | 宿主可以提供什么 |
 | --- | --- |

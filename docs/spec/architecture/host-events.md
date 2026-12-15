@@ -257,7 +257,7 @@ sequenceDiagram
 
 ### OIS 决定能访问谁，OIC 选择怎样抵达
 
-**目标，待实现。** App 只认识获准的 Service 和成员。OIS 从受信的调用身份、发起实例、发布绑定和当前权限确定唯一目标。Core Ownership 只定位持有目标通道的 OIS。OIC 可以缩短这一次传输，不能搜索替代成员、改变消费身份或自行扩权。[宿主协商](../reference/app-events.md#transport) · [授权与失效](../reference/ois-access.md#execution-grant)
+App 只认识获准的 Service 和成员。OIS 从受信的调用身份、发起实例、发布绑定和当前权限确定唯一目标。Core Ownership 只定位持有目标通道的 OIS。OIC 可以缩短这一次传输，不能搜索替代成员、改变消费身份或自行扩权。当前普通请求可使用短期本机权限，持续操作支持同一个 OIS 持有的同机和跨机连接。跨 OIS 的持续运行仍是目标。[宿主协商](../reference/app-events.md#transport) · [授权与失效](../reference/ois-access.md#execution-grant)
 
 | 实际位置 | 请求、数据和结果怎样走 |
 | --- | --- |

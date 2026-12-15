@@ -1,0 +1,62 @@
+version: 2
+app: {code: rule-engine}
+runtime: {command: [python, -B, -X, utf8, worker.py]}
+actions:
+  list_rules:
+    description: Find rules by name, source and state
+    input_schema:
+      type: object
+      properties:
+        query: {type: string}
+        source: {type: object}
+        state: {type: string}
+        cursor: {type: string}
+      additionalProperties: false
+  get_rule:
+    description: Check the active revision, subscription, coverage and waits
+    input_schema:
+      type: object
+      required: [rule_id]
+      properties:
+        rule_id: {type: string}
+      additionalProperties: false
+  apply_rule:
+    description: Create, replace or pause a complete rule by revision
+    input_schema:
+      type: object
+      required: [spec, request_id]
+      properties:
+        spec: {type: object}
+        request_id: {type: string}
+        expected_revision: {type: integer}
+      additionalProperties: false
+  preview_rule:
+    description: Evaluate bounded mock or authorized prior samples without delivery
+    input_schema:
+      type: object
+      required: [rule, samples]
+      properties:
+        rule: {type: object}
+        samples: {type: array, items: {type: object}}
+        mode: {type: string}
+      additionalProperties: false
+  list_decisions:
+    description: Inspect decisions and delivery receipts
+    input_schema:
+      type: object
+      properties:
+        rule_id: {type: string}
+        event_ref: {type: string}
+        cursor: {type: string}
+        limit: {type: integer}
+      additionalProperties: false
+  remove_rule:
+    description: Retire one rule without erasing prior decisions
+    input_schema:
+      type: object
+      required: [rule_id, expected_revision, request_id]
+      properties:
+        rule_id: {type: string}
+        expected_revision: {type: integer}
+        request_id: {type: string}
+      additionalProperties: false

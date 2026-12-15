@@ -112,7 +112,35 @@ services:
 
 ## OIS 怎样限定本机派发和持续执行
 
-**目标契约，待实现。** OIS 可以把一次核准的决定在有限范围内交由指定 OIC 执行。普通调用可复用的派发权限和特定操作可持续运行的权限分别核准。前者不能启动常驻程序，后者也不能用来调用目录中的任意其他工具。
+OIS 可以把一次核准的决定在有限范围内交由指定 OIC 执行。普通调用可复用的派发权限和特定操作可持续运行的权限分别核准。前者不能启动常驻程序，后者也不能用来调用目录中的任意其他工具。
+
+**普通调用。** 在 `channels.<channel>.app_consumers.<app>` 下用 `local_actions: ["metadata/inspect"]` 明确允许已授予的固定 Service 成员短期本机派发。首个成功调用仍通过 OIS。后续同进程、同连接请求最多复用 2 秒或 128 次。部署者只能选允许这段授权失效延迟的成员。涉及父请求委托、工作区管理、动态发布、指定修订或持续操作的请求不共用这份决定。App 发原来的 `request`，不会取得路由、凭据或其他成员的调用权。
+
+**持续操作。** 在 OIS 配置顶层按控制端 Service 设置策略。下例中的 `programs` 和 `device` 都需配置固定成员和独立的访问检查。启动凭据须可访问两个 Service。示例的设备只操作隔离测试表面。
+
+```yaml
+execution_policies:
+  programs:
+    service: device
+    start: start_program
+    update: update_program
+    stop: stop_program
+    status: get_program_state
+    surface_id: sandbox
+    actions: [capture_surface, input_step, get_input_state, stop_input]
+    release_actions: [stop_input, get_input_state]
+    keys: [w, a, d]
+    max_duration_ms: 100
+    max_steps: 100
+    ttl_ms: 15000
+    allow_remote: true
+```
+
+当前仅支持同一 OIS 实例持有的固定进程绑定。允许跨 OIC 时须显式开启 `allow_remote`。授权保存在当前实例内，最长 60 秒，不跨重启、连接切换和进程替换续期。启动以 `operation_id` 定位，保存程序、修订、控制代次、目标、按键范围、步数和时限。更新以 `request_id` 和相邻意图修订校验，须另查程序状态中的 `effective_intent_revision` 确认生效。终止后的 2 秒内仅准许核对状态和释放设备，`release_actions` 只能配置这类成员。
+
+原调用凭据可用 `GET /api/v1/executions/{operation_id}` 查看授权、路径及累计的本机请求数、远端请求数和错误数。OIC 每 200 毫秒异步报告变化，终止时尽力补报，统计缺失不代表没有执行。`DELETE` 同路径受理撤销，返回 202。真实释放依赖 [程序与设备的回执](code-mode.md#continuous-program)，授权失效本身不能证明释放。需要长时间执行、跨 OIS 实例迁移或可靠报告的场景仍按下述目标完善。
+
+验证可运行 `go test -run TestOrdinaryServiceLocalRouting ./internal/integration`。另将 `LOOM_TEST_CODE_MODE` 和 `LOOM_TEST_COMPUTER_USE` 指向本机构建的两个 worker，再运行 `go test -count=1 -run TestExecutionWorkers ./internal/integration`。测试启动临时 OIS、一个或两个 OIC 和独立进程，检查本机与跨 OIC 实际步数、修改意图、拒绝旧修订、撤销与设备释放。额外用例让临时控制进程意外退出，验证同一受控设备会在授权到期前接受新操作，旧操作不能复活。全程使用进程内模拟设备。见[集成用例](../../../internal/integration/execution_test.go)。
 
 | 核对项 | 宿主需要能验证的决定 |
 | --- | --- |

@@ -693,6 +693,10 @@ func (h *Host) invoke(ctx context.Context, f protocol.Frame, formats []string) p
 		return workerError(f.CallID, "CAPACITY_EXCEEDED", "too many in-flight calls")
 	}
 	w := a.workers[workerKey]
+	if expected, ok := ctx.Value(workerPin{}).(*worker); ok && expected != w {
+		h.mu.Unlock()
+		return workerError(f.CallID, "FORBIDDEN", "bound worker has changed")
+	}
 	callCtx, cancel := context.WithTimeout(h.ctx, 60*time.Second)
 	peer := origin(ctx)
 	wireID, _ := ctx.Value(wireKey{}).(string)

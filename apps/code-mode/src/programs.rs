@@ -15,7 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const METHODS: [&str; 9] = [
+#[path = "continuous.rs"]
+mod continuous;
+
+const METHODS: [&str; 13] = [
     "execute",
     "list_programs",
     "get_program",
@@ -25,6 +28,10 @@ const METHODS: [&str; 9] = [
     "unpublish_program",
     "delete_program",
     "list_executions",
+    "start_program",
+    "update_program",
+    "get_program_state",
+    "stop_program",
 ];
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
     v[key]
@@ -52,6 +59,7 @@ fn validate(schema: &Value, data: &Value) -> Result<()> {
 }
 
 struct Host {
+    controls: continuous::Controls,
     db: Mutex<Connection>,
     pending: Mutex<HashMap<String, mpsc::Sender<Value>>>,
     active: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -70,6 +78,7 @@ impl Host {
         CREATE TABLE IF NOT EXISTS children(parent TEXT,n INTEGER,name TEXT,request TEXT,result TEXT,PRIMARY KEY(parent,n));
         UPDATE runs SET status='unknown' WHERE status='running';")?;
         Ok(Self {
+            controls: continuous::Controls::new(&db)?,
             db: Mutex::new(db),
             grants,
             pending: Mutex::default(),
@@ -305,6 +314,9 @@ impl Host {
             Self::author(&self.db.lock().unwrap(), field(a, "id")?, actor)?;
         }
         match name {
+            "start_program" | "update_program" | "get_program_state" | "stop_program" => {
+                return self.control(f);
+            }
             "save_program" => return self.save(a, actor),
             "get_program" => return self.program(field(a, "id")?, a["revision"].as_str(), false),
             "list_programs" | "list_executions" => {
@@ -315,7 +327,7 @@ impl Host {
             }
             "delete_program" => {
                 let _guard = self.registration.lock().unwrap();
-                let changed=self.db.lock().unwrap().execute("UPDATE heads SET deleted=1 WHERE id=?1 AND registered IS NULL AND NOT EXISTS(SELECT 1 FROM runs WHERE program=?1 AND status IN('running','unknown'))",[field(a,"id")?])?;
+                let changed=self.db.lock().unwrap().execute("UPDATE heads SET deleted=1 WHERE id=?1 AND registered IS NULL AND NOT EXISTS(SELECT 1 FROM runs WHERE program=?1 AND status IN('running','unknown')) AND NOT EXISTS(SELECT 1 FROM operations WHERE program=?1 AND active=1)",[field(a,"id")?])?;
                 ensure!(changed == 1, "program published, missing or in flight");
                 return Ok(json!({"deleted":true}));
             }
@@ -362,6 +374,16 @@ impl Host {
             validate(&doc["schema"]["input"], &input)?;
         }
         let rev = field(&doc, "revision")?;
+        // A decision consumer can only *narrow* the existing Action grant.
+        // Pin the immutable revision here as the service binding may outlive
+        // a program upgrade between discovery and invocation.
+        let pure = !temporary && !test && input.get("__program_revision").is_some();
+        if pure {
+            ensure!(
+                input["__program_revision"] == rev,
+                "program revision changed"
+            );
+        }
         let program = doc["id"].as_str().unwrap_or("");
         self.db.lock().unwrap().execute(
             "INSERT INTO runs VALUES(?,?,?,?,?,'running',NULL)",
@@ -391,6 +413,7 @@ impl Host {
                     .collect()
             },
             call: Arc::new(move |n, tool, args| {
+                ensure!(!pure, "pinned decisions cannot call dependencies");
                 let child = format!("{parent}-{n}");
                 ensure!(!child_cancel.load(Ordering::Acquire), "cancelled");
                 let mut frame = json!({"type":"request","call_id":child,"parent_call_id":parent,"input":args,"target":"caller","action":tool});
@@ -523,6 +546,7 @@ pub fn serve() -> Result<()> {
         let id = f["call_id"].as_str().unwrap_or("").to_owned();
         match f["type"].as_str() {
             Some("stop" | "shutdown") => break,
+            Some("revoke") => host.revoke(&f)?,
             Some("cancel") => {
                 if let Some(token) = host.active.lock().unwrap().get(&id) {
                     token.store(true, Ordering::Release)

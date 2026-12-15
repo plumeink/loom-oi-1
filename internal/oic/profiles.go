@@ -192,6 +192,13 @@ func (h *Host) receiveInvoke(ctx context.Context, p *connection, f protocol.Fram
 		return workerError(f.CallID, "ACCESS_DENIED", "not allowed on this connection")
 	}
 	id := f.CallID
+	if f.Context.ExecutionGrant != nil || f.ExecutionRoute != nil {
+		w, err := h.installGrant(p, f)
+		if err != nil {
+			return protocol.Frame{Type: "error", CallID: id, Error: err}
+		}
+		ctx = context.WithValue(ctx, workerPin{}, w)
+	}
 	f.CallID = h.scopedID(p, id)
 	if p.secondary && f.App != "oic" {
 		f.Context.AccessIdentity = "connection:" + hashValue(p.profile.key()) + ":" + f.Context.AccessIdentity

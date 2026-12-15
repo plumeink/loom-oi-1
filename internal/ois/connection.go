@@ -192,7 +192,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 			if err := c.send(protocol.Frame{Type: "registered", Published: published, PublishedApps: byApp}); err != nil {
 				return
 			}
-		case "request", "publish", "subscribe", "unsubscribe", "catalog", "request_status", "request_cancel", "subscriptions", "subscribe_action", "unsubscribe_action":
+		case "request", "publish", "subscribe", "unsubscribe", "catalog", "request_status", "request_cancel", "subscriptions", "subscribe_action", "unsubscribe_action", "execution_report":
 			if !c.handleActive(frame) {
 				return
 			}

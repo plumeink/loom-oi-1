@@ -235,7 +235,7 @@ func (w *worker) read(r io.Reader) {
 			if ch != nil {
 				ch <- frame
 			}
-		case "request", "register_actions", "publish", "subscribe", "unsubscribe":
+		case "request", "register_actions", "publish", "subscribe", "unsubscribe", "catalog":
 			if w.host == nil || frame.CallID == "" {
 				w.fail(errors.New("unbound worker request"))
 				w.group.Close()

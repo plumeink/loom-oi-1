@@ -23,6 +23,8 @@ type snapshot struct {
 }
 
 type Server struct {
+	executions        map[string]*execution
+	executionReports  map[string]executionReport
 	connections       sync.WaitGroup
 	revision          int64
 	remote            map[string]*connection
@@ -59,6 +61,11 @@ func New(configPath string) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, state: st, live: make(map[string]*connection), snapshots: make(map[string]snapshot), pending: make(map[string]*pendingCall), sessions: make(map[string]*mcpSession)}
 	s.mux = http.NewServeMux()
+	if err := s.validateExecutionPolicies(); err != nil {
+		return nil, err
+	}
+	s.mux.HandleFunc("GET /api/v1/executions/{operation}", s.executionStatus)
+	s.mux.HandleFunc("DELETE /api/v1/executions/{operation}", s.executionRevoke)
 	s.registerConsumerRoutes()
 	s.registerHostPairingRoutes()
 	if err := s.startNative(); err != nil {

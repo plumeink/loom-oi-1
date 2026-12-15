@@ -2,7 +2,7 @@
 
 [目标](../../goal-shaping/current/work-data/design.md) · [接口和回执](../reference/work-data.md) · [File Store](../reference/oiapps/file-store.md)
 
-以下是目标验收条件。`sql-use` 和 `obsidian` 还需实现。先在无 One、无记忆服务的环境里独立验证两个应用，再按[发布分工](../reference/work-data.md#actions)进行五个 App 的联验。
+以下是目标验收条件。两个本机应用的独立验收入口是相邻 loom-one 的 `tests/workbench_e2e.py`。先在无 One、无记忆服务的环境里独立验证两个应用，再按[发布分工](../reference/work-data.md#actions)进行五个 App 的联验。
 
 ## 两个应用各自能完成的工作
 

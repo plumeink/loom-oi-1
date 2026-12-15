@@ -1,0 +1,398 @@
+package ois
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wyw-ai/loom-oi/internal/protocol"
+)
+
+// A controller Service needs an explicit policy and the principal needs
+// simultaneous access to both the controller and device Services.
+type ExecutionPolicy struct {
+	Service        string   `yaml:"service" json:"service"`
+	Start          string   `yaml:"start" json:"start"`
+	Update         string   `yaml:"update" json:"update"`
+	Status         string   `yaml:"status" json:"status"`
+	Stop           string   `yaml:"stop" json:"stop"`
+	SurfaceID      string   `yaml:"surface_id" json:"surface_id"`
+	Actions        []string `yaml:"actions" json:"actions"`
+	Keys           []string `yaml:"keys" json:"keys"`
+	MaxDurationMS  int64    `yaml:"max_duration_ms" json:"max_duration_ms"`
+	MaxSteps       int64    `yaml:"max_steps" json:"max_steps"`
+	TTLMS          int64    `yaml:"ttl_ms" json:"ttl_ms"`
+	AllowRemote    bool     `yaml:"allow_remote" json:"allow_remote"`
+	ReleaseActions []string `yaml:"release_actions,omitempty" json:"release_actions,omitempty"`
+}
+
+type execution struct {
+	grant                                protocol.ExecutionGrant
+	route                                protocol.ExecutionRoute
+	controller, principal, credentialEnv string
+	origin, device                       *connection
+	stopped                              string
+	releaseUntil                         time.Time
+	startHash, updateHash                string
+}
+type executionReport struct {
+	LocalCalls  int64 `json:"local_calls"`
+	RemoteCalls int64 `json:"remote_calls"`
+	Errors      int64 `json:"errors"`
+}
+type executionCall struct {
+	op                 string
+	generation, intent int64
+}
+type executionKey struct{}
+
+func (s *Server) validateExecutionPolicies() error {
+	s.executions = map[string]*execution{}
+	s.executionReports = map[string]executionReport{}
+	for id, p := range s.cfg.ExecutionPolicies {
+		seen := map[string]bool{}
+		for _, name := range []string{p.Start, p.Update, p.Stop, p.Status} {
+			if !validID(name) || seen[name] {
+				return fmt.Errorf("invalid controller action in execution policy %q", id)
+			}
+			seen[name] = true
+		}
+		if !validID(id) || !validID(p.Service) || id == p.Service || p.SurfaceID == "" || len(p.Actions) == 0 || p.MaxSteps < 1 || p.MaxSteps > 1000000 ||
+			p.MaxDurationMS < 1 || p.MaxDurationMS > 5000 || p.TTLMS < p.MaxDurationMS || p.TTLMS > 60000 {
+			return fmt.Errorf("invalid execution policy for %q", id)
+		}
+		for _, action := range p.Actions {
+			if !validID(action) {
+				return fmt.Errorf("invalid execution member in %q", id)
+			}
+		}
+		for _, action := range p.ReleaseActions {
+			if !slices.Contains(p.Actions, action) {
+				return fmt.Errorf("release member must be part of execution policy %q", id)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) executionRouteLocked(ctl Source, p ExecutionPolicy, bearer string, secure bool) (protocol.ExecutionRoute, *connection, *protocol.Error) {
+	svc, identity, err := s.accessedServiceLocked(p.Service, bearer, secure, false)
+	deny := func(msg string) (protocol.ExecutionRoute, *connection, *protocol.Error) {
+		return protocol.ExecutionRoute{}, nil, protocol.Err("FORBIDDEN", msg)
+	}
+	if err != nil || svc.Access.CredentialEnv == "" || s.state.Published[p.Service].Revision != "" {
+		return deny("device requires a fixed authorized Service")
+	}
+	route := protocol.ExecutionRoute{Controller: ctl, ControllerWorkers: s.sourceAppLocked(ctl).WorkerIDs, Service: p.Service, Identity: identity, Targets: map[string]Source{}}
+	if len(route.ControllerWorkers) == 0 {
+		return deny("controller must have registered process workers")
+	}
+	var device Source
+	for _, name := range p.Actions {
+		var target Source
+		for _, m := range svc.Actions {
+			if m.Name == name {
+				target = m.Source
+				break
+			}
+		}
+		info, ready := s.readyActionLocked(target)
+		if !ready || info.Revision != "" || !s.localMemberLocked(p.Service, target) || target.Channel != ctl.Channel && !p.AllowRemote {
+			return deny("target must be a ready fixed member within the allowed processing boundary")
+		}
+		if device.App != "" && (device.App != target.App || device.Channel != target.Channel) {
+			return deny("an operation must have a single target instance")
+		}
+		device = target
+		route.Targets[name] = target
+	}
+	route.Local = device.Channel == ctl.Channel
+	route.ReleaseActions = p.ReleaseActions
+	route.DeviceWorkers = s.sourceAppLocked(device).WorkerIDs
+	peer := s.live[device.Channel]
+	if peer == nil || len(route.DeviceWorkers) == 0 {
+		return deny("target must be a connected process Host on this OIS")
+	}
+	return route, peer, nil
+}
+func executionInt(x any) int64 { n, _ := strconv.ParseInt(fmt.Sprint(x), 10, 64); return n }
+
+func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer string, secure bool, src Source, frame *protocol.Frame) (func(), *protocol.Error) {
+	done := func() {}
+	deny := func(msg string) (func(), *protocol.Error) { return done, protocol.Err("FORBIDDEN", msg) }
+	if call, ok := ctx.Value(executionKey{}).(executionCall); ok {
+		x := s.executions[call.op]
+		if x == nil || x.grant.IntentRevision != call.intent || x.grant.ControllerGeneration != call.generation ||
+			svc != x.grant.Service || x.route.Targets[name] != src || !s.executionMemberLocked(x, name) {
+			return deny("operation or device binding changed")
+		}
+		route, g := x.route, x.grant
+		route.Mode = "device"
+		frame.ExecutionRoute = &route
+		frame.Context.ExecutionGrant = &g
+		return done, nil
+	}
+	p, ok := s.cfg.ExecutionPolicies[svc]
+	if !ok || !slices.Contains([]string{p.Start, p.Status, p.Stop, p.Update}, name) {
+		return done, nil
+	}
+	op, _ := frame.Input["operation_id"].(string)
+	if op == "" || len(op) > 160 || strings.TrimSpace(op) != op || strings.ContainsAny(op, "/\x00") || bearer == "" || s.state.Services[svc].Access.CredentialEnv == "" {
+		return deny("authenticated controller and operation ID required")
+	}
+	principal := secretDigest(bearer)
+	x := s.executions[op]
+	if x != nil && (x.controller != svc || x.principal != principal || x.route.Controller.Channel != src.Channel || x.route.Controller.App != src.App || x.origin != s.live[src.Channel]) {
+		return deny("operation belongs to a different principal or binding")
+	}
+	raw, _ := json.Marshal(frame.Input)
+	hash := secretDigest(string(raw))
+	mode := "status"
+	switch name {
+	case p.Start:
+		mode = "start"
+		if x != nil {
+			if x.startHash != hash || x.grant.IntentRevision != 1 || !s.executionValidLocked(x) {
+				return deny("operation ID already consumed")
+			}
+			break
+		}
+		program, _ := frame.Input["program_id"].(string)
+		rev, _ := frame.Input["revision"].(string)
+		if program == "" || rev == "" || frame.Input["surface_id"] != p.SurfaceID || executionInt(frame.Input["intent_revision"]) != 1 {
+			return deny("program, surface and initial intent required")
+		}
+		route, peer, e := s.executionRouteLocked(src, p, bearer, secure)
+		if e != nil {
+			return done, e
+		}
+		now := time.Now()
+		route.ExpiresAtMS = now.UnixMilli() + p.TTLMS
+		grant := protocol.ExecutionGrant{OperationID: op, ControllerGeneration: now.UnixMicro(), IntentRevision: 1, ExpiresAtMS: route.ExpiresAtMS,
+			ProgramID: program, Revision: rev, SurfaceID: p.SurfaceID, Service: p.Service, Actions: p.Actions, Keys: p.Keys, MaxSteps: p.MaxSteps, MaxDurationMS: p.MaxDurationMS}
+		if len(s.executions) >= 4096 {
+			return deny("operation history capacity exceeded")
+		}
+		x = &execution{controller: svc, principal: principal, credentialEnv: s.state.Services[svc].Access.CredentialEnv, origin: s.live[src.Channel], device: peer, grant: grant, route: route, startHash: hash}
+		x.releaseUntil = time.UnixMilli(grant.ExpiresAtMS).Add(2 * time.Second)
+		s.executions[op] = x
+		go s.watchExecution(op, x)
+	case p.Stop:
+		if x == nil {
+			// A stop racing the initial admission fences this operation ID.
+			if len(s.executions) < 4096 {
+				x = &execution{controller: svc, principal: principal, origin: s.live[src.Channel], route: protocol.ExecutionRoute{Controller: src}, stopped: "stopped before admission"}
+				s.executions[op] = x
+				s.expireExecution(op, x)
+			}
+			return deny("operation has not started")
+		}
+		mode = "stop"
+		done = func() { s.stopExecution(op, x, "stop requested") }
+	case p.Update:
+		if x == nil || !s.executionValidLocked(x) {
+			return deny("operation expired or revoked")
+		}
+		mode = "update"
+		if x.updateHash != hash {
+			requestID, _ := frame.Input["request_id"].(string)
+			if executionInt(frame.Input["expected_intent_revision"]) != x.grant.IntentRevision || executionInt(frame.Input["intent_revision"]) != x.grant.IntentRevision+1 || strings.TrimSpace(requestID) == "" {
+				return deny("stale intent revision")
+			}
+			x.grant.IntentRevision++
+			x.updateHash = hash
+		}
+	}
+	if x == nil || x.grant.OperationID == "" {
+		return deny("operation not found")
+	}
+	route, g := x.route, x.grant
+	route.Mode = mode
+	frame.ExecutionRoute = &route
+	frame.Context.ExecutionGrant = &g
+	return done, nil
+}
+
+func (s *Server) executionTokenLocked(x *execution) (string, string) {
+	if _, ok := s.state.ConsumerGrants[x.principal]; ok {
+		return "", x.principal
+	}
+	if b := os.Getenv(x.credentialEnv); b != "" && secretDigest(b) == x.principal {
+		return b, ""
+	}
+	return "", ""
+}
+func (s *Server) executionValidLocked(x *execution) bool {
+	return s.executionMemberLocked(x, "")
+}
+func (s *Server) executionMemberLocked(x *execution, member string) bool {
+	if x.stopped != "" || x.grant.ExpiresAtMS <= time.Now().UnixMilli() {
+		if !slices.Contains(x.route.ReleaseActions, member) || time.Now().After(x.releaseUntil) {
+			return false
+		}
+	}
+	if s.closed || s.draining || s.live[x.origin.channel] != x.origin || s.live[x.device.channel] != x.device {
+		return false
+	}
+	b, d := s.executionTokenLocked(x)
+	if b == "" && d == "" {
+		return false
+	}
+	for _, svc := range []string{x.controller, x.grant.Service} {
+		service, identity, e := s.accessedServiceForGrantLocked(svc, b, true, false, d)
+		if e != nil || service.Access.CredentialEnv == "" || s.state.Published[svc].Revision != "" {
+			return false
+		}
+		targets := x.route.Targets
+		if svc == x.controller {
+			targets = map[string]Source{s.cfg.ExecutionPolicies[svc].Start: x.route.Controller}
+		} else if identity != x.route.Identity {
+			return false
+		}
+		for name, src := range targets {
+			a, ok := s.readyActionLocked(src)
+			if !ok || a.Revision != "" || !slices.ContainsFunc(service.Actions, func(m ServiceAction) bool { return m.Name == name && m.Source == src }) {
+				return false
+			}
+			workers := x.route.DeviceWorkers
+			if svc == x.controller {
+				workers = x.route.ControllerWorkers
+			}
+			if !slices.Equal(s.sourceAppLocked(src).WorkerIDs, workers) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s *Server) watchExecution(op string, x *execution) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-x.origin.done:
+		case <-x.device.done:
+		case <-ticker.C:
+			s.mu.RLock()
+			valid := s.executionValidLocked(x)
+			s.mu.RUnlock()
+			if valid {
+				continue
+			}
+		}
+		s.stopExecution(op, x, "expired, disconnected or authorization changed")
+		return
+	}
+}
+func (s *Server) expireExecution(op string, x *execution) {
+	time.AfterFunc(10*time.Minute, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.executions[op] == x {
+			delete(s.executions, op)
+			delete(s.executionReports, op)
+		}
+	})
+}
+func (s *Server) stopExecution(op string, x *execution, reason string) {
+	s.mu.Lock()
+	if x.stopped != "" || s.executions[op] != x {
+		s.mu.Unlock()
+		return
+	}
+	x.stopped = reason
+	x.releaseUntil = time.Now().Add(2 * time.Second)
+	generation := x.grant.ControllerGeneration
+	s.expireExecution(op, x)
+	s.mu.Unlock()
+	// Never hold the state lock while writing to a potentially congested peer.
+	for _, peer := range []*connection{x.origin, x.device} {
+		if peer != nil {
+			go func() {
+				if peer.send(protocol.Frame{Type: "revoke", OperationID: op, ControllerGeneration: generation}) != nil {
+					peer.close()
+				}
+			}()
+		}
+		if x.origin == x.device {
+			break
+		}
+	}
+}
+
+func (s *Server) authorizedExecution(r *http.Request) (string, *execution) {
+	op := r.PathValue("operation")
+	x := s.executions[op]
+	if x == nil || x.principal != secretDigest(token(r)) {
+		return op, nil
+	}
+	if _, _, e := s.accessedServiceLocked(x.controller, token(r), r.TLS != nil, false); e != nil {
+		return op, nil
+	}
+	return op, x
+}
+func (s *Server) executionStatus(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	op, x := s.authorizedExecution(r)
+	if x == nil {
+		s.mu.RUnlock()
+		http.NotFound(w, r)
+		return
+	}
+	doc := map[string]any{"operation_id": op, "active": s.executionValidLocked(x), "stopped": x.stopped, "grant": x.grant, "local": x.route.Local, "report": s.executionReports[op]}
+	s.mu.RUnlock()
+	writeJSON(w, 200, doc)
+}
+func (s *Server) executionRevoke(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	op, x := s.authorizedExecution(r)
+	s.mu.RUnlock()
+	if x == nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.stopExecution(op, x, "operator revoked")
+	writeJSON(w, 202, map[string]any{"operation_id": op, "revoked": true})
+}
+
+func (c *connection) executionRequest(ctx context.Context, f protocol.Frame) outcome {
+	s := c.s
+	s.mu.Lock()
+	x := s.executions[f.OperationID]
+	deny := func() outcome {
+		s.mu.Unlock()
+		return outcome{err: protocol.Err("FORBIDDEN", "inactive operation or invalid target")}
+	}
+	if x == nil || x.origin != c || f.ControllerGeneration != x.grant.ControllerGeneration || f.App != x.route.Controller.App || !slices.Contains(x.route.ControllerWorkers, f.WorkerID) {
+		return deny()
+	}
+	if f.Type == "execution_report" {
+		next := executionReport{LocalCalls: executionInt(f.Payload["local_calls"]), RemoteCalls: executionInt(f.Payload["remote_calls"]), Errors: executionInt(f.Payload["errors"])}
+		old := s.executionReports[f.OperationID]
+		if next.LocalCalls >= old.LocalCalls && next.RemoteCalls >= old.RemoteCalls && next.Errors >= old.Errors {
+			s.executionReports[f.OperationID] = next
+		}
+		s.mu.Unlock()
+		return outcome{result: json.RawMessage("true")}
+	}
+	src, ok := x.route.Targets[f.Action]
+	if !ok || x.route.Local || f.Target != "service" || f.Service != x.grant.Service || f.ExpectedSource != nil && *f.ExpectedSource != src || !s.executionMemberLocked(x, f.Action) {
+		return deny()
+	}
+	b, d := s.executionTokenLocked(x)
+	call := executionCall{f.OperationID, x.grant.ControllerGeneration, x.grant.IntentRevision}
+	s.mu.Unlock()
+	ctx = context.WithValue(ctx, executionKey{}, call)
+	if d != "" {
+		ctx = context.WithValue(ctx, relayGrantKey{}, d)
+	}
+	_, result := s.invoke(ctx, f.Service, f.Action, f.Input, b, true, "", &src, nil, f.ChildID, "")
+	return result
+}

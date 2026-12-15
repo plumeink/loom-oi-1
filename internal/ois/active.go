@@ -53,7 +53,7 @@ func (c *connection) handleActive(f protocol.Frame) bool {
 			}
 		}()
 		res := c.activeRequest(ctx, f)
-		if err := c.send(protocol.Frame{Type: "request_result", CallID: f.CallID, Result: res.result, ResultFormat: res.resultFormat, Error: res.err}); err != nil {
+		if err := c.send(protocol.Frame{Type: "request_result", CallID: f.CallID, Result: res.result, ResultFormat: res.resultFormat, Error: res.err, ExecutionRoute: res.route}); err != nil {
 			c.close()
 		}
 	}()
@@ -93,6 +93,12 @@ func (c *connection) activeRequest(ctx context.Context, f protocol.Frame) outcom
 	}
 	if f.ParentCallID != "" && (parent == nil || parent.conn != c || parent.source.App != f.App) {
 		return deny("invalid parent call")
+	}
+	if f.Type == "execution_report" || f.OperationID != "" {
+		if f.ParentCallID != "" || f.Type != "request" && f.Type != "execution_report" {
+			return deny("invalid execution scope")
+		}
+		return c.executionRequest(ctx, f)
 	}
 	if f.Type == "publish" {
 		return c.publish(ctx, sourceApp, f)
@@ -157,6 +163,9 @@ func (c *connection) activeRequest(ctx context.Context, f protocol.Frame) outcom
 			return c.activeCall(ctx, f, consumer, bearer)
 		}
 		_, result := s.invoke(ctx, f.Service, f.Action, f.Input, bearer, true, "", f.ExpectedSource, nil, storage.Digest(c.channel, f.App, f.ParentCallID, f.ChildID), f.ExpectedRevision)
+		if result.err == nil && slices.Contains(consumer.LocalActions, f.Service+"/"+f.Action) {
+			result.route = c.localRoute(f, bearer)
+		}
 		return result
 	}
 	return deny("invalid request target")

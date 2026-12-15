@@ -1,0 +1,13 @@
+version: 1
+app: {code: sql-use}
+runtime: {command: [python, -B, worker.py]}
+actions:
+  execute:
+    description: 在当前受限工作库执行一条 SQL，按顺序绑定问号参数。检查 affected_rows 和 truncated，不要把记录当作动作回执。
+    input_schema:
+      type: object
+      required: [sql]
+      additionalProperties: false
+      properties:
+        sql: {type: string, minLength: 1, maxLength: 16384}
+        params: {type: array, maxItems: 128, items: {type: [string, number, boolean, 'null']}}

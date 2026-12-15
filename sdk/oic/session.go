@@ -147,7 +147,7 @@ func (s *Session) RequestWithDispatch(ctx context.Context, f Frame, sent func())
 	default:
 	}
 	switch f.Type {
-	case "request", "publish", "subscribe", "unsubscribe", "catalog", "request_status", "request_cancel", "subscriptions", "subscribe_action", "unsubscribe_action":
+	case "request", "publish", "subscribe", "unsubscribe", "catalog", "request_status", "request_cancel", "subscriptions", "subscribe_action", "unsubscribe_action", "execution_report":
 	default:
 		return Frame{}, errors.New("unsupported OIC request type")
 	}
@@ -296,6 +296,10 @@ func (s *Session) Serve(ctx context.Context, h Handlers) error {
 		case "registered":
 			if err := s.registered(f); err != nil {
 				return err
+			}
+		case "revoke":
+			if h.Revoke != nil {
+				h.Revoke(f)
 			}
 		case "invoke", "event":
 			handle := h.Invoke

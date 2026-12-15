@@ -1,0 +1,13 @@
+version: 1
+app: {code: one-attention}
+runtime: {command: [python, -B, -X, utf8, worker.py]}
+actions:
+  call_agent:
+    description: Submit a Chat message locator for a registered purpose and receive its durable delivery ID
+    input_schema:
+      type: object
+      required: [occasion_key, content]
+      properties:
+        occasion_key: {type: string, minLength: 64, maxLength: 64}
+        content: {type: string, maxLength: 4096}
+      additionalProperties: false

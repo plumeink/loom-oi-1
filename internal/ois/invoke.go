@@ -13,6 +13,7 @@ import (
 )
 
 type outcome struct {
+	route        *protocol.ExecutionRoute
 	localCalls   []localReceipt
 	result       json.RawMessage
 	resultFormat string
@@ -137,8 +138,14 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 	}
 	id := protocol.ID("call_")
 	p := &pendingCall{conn: c, source: source, native: parentFrom(ctx), format: action.ResultFormat, done: make(chan outcome, 1)}
-	s.pending[id] = p
 	frame := protocol.Frame{Type: "invoke", CallID: id, App: source.App, Action: source.Action, Input: arguments, Context: protocol.Context{AccessIdentity: identity, VMCPID: serviceID}}
+	finishGrant, grantErr := s.bindExecutionLocked(ctx, serviceID, name, bearer, secure, source, &frame)
+	if grantErr != nil {
+		s.mu.Unlock()
+		return "", outcome{err: grantErr}
+	}
+	defer finishGrant()
+	s.pending[id] = p
 	frame.Context.ActionRevision = action.Revision
 	frame.Context.Tools = tools
 	frame.Context.BindingRevision = expectedRevision

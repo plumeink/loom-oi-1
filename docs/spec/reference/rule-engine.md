@@ -1,6 +1,6 @@
 # 规则引擎 OIApp
 
-**目标契约，待实现和跨仓联验。** `rule-engine` 是 OIC 托管的普通 v2 应用。它把“什么输入值得处理、用什么方法看、允许产生什么结果”保存在同一条规则里。调用者结束 Run 后，Host 仍能继续等。仅需把事件参数转给已有 Action 时，可直接使用 [OIS 订阅绑定](../architecture/host-events.md#action-binding)。
+**运行范围。** [规则引擎](../../../apps/rule-engine/README.md)是 OIC 托管的普通 v2 应用。六项 Action、持续订阅、历史补读、内置字段判断、固定修订的纯 Lua 判断与交付去重已有[本地联验](../../../apps/rule-engine/integration/worker_test.go)。联验从独立 Chat 服务经官方适配器进入 OIC，最终由 One 再查消息并返回持久回执。下文涉及付费推理、跨 Host 接手和 RA 收件对账的部分仍为目标契约。只需把事件参数转给已有 Action 时，可直接使用 [OIS 订阅绑定](../architecture/host-events.md#action-binding)。
 
 [协作目标](../../goal-shaping/current/host-events/design.md#rule-engine) · [Chat 来源](https://github.com/wyw-ai/loom-chat/blob/main/docs/spec/reference/actions.md#actions) · [验收](../goals/host-events.md#hansion-reply)
 

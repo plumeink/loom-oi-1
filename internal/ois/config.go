@@ -46,17 +46,18 @@ type AdminConfig struct {
 }
 
 type Config struct {
-	Subscriptions map[string]ActionSubscription `yaml:"subscriptions,omitempty" json:"subscriptions,omitempty"`
-	Core          *CoreConfig                   `yaml:"core,omitempty" json:"core,omitempty"`
-	Version       int                           `yaml:"version" json:"version"`
-	StateDir      string                        `yaml:"state_dir" json:"state_dir"`
-	Server        ServerConfig                  `yaml:"server" json:"server"`
-	Admin         AdminConfig                   `yaml:"admin" json:"admin"`
-	Channels      map[string]Channel            `yaml:"channels" json:"channels"`
-	Tools         map[string]Tool               `yaml:"tools" json:"tools"`
-	VMCPS         map[string]VMCP               `yaml:"vmcps" json:"vmcps"`
-	Services      map[string]Service            `yaml:"services,omitempty" json:"services,omitempty"`
-	Workspaces    WorkspaceConfig               `yaml:"workspaces,omitempty" json:"workspaces,omitempty"`
+	ExecutionPolicies map[string]ExecutionPolicy    `yaml:"execution_policies,omitempty" json:"execution_policies,omitempty"`
+	Subscriptions     map[string]ActionSubscription `yaml:"subscriptions,omitempty" json:"subscriptions,omitempty"`
+	Core              *CoreConfig                   `yaml:"core,omitempty" json:"core,omitempty"`
+	Version           int                           `yaml:"version" json:"version"`
+	StateDir          string                        `yaml:"state_dir" json:"state_dir"`
+	Server            ServerConfig                  `yaml:"server" json:"server"`
+	Admin             AdminConfig                   `yaml:"admin" json:"admin"`
+	Channels          map[string]Channel            `yaml:"channels" json:"channels"`
+	Tools             map[string]Tool               `yaml:"tools" json:"tools"`
+	VMCPS             map[string]VMCP               `yaml:"vmcps" json:"vmcps"`
+	Services          map[string]Service            `yaml:"services,omitempty" json:"services,omitempty"`
+	Workspaces        WorkspaceConfig               `yaml:"workspaces,omitempty" json:"workspaces,omitempty"`
 }
 
 type Channel struct {
@@ -74,6 +75,7 @@ type Channel struct {
 
 type Source = protocol.Source
 type AppConsumer struct {
+	LocalActions  []string          `yaml:"local_actions,omitempty" json:"local_actions,omitempty"`
 	CredentialEnv string            `yaml:"credential_env" json:"credential_env"`
 	Credentials   map[string]string `yaml:"credentials,omitempty" json:"credentials,omitempty"`
 	Services      []string          `yaml:"services" json:"services"`

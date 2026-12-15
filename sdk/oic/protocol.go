@@ -22,6 +22,8 @@ type (
 	PublishedMember    = protocol.PublishedMember
 	Source             = protocol.Source
 	Caller             = protocol.Context
+	ExecutionGrant     = protocol.ExecutionGrant
+	ExecutionRoute     = protocol.ExecutionRoute
 	ToolDescriptor     = protocol.ToolDescriptor
 )
 
@@ -37,6 +39,7 @@ const (
 // event. Cancellation is delivered via ctx. Never retain a transport credential
 // in a descriptor, a handler result or an application input.
 type Handlers struct {
+	Revoke func(Frame)
 	Invoke func(ctx context.Context, call Frame) Frame
 	Event  func(ctx context.Context, event Frame) Frame
 }

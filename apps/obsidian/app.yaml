@@ -1,0 +1,39 @@
+version: 1
+app: {code: obsidian}
+runtime: {command: [python, -B, worker.py]}
+actions:
+  search_notes:
+    description: 按路径或正文搜索 Vault 原稿，查看 ref、修订、片段和是否还有更多。
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [query]
+      properties: {query: {type: string}, limit: {type: integer, minimum: 1, maximum: 100}}
+  read_note:
+    description: 按 ref 阅读整篇或某个标题下的正文。
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [ref]
+      properties: {ref: {type: string}, section: {type: string}}
+  create_note:
+    description: 只在当前 Vault 中独占新建相对路径的 .md 原稿。
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [path, markdown]
+      properties: {path: {type: string}, markdown: {type: string}}
+  update_note:
+    description: 按整篇修订续写。edit 指定 op=append 和 markdown 或 op=replace 和唯一 old、new，可另给 section。
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [ref, expected_revision, edit]
+      properties:
+        ref: {type: string}
+        expected_revision: {type: string}
+        edit:
+          type: object
+          additionalProperties: false
+          required: [op]
+          properties: {op: {enum: [append, replace], type: string}, markdown: {type: string}, section: {type: string}, old: {type: string}, new: {type: string}}

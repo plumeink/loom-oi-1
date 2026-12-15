@@ -86,3 +86,50 @@ actions:
         program_id: {type: string}
         cursor: {type: integer}
       additionalProperties: false
+  start_program:
+    description: Start a bounded controller using a pinned published revision and host grant
+    input_schema:
+      type: object
+      required: [operation_id, program_id, revision, surface_id, intent_revision, input, intent]
+      properties:
+        operation_id: {type: string, minLength: 1, maxLength: 128}
+        program_id: {type: string}
+        revision: {type: string}
+        surface_id: {type: string}
+        intent_revision: {type: integer, minimum: 1}
+        input: {type: object}
+        intent: {type: object}
+        interval_ms: {type: integer, minimum: 10, maximum: 1000}
+        read_only: {type: boolean}
+      additionalProperties: false
+  update_program:
+    description: Replace intent at the expected revision without expanding capabilities
+    input_schema:
+      type: object
+      required: [operation_id, request_id, expected_intent_revision, intent_revision, intent]
+      properties:
+        operation_id: {type: string, minLength: 1, maxLength: 128}
+        request_id: {type: string}
+        expected_intent_revision: {type: integer, minimum: 1}
+        intent_revision: {type: integer, minimum: 1}
+        intent: {type: object}
+      additionalProperties: false
+  get_program_state:
+    description: Read bounded progress and device release confirmation
+    input_schema:
+      type: object
+      required: [operation_id]
+      properties:
+        operation_id: {type: string, minLength: 1, maxLength: 128}
+        after: {type: integer, minimum: 0}
+      additionalProperties: false
+  stop_program:
+    description: Stop scheduling and request independent device release
+    input_schema:
+      type: object
+      required: [operation_id]
+      properties:
+        operation_id: {type: string, minLength: 1, maxLength: 128}
+        request_id: {type: string}
+        reason: {type: string}
+      additionalProperties: false
