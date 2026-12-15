@@ -180,4 +180,20 @@ services:
 	if r := run("test", "today-use.record_message", "--input", fmt.Sprintf(`{"text":"%d"}`, 817)); r["local"] != true {
 		t.Fatal(r)
 	}
+	pkg := map[string]any{"code": "sample", "version": "1"}
+	manifest := map[string]any{
+		"version": 2, "app": pkg,
+		"runtime": map[string]any{"command": []string{exe, "-test.run=^TestEventWorkerProcess$", "--", "event-worker", "today-use", target}},
+	}
+	path := write("sample/app.yaml", manifest)
+	run("install", path)
+	run("run", "sample")
+	pkg["version"] = "2"
+	write("sample/app.yaml", manifest)
+	if r := run("upgrade", "sample", "--dry-run"); r["dry_run"] != true || r["version"] != "2" || fmt.Sprint(r["requires_stop"]) != "[sample]" {
+		t.Fatalf("upgrade preview: %v", r)
+	}
+	if r := run("inspect", "sample"); r["version"] != "1" || r["instances"].([]any)[0].(map[string]any)["ready"] != true {
+		t.Fatalf("upgrade preview mutated a running installation: %v", r)
+	}
 }

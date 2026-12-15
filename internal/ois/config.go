@@ -26,6 +26,7 @@ type ServerConfig struct {
 	DataFile            string       `yaml:"data_file" json:"data_file"`
 	AllowedOrigins      []string     `yaml:"allowed_origins" json:"allowed_origins"`
 	RequestTimeoutMS    int          `yaml:"request_timeout_ms" json:"request_timeout_ms"`
+	EventHistoryLimit   int64        `yaml:"event_history_limit,omitempty" json:"event_history_limit,omitempty"`
 	HeartbeatIntervalMS int          `yaml:"heartbeat_interval_ms" json:"heartbeat_interval_ms"`
 	HeartbeatTimeoutMS  int          `yaml:"heartbeat_timeout_ms" json:"heartbeat_timeout_ms"`
 }
@@ -73,8 +74,9 @@ type Channel struct {
 
 type Source = protocol.Source
 type AppConsumer struct {
-	CredentialEnv string   `yaml:"credential_env" json:"credential_env"`
-	Services      []string `yaml:"services" json:"services"`
+	CredentialEnv string            `yaml:"credential_env" json:"credential_env"`
+	Credentials   map[string]string `yaml:"credentials,omitempty" json:"credentials,omitempty"`
+	Services      []string          `yaml:"services" json:"services"`
 }
 
 type Tool struct {
@@ -153,6 +155,12 @@ func loadConfig(path string) (Config, error) {
 	}
 	if cfg.Server.RequestTimeoutMS == 0 {
 		cfg.Server.RequestTimeoutMS = 60000
+	}
+	if cfg.Server.EventHistoryLimit < 0 {
+		return cfg, fmt.Errorf("server.event_history_limit must be positive")
+	}
+	if cfg.Server.EventHistoryLimit == 0 {
+		cfg.Server.EventHistoryLimit = 100000
 	}
 	if cfg.Server.HeartbeatIntervalMS == 0 {
 		cfg.Server.HeartbeatIntervalMS = 10000

@@ -193,6 +193,8 @@ worker 必须允许不同调用并发处理，不能用一个长等待阻塞协�
 
 本地 `ready` 与中心 `registered` 是不同状态；OIC 已连接不代表某个 App 已可执行。登记不会创建或覆盖 OIS 的 Tool 定义，调用者仍需在 OIS 配置 Tool 的固定来源。
 
+worker 可在 `ready` 后立即发起独立的 Service `request`、`publish`、`subscribe` 或 `unsubscribe`。首次连接、重连或登记更新期间，OIC 等待所选连接确认当前 App 实例及其登记版本，再按该 worker 的发出顺序写入同一连接。无需等上一帧的结果，回执可乱序到达。每个 worker 的 64 个在途名额包括排队帧，超过时返回 `CAPACITY_EXCEEDED`。等待和调用共用 60 秒预算，登记超时返回 `CHANNEL_UNAVAILABLE`。已发出的请求不会因重连自动重发。本地操作和绑定父调用的请求沿用各自的执行条件。
+
 同一 App code 的重复加载以解析后的定义、YAML 所在目录和本机 App 配置计算有效标识。相同标识返回当前状态，不新建 worker；仅调整 YAML 空白不重启。标识变化时返回 `APP_ALREADY_LOADED`，应先 `unload` 再 `load`。实现程序文件内容不参与该标识，不监听代码文件变化或热替换运行中的 worker。
 
 worker 崩溃后，同定义的重复 `load` 不充当自动重启；正常恢复流程为显式 `unload/load`。OIC 启动恢复加载记录失败时保留不可用条目及错误；修正文件后可再显式 `load` 重试该未成功恢复的条目。记录中的 App code 若改变，恢复会失败，不把旧记录自动迁移成另一个 App。

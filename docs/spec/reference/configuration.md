@@ -94,7 +94,7 @@ channel ID、Tool 名、vMCP ID、`expected_host_id`、source 中 App/Action 名
 | `channels.<id>.credential_env` | string；空 | 此通道的 Bearer Token 环境变量名；空表示匿名接入，但仍检查 Host/Channel 绑定。 |
 | `channels.<id>.management_actions`、`management_credential_env` | 可选 | 配对和发布内置 `oic` 的管理成员及对应访问范围。 |
 | `channels.<id>.publish_services`、`publish_credential_env`、`managed_apps` | 可选 | 允许的托管发布、凭据与受信管理实例。具体核对见[发布实现](../../../internal/ois/publications.go)。 |
-| `channels.<id>.app_consumers`、`delegate_actions` | 可选 | 按 App 配置 `services` 和 `credential_env`，单列允许[受限委托](ois-access.md#delegation)的 Action。 |
+| `channels.<id>.app_consumers`、`delegate_actions` | 可选 | 按 App 配置 `services`、默认 `credential_env` 和各 Service 的 `credentials`，单列允许[受限委托](ois-access.md#delegation)的 Action。 |
 | `tools.<name>.description` | string；空 | 暴露给消费者的工具说明。 |
 | `tools.<name>.input_schema` | object；必填 | 暴露给消费者的参数 Schema；可使用 JSON Schema 字段。OIS 不以它对比或强制统一 App Schema，也不据此执行完整参数验证。 |
 | `tools.<name>.source.channel` | string；必填 | 必须引用现有 channel。 |
@@ -107,6 +107,24 @@ channel ID、Tool 名、vMCP ID、`expected_host_id`、source 中 App/Action 名
 每个 Tool 固定绑定一个 `(channel, app, action)`，业务调用不再输入 Host 路由参数。同一通道同时只接受一个在线 OIC；匿名配置也会执行 `expected_host_id` 校验和重复连接检查。当前没有由用户配置的 Host 路由、负载均衡或自动换目标字段。
 
 管理 API、OIC 通道、管理成员、普通 Service 消费与代调用分别核权。通道和 vMCP 引用的环境变量不在导入时强制解析，但认证时必须有非空值且与请求 Token 匹配；引用存在但值缺失不会回退匿名。管理 API 修改和引用约束见 [OIS API](ois-api.md)。
+
+### 一个 App 使用多套 Service 凭据
+
+以下配置允许 `rules` 用 `FEED_TOKEN` 订阅 `feed`，用 `STORE_TOKEN` 调用 `store`，用默认凭据访问 `search`。
+
+```yaml
+app_consumers:
+  rules:
+    services: [feed, store, search]
+    credential_env: SEARCH_TOKEN
+    credentials:
+      feed: FEED_TOKEN
+      store: STORE_TOKEN
+```
+
+`services` 决定授权范围。只有未在 `credentials` 中单列的 Service 才使用默认凭据。引用的变量未设置或值为空时，该 Service 无法访问，其他 Service 仍可用。所有 Service 均已单列时可省略默认凭据。
+
+目录、主动调用和运行时订阅按实际 Service 取凭据。App 创建的事件到 Action 绑定分别核验事件来源和 Action 目标。通过 `app_consumers.oic` 使用命令行时，请为不同调用分配不同的请求 ID。状态查询和取消若在多个凭据下找到相同 ID，返回 `REQUEST_CONFLICT`，不会取消其中任何一项。
 
 ## OIC 字段
 

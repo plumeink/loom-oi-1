@@ -85,7 +85,7 @@ func (c *connection) activeRequest(ctx context.Context, f protocol.Frame) outcom
 		}
 	}
 	s.mu.Unlock()
-	if !active || (f.App != "oic" && sourceApp.App == "") || (f.App == "oic" && (cfg.AppConsumers["oic"].CredentialEnv == "" || f.Type == "publish" || f.ParentCallID != "")) {
+	if !active || (f.App != "oic" && sourceApp.App == "") || (f.App == "oic" && (len(cfg.AppConsumers["oic"].Services) == 0 || f.Type == "publish" || f.ParentCallID != "")) {
 		return deny("inactive source App")
 	}
 	if err := s.checkDispatch(ctx, c); err != nil {
@@ -133,7 +133,7 @@ func (c *connection) activeRequest(ctx context.Context, f protocol.Frame) outcom
 		defer stopCancel()
 		if dir, _ := up.ctx.Value(localDirectoryKey{}).(*localDirectory); dir != nil {
 			if !dir.tools[f.Action] {
-				return deny("unknown delegated tool")
+				return outcome{err: protocol.Err("TOOL_NOT_IN_DIRECTORY", "tool is absent from the delegated directory")}
 			}
 			if binding, ok := dir.bindings[f.Action]; ok {
 				return dir.invoke(child, s, up, token, binding, f)
@@ -149,7 +149,7 @@ func (c *connection) activeRequest(ctx context.Context, f protocol.Frame) outcom
 		return result
 	case "service":
 		consumer := cfg.AppConsumers[f.App]
-		bearer := os.Getenv(consumer.CredentialEnv)
+		bearer := consumer.token(f.Service)
 		if bearer == "" || !slices.Contains(consumer.Services, f.Service) {
 			return deny("App cannot consume that Service")
 		}

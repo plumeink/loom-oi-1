@@ -132,6 +132,12 @@ func (s *Session) registered(f Frame) error {
 // request_result. ChildID is the stable logical request ID. CallID is always
 // local to this transport attempt. Errors after sending never cause a replay.
 func (s *Session) Request(ctx context.Context, f Frame) (Frame, error) {
+	return s.RequestWithDispatch(ctx, f, nil)
+}
+
+// RequestWithDispatch runs sent after the frame has been written, before
+// waiting for its response. A successful write is not a delivery receipt.
+func (s *Session) RequestWithDispatch(ctx context.Context, f Frame, sent func()) (Frame, error) {
 	if err := ctx.Err(); err != nil {
 		return Frame{}, err
 	}
@@ -159,6 +165,9 @@ func (s *Session) Request(ctx context.Context, f Frame) (Frame, error) {
 	defer s.pending.Delete(f.CallID)
 	if err := s.send(f); err != nil {
 		return Frame{}, protocol.Err("CALL_RESULT_UNKNOWN", "could not confirm delivery")
+	}
+	if sent != nil {
+		sent()
 	}
 	decode := func(r Frame) (Frame, error) {
 		if r.Error != nil {

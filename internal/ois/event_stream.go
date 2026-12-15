@@ -65,6 +65,14 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 			fail(400, "INVALID_CURSOR", "invalid event cursor")
 			return
 		}
+		if err := s.checkEventFloor(ctx, store.DB, origin, seq); err != nil {
+			if errors.Is(err, errCursorExpired) {
+				fail(http.StatusGone, "CURSOR_EXPIRED", "resync before subscribing")
+			} else {
+				fail(503, "UNAVAILABLE", "event position unavailable")
+			}
+			return
+		}
 	} else if err := store.DB.QueryRowContext(ctx, "SELECT seq FROM loom_ois_event_head WHERE ns=$1", store.Namespace).Scan(&seq); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		fail(503, "UNAVAILABLE", "event position unavailable")
 		return
@@ -87,8 +95,23 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 		}
 		var next int64
 		var id, data string
-		err = store.DB.QueryRowContext(ctx, "SELECT seq,event_id,payload FROM loom_ois_events WHERE ns=$1 AND source=$2 AND seq>$3 ORDER BY seq LIMIT 1", store.Namespace, origin, seq).Scan(&next, &id, &data)
-		if errors.Is(err, sql.ErrNoRows) {
+		// One snapshot prevents a slow client silently skipping a page
+		// removed between the expiry check and the next read.
+		var floor int64
+		err = store.DB.QueryRowContext(ctx, `SELECT f.low,COALESCE(e.seq,0),COALESCE(e.event_id,''),COALESCE(e.payload,'')
+            FROM (SELECT COALESCE((SELECT through_seq FROM loom_ois_event_floor WHERE ns=$1 AND source=$2),0) AS low) f
+            LEFT JOIN (SELECT seq,event_id,payload FROM loom_ois_events WHERE ns=$1 AND source=$2 AND seq>$3 ORDER BY seq LIMIT 1) e ON true`,
+			store.Namespace, origin, seq).Scan(&floor, &next, &id, &data)
+		if err != nil {
+			return
+		}
+		if seq < floor {
+			_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			_, _ = fmt.Fprint(w, "event: error\ndata: {\"code\":\"CURSOR_EXPIRED\"}\n\n")
+			_ = controller.Flush()
+			return
+		}
+		if next == 0 {
 			if time.Since(ping) > 15*time.Second {
 				_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
 				if _, err = fmt.Fprint(w, ": keepalive\n\n"); err != nil || controller.Flush() != nil {
@@ -98,9 +121,6 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 			}
 			pause(ctx, 250*time.Millisecond)
 			continue
-		}
-		if err != nil {
-			return
 		}
 		body, err := json.Marshal(map[string]any{"event_id": id, "service": service, "event": event, "payload": json.RawMessage(data)})
 		if err != nil {

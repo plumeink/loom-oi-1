@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"os"
+	"errors"
 	"slices"
 	"time"
 
@@ -38,7 +38,7 @@ func (s *Server) eventSourceLocked(service, event, bearer string, secure bool) (
 }
 func (s *Server) subscriberLocked(sub appSubscription) (EventSource, string, bool) {
 	consumer := s.state.Channels[sub.Channel].AppConsumers[sub.App]
-	token := os.Getenv(consumer.CredentialEnv)
+	token := consumer.token(sub.Service)
 	if !slices.Contains(consumer.Services, sub.Service) || token == "" {
 		return EventSource{}, "", false
 	}
@@ -108,7 +108,14 @@ func (c *connection) changeSubscription(f protocol.Frame) outcome {
 			}
 			if f.Cursor == "" {
 				from = head
-			} else if from < head {
+			} else {
+				// The same catalog lock protects both this check and the
+				// reservation of the complete replay range from retention.
+				if err := s.checkEventFloor(ctx, tx, s.originLocked(source), from); err != nil {
+					return err
+				}
+			}
+			if from < head {
 				_, err = tx.ExecContext(ctx, "INSERT INTO loom_ois_replay(ns,subscription,after_seq,through_seq) VALUES($1,$2,$3,$4)", s.native.store.Namespace, id, from, head)
 				if err != nil {
 					return err
@@ -127,6 +134,9 @@ func (c *connection) changeSubscription(f protocol.Frame) outcome {
 		delete(next.AppSubscriptions, id)
 	}
 	if err := s.saveCatalogLocked(next, prepare); err != nil {
+		if errors.Is(err, errCursorExpired) {
+			return outcome{err: protocol.Err("CURSOR_EXPIRED", "checkpoint predates retained events; resync before subscribing")}
+		}
 		return outcome{err: protocol.Err("UNAVAILABLE", "retry subscription update")}
 	}
 	s.state = next
@@ -150,7 +160,10 @@ func (s *Server) workerCursorBinding(sub appSubscription) string {
 
 func (s *Server) sourceHead(ctx context.Context, tx *sql.Tx, src EventSource) (int64, error) {
 	var head int64
-	err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq),0) FROM loom_ois_events WHERE ns=$1 AND source=$2", s.native.store.Namespace, s.originLocked(src)).Scan(&head)
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(
+        (SELECT MAX(seq) FROM loom_ois_events WHERE ns=$1 AND source=$2),
+        (SELECT through_seq FROM loom_ois_event_floor WHERE ns=$1 AND source=$2),0)`,
+		s.native.store.Namespace, s.originLocked(src)).Scan(&head)
 	return head, err
 }
 

@@ -80,6 +80,8 @@ func managementActions() map[string]ActionDefinition {
 			switch k {
 			case "limit":
 				typ = "integer"
+			case "dry_run":
+				typ = "boolean"
 			case "instance", "inputs", "service", "patch", "config":
 				typ = "object"
 			}
@@ -94,7 +96,7 @@ func managementActions() map[string]ActionDefinition {
 	add("inspect_app", "Inspect package origin, actions and instance references.", "name")
 	add("plan_install", "Preview a trusted package or bundle. Optional instance: {name,config}; service: {name,actions}. No worker is started.", "source sha256? version? inputs? instance? service?")
 	add("install_app", "Commit the exact approved plan, including requested startup and publication.", "plan_id")
-	add("upgrade_app", "Upgrade from the existing source or a specified verified artifact.", "name source? version? sha256?")
+	add("upgrade_app", "Verify a package or bundle upgrade. Set dry_run=true to preview affected instances without stopping them. Stop listed instances before upgrading with the verified sha256.", "name source? version? sha256? dry_run?")
 	add("uninstall_app", "Remove a package after checking all references.", "name")
 	add("list_instances", "List instance identities, readiness and registration.", "package?")
 	add("create_instance", "Define an instance without starting it.", "package name config?")

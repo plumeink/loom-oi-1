@@ -495,6 +495,9 @@ func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upg
 		if err := h.retainInstances(&plan); err != nil {
 			return nil, err
 		}
+		if in["dry_run"] == true {
+			return h.previewUpgrade(plan)
+		}
 	} else if key := h.device.BundlePlans[plan.Bundle]; key != "" {
 		prev := h.device.Plans[key]
 		if prev.Actor != actor || prev.Tree != plan.Tree || hashValue(prev.Inputs) != hashValue(plan.Inputs) {
@@ -504,7 +507,7 @@ func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upg
 	}
 	key := hashValue(plan)
 	if h.device.Completed[key] == "" {
-		if err = h.checkPlan(plan); err != nil {
+		if err = h.checkPlan(plan, nil); err != nil {
 			return nil, err
 		}
 		if _, ok := h.device.Plans[key]; !ok {
@@ -521,7 +524,7 @@ func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upg
 	return r, nil
 }
 
-func (h *Host) checkPlan(p installPlan) error {
+func (h *Host) checkPlan(p installPlan, stopRequired map[string]bool) error {
 	for _, pkg := range p.Packages {
 		if h.installed[pkg.Name] != "" || (h.config.WorkspaceManager != nil && h.config.WorkspaceManager.Packages[pkg.Name] != "") {
 			return errors.New("package belongs to an existing configuration")
@@ -530,7 +533,7 @@ func (h *Host) checkPlan(p installPlan) error {
 			if !p.Upgrade {
 				return fmt.Errorf("package %s already installed; upgrade it explicitly", pkg.Name)
 			}
-			if err := h.canReplace(p, old, pkg); err != nil {
+			if err := h.canReplace(p, old, pkg, stopRequired); err != nil {
 				return err
 			}
 		}
@@ -581,7 +584,7 @@ func (h *Host) commitPlan(ctx context.Context, actor, key string, upgrade bool) 
 			return nil, errors.New("bundle changed since preview; preview upgrade instead")
 		}
 	}
-	if err := h.checkPlan(plan); err != nil {
+	if err := h.checkPlan(plan, nil); err != nil {
 		return nil, err
 	}
 	if err := h.verifyPackage(ctx, plan.Packages[0]); err != nil {

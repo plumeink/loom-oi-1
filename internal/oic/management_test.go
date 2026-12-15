@@ -218,6 +218,10 @@ packages:
 	}
 	update := map[string]any{"name": "bundle:tests"}
 	write("tests", "2", true)
+	preview := mustLocal(t, h, "upgrade_app", map[string]any{"name": "bundle:tests", "dry_run": true})
+	if preview["version"] != "2" || len(preview["instances"].([]any)) != 2 || fmt.Sprint(preview["requires_stop"]) != "[instance-a]" {
+		t.Fatal(preview)
+	}
 	if _, err := h.LocalManage(context.Background(), "upgrade_app", update); err == nil {
 		t.Fatal("upgraded an active App")
 	}

@@ -91,6 +91,14 @@ func TestNativeExec(t *testing.T) {
 	if reply := readTestFrame(t, c); reply.Error == nil || reply.Error.Code != "FORBIDDEN" {
 		t.Fatalf("unbound parent accepted: %+v", reply)
 	}
+	missing := child
+	missing.Action = "not_selected"
+	if err := c.WriteJSON(missing); err != nil {
+		t.Fatal(err)
+	}
+	if reply := readTestFrame(t, c); reply.Error == nil || reply.Error.Code != "TOOL_NOT_IN_DIRECTORY" {
+		t.Fatalf("missing tool must be distinguishable from an invalid parent: %+v", reply)
+	}
 	if err := c.WriteJSON(child); err != nil {
 		t.Fatal(err)
 	}

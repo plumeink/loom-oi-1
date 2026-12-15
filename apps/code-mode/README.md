@@ -10,7 +10,7 @@ OIC 运行这个独立进程。调用者把短程序交给 `execute`，或调用
 
 ## 程序接口
 
-`input` 是调用输入。`tools.search` 和 `tools.describe` 查询委托目录，`tools.call` 调用单项，`tools.parallel` 按输入顺序返回各项结果。下面的两个名称必须来自本次目录。
+`input` 是调用输入。`tools.search` 和 `tools.describe` 查询委托目录，`tools.call` 调用单项。`tools.parallel` 只接受一个数组，包含 1 到 16 项，按输入顺序返回结果。传入多个参数、稀疏数组或混用命名字段会在派发前报错。下面的两个名称必须来自本次目录。
 
 ```lua
 local results = tools.parallel({

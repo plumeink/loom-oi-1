@@ -86,6 +86,8 @@ func (s *Server) openShared(ctx context.Context) error {
 	for _, q := range []string{
 		"CREATE TABLE IF NOT EXISTS loom_ois_instances(ns TEXT NOT NULL,id TEXT NOT NULL,seen BIGINT NOT NULL,PRIMARY KEY(ns,id))",
 		"CREATE TABLE IF NOT EXISTS loom_ois_event_names(ns TEXT NOT NULL,original_id TEXT NOT NULL,event_ref TEXT NOT NULL,PRIMARY KEY(ns,original_id,event_ref))",
+		"CREATE INDEX IF NOT EXISTS loom_ois_name_ref ON loom_ois_event_names(ns,event_ref)",
+		"CREATE TABLE IF NOT EXISTS loom_ois_event_floor(ns TEXT NOT NULL,source TEXT NOT NULL,through_seq BIGINT NOT NULL,PRIMARY KEY(ns,source))",
 		"CREATE TABLE IF NOT EXISTS loom_ois_app_calls(ns TEXT NOT NULL,slot TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(ns,slot))",
 		"CREATE TABLE IF NOT EXISTS loom_ois_deliveries(ns TEXT NOT NULL,event_id TEXT NOT NULL,subscription TEXT NOT NULL,revision TEXT NOT NULL,request_id TEXT NOT NULL,code TEXT NOT NULL,PRIMARY KEY(ns,event_id,subscription,revision))",
 		"CREATE INDEX IF NOT EXISTS loom_ois_subscription_progress ON loom_ois_deliveries(ns,subscription,event_id)",

@@ -165,7 +165,7 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | `oic search <keyword> --packages [--registry <name>]` | 在可用 Registry 查找可安装的包与版本。未带该选项的 `search` 查询远端 Service。 |
 | `oic install <source> [--sha256 digest] [--version version] [--dry-run] [--set k=v]…` | 来源可为本地清单、获准 URL 或能从已配置源解析的包名。安装普通包使其可供实例使用，安装 Bundle 按已确认计划处理依赖、配置和实例。`--set` 只填写声明的参数。 |
 | `oic packages`、`oic inspect <package>` | 查询本机已安装包、来源、版本、配置要求、使用者与诊断。包可用和实例运行分别呈现。 |
-| `oic upgrade <package> [source]`、`oic uninstall <package>` | 核对版本和引用关系，显示受影响的实例。不能静默替换在途执行使用的版本或连带删除项目数据。 |
+| `oic upgrade <package> [source] [--dry-run] [--sha256 digest] [--version version]`、`oic uninstall <package>` | 正在使用的包可先预览升级，检查版本、摘要、现有实例和 Service。实际升级前须停止受影响的实例。卸载会核对引用关系。 |
 | `oic validate <app.yaml>` | 静态检查清单、契约和本机所需配置，报告缺失项，不启动 worker。 |
 | `oic load <app.yaml>`、`oic reload <instance>`、`oic unload <instance>` | 直接加载本机开发目录，重新读取或卸载对应实例。保留旧版按 App code 操作单实例的兼容入口。卸载实例不删除源文件。 |
 | `oic run <package> [--name <name>] [--set k=v]…` | 从已安装包创建并运行实例。相同包可有不同配置与实例身份。启动已有实例用 `app start`。 |
@@ -173,6 +173,10 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | `oic app start <id>`、`oic app stop <id>`、`oic app restart <id>` | 管理单个实例。受工作区等管理者托管的实例应遵守归属和授权，不能绕过管理者改变期望状态。 |
 | `oic app configure <id> [--set k=v]…`、`oic app logs <id>`、`oic app remove <id>` | 校验和更新实例设置、查看该实例日志、释放实例。配置变更说明是否需要重启。释放前列出仍在使用的引用。 |
 | `oic test <instance.action> --input <input>` | 按本机权限直接验证实例的 Action，可能产生真实效果。该结果只说明本机执行情况。端到端验证另用 `call`。 |
+
+升级已安装的包时先运行 `oic upgrade <package> --dry-run`。Bundle 名写成 `bundle:<id>`。预览会下载或缓存核验过的产物，不写入安装计划或改变实例状态。成功结果中的 `version`、`sha256` 标识本次产物，`instances` 列出受影响实例，`requires_stop` 列出实际替换前须停止的实例或所属管理者。不兼容时返回错误，原实例继续服务。
+
+`service_compatible: true` 表示满足当前 Service 的名称与成员约束。`config_check: host_validated` 只覆盖宿主权限和启动帧校验。预览不启动新 worker，无法验证应用私有配置或端口可用性。实际升级时，停止清单中的实例后用 `--sha256` 固定预览过的产物，再启动原先运行的实例。显式停止的实例会保持停止，升级失败也不会自动启动。
 
 ### 本机 CLI 与内置 `oic` 管理 App 对照
 

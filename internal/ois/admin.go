@@ -9,6 +9,14 @@ import (
 	"github.com/wyw-ai/loom-oi/internal/protocol"
 )
 
+// Keep the editable resource identical to Channel. GET metadata may be
+// echoed by PUT, but cannot change the resource ID or connection state.
+type channelResource struct {
+	Channel
+	ID     string `json:"id"`
+	Online bool   `json:"online"`
+}
+
 func (s *Server) adminAuthorized(t string) bool {
 	if !s.cfg.Admin.configured() {
 		return true
@@ -37,6 +45,12 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.Method == http.MethodGet {
+		if p[0] == "event-retention" && len(p) == 1 {
+			if s.approvalAuth(w, r) {
+				s.eventRetentionStatus(w, r)
+			}
+			return
+		}
 		if p[0] == "requests" || p[0] == "events" && len(p) > 1 {
 			if s.approvalAuth(w, r) {
 				s.trace(w, r, p)
@@ -60,7 +74,7 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(405)
 		return
 	}
-	var ch Channel
+	var resource channelResource
 	var tool Tool
 	var vm VMCP
 	var svc Service
@@ -71,7 +85,7 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		case "subscriptions":
 			dst = &subscription
 		case "channels":
-			dst = &ch
+			dst = &resource
 		case "tools":
 			dst = &tool
 		case "services":
@@ -83,7 +97,12 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "invalid resource JSON"))
 			return
 		}
+		if resource.ID != "" && resource.ID != p[1] {
+			writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "channel ID does not match URL"))
+			return
+		}
 	}
+	ch := resource.Channel
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := cloneState(s.state)
@@ -131,7 +150,11 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		}
 	case "channels":
 		old, exists := next.Channels[id]
-		if exists && s.registeredLocked(id) != nil && !reflect.DeepEqual(old, ch) && r.Method == http.MethodPut && (len(ch.ManagementActions) > 0 || len(old.ManagementActions) > 0 || len(old.PublishServices) > 0 || len(ch.PublishServices) > 0 || len(ch.ManagedApps) > 0 || len(old.ManagedApps) > 0) {
+		// A description edit must neither disconnect the host nor withdraw
+		// its published services. Compare the operational fields only.
+		old.Description = ch.Description
+		changed := !reflect.DeepEqual(old, ch)
+		if exists && s.registeredLocked(id) != nil && changed && r.Method == http.MethodPut && (len(ch.ManagementActions) > 0 || len(old.ManagementActions) > 0 || len(old.PublishServices) > 0 || len(ch.PublishServices) > 0 || len(ch.ManagedApps) > 0 || len(old.ManagedApps) > 0) {
 			fail("CHANNEL_CONNECTED", "stop the connected OIC before changing publication grants")
 			return
 		}
@@ -149,7 +172,7 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for sid, pub := range next.Published {
-			if pub.Channel == id && (r.Method == http.MethodDelete || !reflect.DeepEqual(ch, old)) {
+			if pub.Channel == id && (r.Method == http.MethodDelete || changed) {
 				withdraw(&next, sid)
 			}
 		}
@@ -189,7 +212,7 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 				status = 201
 			}
 			next.Channels[id] = ch
-			response = map[string]any{"id": id, "description": ch.Description, "expected_host_id": ch.ExpectedHostID, "credential_env": ch.CredentialEnv}
+			response = channelResource{Channel: ch, ID: id, Online: s.registeredLocked(id) != nil}
 		}
 		if exists && (r.Method == http.MethodDelete || old.ExpectedHostID != ch.ExpectedHostID || old.CredentialEnv != ch.CredentialEnv) {
 			// Retain the Host's managed ID, not the old channel's executable
@@ -537,8 +560,7 @@ func (s *Server) adminGet(w http.ResponseWriter, r *http.Request, p []string) {
 }
 
 func (s *Server) channelViewLocked(id string) any {
-	c := s.state.Channels[id]
-	return map[string]any{"id": id, "description": c.Description, "expected_host_id": c.ExpectedHostID, "credential_env": c.CredentialEnv, "online": s.registeredLocked(id) != nil}
+	return channelResource{Channel: s.state.Channels[id], ID: id, Online: s.registeredLocked(id) != nil}
 }
 
 func (s *Server) hostViewsLocked() map[string]map[string]any {

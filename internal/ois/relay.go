@@ -89,7 +89,7 @@ func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob)
 		s.mu.RLock()
 		consumer, allowed := s.appScopeLocked(*scope.Origin, req.Service)
 		s.mu.RUnlock()
-		bearer = os.Getenv(consumer.CredentialEnv)
+		bearer = consumer.token(req.Service)
 		valid = valid && allowed && scope.Origin.principal(bearer) == w.Principal
 		ctx, stop := s.watchCancellation(ctx, w.ID)
 		defer stop()

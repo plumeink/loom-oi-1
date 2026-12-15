@@ -217,17 +217,11 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		return nil, errors.New("package identity changed")
 	}
 	spec.definition.Service = i.Service
-	settings := maps.Clone(h.config.AppConfig[i.Package])
-	if settings == nil {
-		settings = map[string]any{}
-	}
-	maps.Copy(settings, i.Config)
-	if i.Delegation != nil || h.config.Management.InstanceManagers[i.Name].Package != "" {
-		stateDir := filepath.Join(h.StateDir(), "instances", i.Name)
+	settings, stateDir := h.instanceSettings(i)
+	if stateDir != "" {
 		if err := os.MkdirAll(stateDir, 0700); err != nil {
 			return nil, err
 		}
-		settings["oic_instance"] = map[string]any{"state_dir": stateDir, "name": i.Name}
 	}
 	a, err := h.startApp(ctx, spec, settings, i.Name)
 	if err != nil {
@@ -276,6 +270,22 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		h.publishRegistration()
 	}
 	return h.instanceView(i), nil
+}
+
+// Preview can validate the same start frame without provisioning a state
+// directory, starting another process, or exposing settings to the caller.
+func (h *Host) instanceSettings(i deviceInstance) (map[string]any, string) {
+	settings := maps.Clone(h.config.AppConfig[i.Package])
+	if settings == nil {
+		settings = map[string]any{}
+	}
+	maps.Copy(settings, i.Config)
+	var stateDir string
+	if i.Delegation != nil || h.config.Management.InstanceManagers[i.Name].Package != "" {
+		stateDir = filepath.Join(h.StateDir(), "instances", i.Name)
+		settings["oic_instance"] = map[string]any{"state_dir": stateDir, "name": i.Name}
+	}
+	return settings, stateDir
 }
 
 func (h *Host) restoreInstances() {

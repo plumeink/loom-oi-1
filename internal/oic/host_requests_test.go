@@ -10,6 +10,7 @@ import (
 
 func TestV2PublisherAndDynamicRegistration(t *testing.T) {
 	h, path, _ := newFixture(t, nil)
+	h.config.LocalOnly = true
 	app := fixtureDefinition(t)
 	app.Version = 2
 	app.Actions = nil
@@ -25,7 +26,7 @@ func TestV2PublisherAndDynamicRegistration(t *testing.T) {
 	w := h.apps["fixture"].workers["root"]
 	request := func(f protocol.Frame) protocol.Frame {
 		f.CallID = protocol.ID("req_")
-		return h.handleWorkerRequest(w, f)
+		return w.queueRequest(f)()
 	}
 	publish := protocol.Frame{Type: "publish", Event: "received", Payload: map[string]any{"message": 3}}
 	if r := request(publish); r.Error == nil || r.Error.Code != "INVALID_ARGUMENT" {
@@ -84,7 +85,7 @@ func TestDelegatedInstancesAndPublications(t *testing.T) {
 	mustLocal(t, h, "start_instance", map[string]any{"instance_id": "manager"})
 	w := h.apps["manager"].workers["root"]
 	request := func(action string, in map[string]any) protocol.Frame {
-		return h.handleWorkerRequest(w, protocol.Frame{Type: "request", CallID: protocol.ID("app_"), Action: action, Input: in, Target: "host", App: "forged"})
+		return w.queueRequest(protocol.Frame{Type: "request", CallID: protocol.ID("app_"), Action: action, Input: in, Target: "host", App: "forged"})()
 	}
 	if r := request("list_apps", nil); r.Error == nil || r.Error.Code != "ACCESS_DENIED" {
 		t.Fatal(r)

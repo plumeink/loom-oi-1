@@ -3,16 +3,65 @@ package oic
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/wyw-ai/loom-oi/internal/protocol"
 )
 
+func waitsForRegistration(f protocol.Frame) bool {
+	return f.ParentCallID == "" && (f.Type == "subscribe" || f.Type == "unsubscribe" ||
+		f.Type == "publish" || f.Type == "request" && f.Target == "service")
+}
+
+// Called in stdout order after taking one of the worker's 64 active slots.
+// Serialize only writes on the same link. Reading worker output, local APIs,
+// parent-scoped calls and waiting for results must all remain concurrent.
+func (w *worker) queueRequest(f protocol.Frame) func() protocol.Frame {
+	ctx, cancel := context.WithTimeout(w.host.ctx, time.Minute)
+	var before chan struct{}
+	var sent func()
+	if waitsForRegistration(f) {
+		if profile, err := w.host.Config().profile(f.Connection); err == nil && !profile.Paused {
+			f.Connection = profile.Name
+			next := make(chan struct{})
+			w.mu.Lock()
+			if w.upstream == nil {
+				w.upstream = make(map[string]chan struct{})
+			}
+			before, w.upstream[profile.Name] = w.upstream[profile.Name], next
+			w.mu.Unlock()
+			sent = sync.OnceFunc(func() {
+				w.mu.Lock()
+				if w.upstream[profile.Name] == next {
+					delete(w.upstream, profile.Name)
+				}
+				close(next)
+				w.mu.Unlock()
+			})
+		}
+	}
+	return func() protocol.Frame {
+		defer cancel()
+		if sent != nil {
+			defer sent()
+		}
+		if before != nil {
+			select {
+			case <-before:
+			case <-w.done:
+				return workerError(f.CallID, "FORBIDDEN", "inactive App")
+			case <-ctx.Done():
+				return workerError(f.CallID, "CHANNEL_UNAVAILABLE", "App registration unavailable")
+			}
+		}
+		return w.host.handleWorkerRequest(ctx, w, f, sent)
+	}
+}
+
 // Worker-supplied identity, channel and credentials are never forwarded. This
 // lookup also excludes processes left behind by an unload or replacement.
-func (h *Host) handleWorkerRequest(w *worker, f protocol.Frame) protocol.Frame {
-	ctx, cancel := context.WithTimeout(h.ctx, time.Minute)
-	defer cancel()
+func (h *Host) handleWorkerRequest(ctx context.Context, w *worker, f protocol.Frame, sent func()) protocol.Frame {
 	// A worker may issue register_actions immediately after ready. Host loading
 	// publishes the instance atomically, possibly just after this read.
 	app := ""
@@ -34,9 +83,9 @@ func (h *Host) handleWorkerRequest(w *worker, f protocol.Frame) protocol.Frame {
 			h.mu.RUnlock()
 			return workerError(f.CallID, "FORBIDDEN", "inactive App")
 		}
-		// A startup subscription can precede both the initial link and
-		// the registration ACK. Wait for the exact instance on its link.
-		if f.Type == "subscribe" && f.ParentCallID == "" && h.awaitingRegistrationLocked(app, f.Connection) {
+		// ready precedes publication, and a restored App can start before
+		// the first connection. Never replay a request once sent.
+		if waitsForRegistration(f) && h.awaitingRegistrationLocked(app, f.Connection) {
 			notify := h.registered
 			h.mu.RUnlock()
 			select {
@@ -118,6 +167,8 @@ func (h *Host) handleWorkerRequest(w *worker, f protocol.Frame) protocol.Frame {
 	if validParent {
 		done = r.done
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	go func() {
 		select {
 		case <-w.done:
@@ -127,7 +178,7 @@ func (h *Host) handleWorkerRequest(w *worker, f protocol.Frame) protocol.Frame {
 		case <-ctx.Done():
 		}
 	}()
-	reply, err := peer.Request(ctx, f)
+	reply, err := peer.RequestWithDispatch(ctx, f, sent)
 	if err != nil {
 		if reply.Error != nil {
 			return protocol.Frame{Type: "error", CallID: id, Error: reply.Error}

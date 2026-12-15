@@ -87,16 +87,31 @@ pub fn execute(code: &str, input: &Value, run: Execution) -> Result<Value> {
     let caller = run.call;
     tools.set(
         "parallel",
-        lua.create_function(move |lua, list: Table| {
+        lua.create_function(move |lua, (list, rest): (Table, mlua::MultiValue)| {
+            // Lua silently ignores extra positional arguments and sequence_values
+            // stops at the first hole. Validate the entire batch before dispatch.
+            let invalid = || {
+                mlua::Error::runtime(
+                    "tools.parallel expects one non-empty array of {id, args} entries",
+                )
+            };
+            let len = list.raw_len();
+            if !rest.is_empty() || len == 0 {
+                return Err(invalid());
+            }
+            if len > 16 {
+                return Err(mlua::Error::runtime("parallel call limit"));
+            }
+            for key in list.clone().pairs::<mlua::Value, mlua::Value>() {
+                if !matches!(key?.0, mlua::Value::Integer(n) if (1..=len as i64).contains(&n)) {
+                    return Err(invalid());
+                }
+            }
             let mut batch = Vec::new();
-            for item in list.sequence_values::<Table>() {
-                let item = item?;
+            for index in 1..=len {
+                let item: Table = list.raw_get(index).map_err(|_| invalid())?;
                 let n = count.fetch_add(1, Ordering::Relaxed);
-                if n >= 64
-                    || batch.len() >= 16
-                    || cancelled.load(Ordering::Acquire)
-                    || Instant::now() > until
-                {
+                if n >= 64 || cancelled.load(Ordering::Acquire) || Instant::now() > until {
                     return Err(mlua::Error::runtime("parallel call limit"));
                 }
                 batch.push((
@@ -188,6 +203,21 @@ mod tests {
             "return load('return true')()",
         ] {
             assert!(execute(code, &json!({}), fixture()).is_err(), "{code}");
+        }
+    }
+    #[test]
+    fn parallel_rejects_invalid_batches_before_any_child_call() {
+        for code in [
+            "return tools.parallel({id='x'}, {id='y'})",
+            "return tools.parallel({id='x'})",
+            "return tools.parallel({{id='x'}}, {id='y'})",
+            "return tools.parallel({{id='x'}, [3]={id='y'}})",
+            "return tools.parallel({{id='x'}, other={id='y'}})",
+        ] {
+            let mut exec = fixture();
+            exec.call = Arc::new(|_, _, _| panic!("invalid batch dispatched"));
+            let err = execute(code, &json!({}), exec).unwrap_err();
+            assert!(err.to_string().contains("tools.parallel expects"), "{err}");
         }
     }
     #[test]

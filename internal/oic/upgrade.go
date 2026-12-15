@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+
+	"github.com/wyw-ai/loom-oi/internal/protocol"
 )
 
 func (h *Host) validateSettings(actor, pkg string, cfg map[string]any) error {
@@ -97,10 +100,37 @@ func (h *Host) upgrade(ctx context.Context, actor, name string, in map[string]an
 		in["source"] = source
 	}
 	plan, err := h.preview(ctx, actor, in, true)
-	if err != nil {
-		return nil, err
+	if err != nil || in["dry_run"] == true {
+		return plan, err
 	}
 	return h.commitPlan(ctx, actor, str(plan, "plan_id"), true)
+}
+
+// A preview never creates a committable plan. Do not expose instance settings
+// in the response. Static checks cannot predict the worker's own startup checks.
+func (h *Host) previewUpgrade(plan installPlan) (map[string]any, error) {
+	stopRequired := map[string]bool{}
+	if err := h.checkPlan(plan, stopRequired); err != nil {
+		return nil, fmt.Errorf("upgrade %s (%s): %w", plan.Version, plan.SHA256, err)
+	}
+	instances := []map[string]any{}
+	for _, pkg := range plan.Packages {
+		if old, ok := h.device.Packages[pkg.Name]; ok && !samePackage(old, pkg) {
+			instances = append(instances, h.instanceViews(pkg.Name)...)
+		}
+	}
+	result := h.installResult("", plan, false)
+	delete(result, "plan_id")
+	result["dry_run"] = true
+	result["version"] = plan.Version
+	result["instances"] = instances
+	stops := slices.AppendSeq([]string{}, maps.Keys(stopRequired))
+	slices.Sort(stops)
+	result["requires_stop"] = stops
+	result["service_compatible"] = true
+	result["config_check"] = "host_validated"
+	result["worker_started"] = false
+	return result, nil
 }
 
 // Installation is initialization, not reconciliation. Upgrades may refresh
@@ -141,9 +171,13 @@ func (h *Host) retainInstances(p *installPlan) error {
 	return nil
 }
 
-func (h *Host) canReplace(plan installPlan, old, next devicePackage) error {
+func (h *Host) canReplace(plan installPlan, old, next devicePackage, stopRequired map[string]bool) error {
 	if plan.Actor != "local" && old.Owner != plan.Actor {
 		return errors.New("package belongs to another owner")
+	}
+	spec, err := readInstalled(h.packagePath(next), h.config.AppConfig)
+	if err != nil {
+		return err
 	}
 	for _, ref := range h.packageReferences(old.Name) {
 		if plan.Bundle != "" && ref == "bundle:"+plan.Bundle {
@@ -153,12 +187,30 @@ func (h *Host) canReplace(plan installPlan, old, next devicePackage) error {
 		if !ok || x.Bundle != plan.Bundle && !strings.HasPrefix(x.Owner, "manager:") {
 			return fmt.Errorf("package is still used by %s", ref)
 		}
+		owner := x
 		if strings.HasPrefix(x.Owner, "manager:") {
-			if plan.Bundle == "" || !slices.ContainsFunc(plan.Instances, func(a deviceInstance) bool { return delegatedOwner(a) == x.Owner && !a.Desired }) {
+			idx := slices.IndexFunc(plan.Instances, func(a deviceInstance) bool { return delegatedOwner(a) == x.Owner })
+			if plan.Bundle == "" || idx < 0 {
 				return fmt.Errorf("stop the owning manager before replacing %s", ref)
 			}
-		} else if x.Desired || plan.Actor != "local" && x.Owner != plan.Actor {
+			owner = plan.Instances[idx]
+		} else if plan.Actor != "local" && x.Owner != plan.Actor {
 			return fmt.Errorf("stop or release %s before replacing package", ref)
+		}
+		if owner.Desired {
+			if stopRequired == nil {
+				return fmt.Errorf("stop or release %s before replacing package", owner.Name)
+			}
+			stopRequired[owner.Name] = true
+		}
+		if err := h.validateSettings(x.Owner, x.Package, x.Config); err != nil {
+			return fmt.Errorf("instance %s: %w", ref, err)
+		}
+		settings, _ := h.instanceSettings(x)
+		for _, rt := range spec.runtimes {
+			if _, err := protocol.MarshalFrame(workerStartFrame(rt, settings), true); err != nil {
+				return fmt.Errorf("instance %s has invalid startup configuration: %w", ref, err)
+			}
 		}
 		if x.Service != nil && (next.Service == nil || x.Service.Name != next.Service.Name || slices.ContainsFunc(x.Service.Actions, func(a string) bool { return !slices.Contains(next.Service.Actions, a) })) {
 			return errors.New("new package does not implement current Service")

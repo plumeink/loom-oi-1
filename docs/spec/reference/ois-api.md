@@ -135,7 +135,9 @@ PUT 的资源 ID 只在路径中提供，正文是完整配置，不做部分合
 | `expected_host_id` | 必填；OIC 首帧的 Host ID 必须匹配 |
 | `credential_env` | 可选；空值允许匿名接入，非空启用该通道 Token |
 
-PUT 响应增加 `id`；GET 另增加 `online`。`online=true` 表示已有活动连接，不代表已完成 App 登记。
+通道列表、单项 GET 和 PUT 响应均包含完整的通道配置，包括已设置的 `app_consumers`、`managed_apps`、`delegate_actions`、`management_actions`、`publish_services`、`management_credential_env` 和 `publish_credential_env`。凭据引用只返回环境变量名。字段含义见[通道配置](configuration.md)。
+
+响应另含 `id` 和 `online`。可直接修改 GET 结果并 PUT 回原地址。请求体的 `id` 必须与 URL 一致，`online` 由服务端计算。已有活动连接时 `online=true`，App 仍可能等待登记确认。PUT 整体替换资源，省略的配置会被清除。
 
 同通道只允许一个活动 OIC。在线时不能修改 `expected_host_id` 或 `credential_env`，否则返回 `409 CHANNEL_CONNECTED`；可以修改描述。离线修改这些绑定字段会清除该通道旧登记快照。
 

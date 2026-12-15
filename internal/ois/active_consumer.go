@@ -2,7 +2,9 @@ package ois
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
 
@@ -23,14 +25,31 @@ func (c *connection) origin(f protocol.Frame) appOrigin { return appOrigin{c.cha
 func (o appOrigin) principal(token string) string {
 	return storage.Digest("app", o.Channel, o.Host, o.App, token)
 }
+
+// The allowlist controls membership. An explicit override with a missing
+// token never widens access by falling back to the default credential.
+func (a AppConsumer) credentialEnv(service string) string {
+	if env, ok := a.Credentials[service]; ok {
+		return env
+	}
+	return a.CredentialEnv
+}
+
+func (a AppConsumer) token(service string) string {
+	return os.Getenv(a.credentialEnv(service))
+}
+
 func (s *Server) appScopeLocked(o appOrigin, services ...string) (AppConsumer, bool) {
 	ch := s.state.Channels[o.Channel]
 	scope, ok := ch.AppConsumers[o.App]
-	if !ok || ch.ExpectedHostID != o.Host || os.Getenv(scope.CredentialEnv) == "" {
+	if !ok || ch.ExpectedHostID != o.Host {
+		return AppConsumer{}, false
+	}
+	if len(services) == 0 && !slices.ContainsFunc(scope.Services, func(id string) bool { return scope.token(id) != "" }) {
 		return AppConsumer{}, false
 	}
 	for _, id := range services {
-		if !slices.Contains(scope.Services, id) {
+		if !slices.Contains(scope.Services, id) || scope.token(id) == "" {
 			return AppConsumer{}, false
 		}
 	}
@@ -55,9 +74,12 @@ func (c *connection) appCatalog(f protocol.Frame) outcome {
 	if !ok {
 		return appDenied()
 	}
-	token := os.Getenv(scope.CredentialEnv)
 	rows := []any{}
 	for _, id := range scope.Services {
+		token := scope.token(id)
+		if token == "" {
+			continue
+		}
 		svc, _, err := s.accessedServiceLocked(id, token, true, false)
 		if err != nil {
 			continue
@@ -98,7 +120,35 @@ func (c *connection) activeStatus(ctx context.Context, f protocol.Frame) outcome
 	if !ok {
 		return appDenied()
 	}
-	return s.requestState(ctx, c.requestKey(f, os.Getenv(scope.CredentialEnv)), f.ChildID, f.Type == "request_cancel")
+	// The CLI normally supplies only a request ID. Resolve that ID under
+	// the current principals before cancelling anything. Different tokens
+	// may legitimately have used the same ID.
+	keys := map[string]bool{}
+	for _, service := range scope.Services {
+		if token := scope.token(service); token != "" && (f.Service == "" || service == f.Service) {
+			keys[c.requestKey(f, token)] = true
+		}
+	}
+	key := ""
+	for candidate := range keys {
+		if len(keys) > 1 {
+			_, _, err := s.native.store.CheckRequest(ctx, candidate, false)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return outcome{err: protocol.Err("UNAVAILABLE", "cannot access request")}
+			}
+			if key != "" {
+				return outcome{err: protocol.Err("REQUEST_CONFLICT", "request ID matches multiple service credentials")}
+			}
+		}
+		key = candidate
+	}
+	if key == "" {
+		return outcome{err: protocol.Err("NOT_FOUND", "no matching request")}
+	}
+	return s.requestState(ctx, key, f.ChildID, f.Type == "request_cancel")
 }
 func (c *connection) activeCall(ctx context.Context, f protocol.Frame, scope AppConsumer, bearer string) outcome {
 	s := c.s
@@ -127,7 +177,7 @@ func (c *connection) activeCall(ctx context.Context, f protocol.Frame, scope App
 	principal := origin.principal(bearer)
 	key := c.requestKey(f, bearer)
 	req := execRequest{Service: f.Service, Action: f.Action, ExpectedSource: &src, ExpectedRevision: f.ExpectedRevision, Arguments: f.Input, IdempotencyKey: key}
-	relay := relayScope{Origin: &origin, Host: s.state.Channels[src.Channel].ExpectedHostID, Environment: scope.CredentialEnv, Access: service.Access, Secure: true}
+	relay := relayScope{Origin: &origin, Host: s.state.Channels[src.Channel].ExpectedHostID, Environment: scope.credentialEnv(f.Service), Access: service.Access, Secure: true}
 	job := localJob{Request: req, Relay: &relay}
 	fail := func() outcome { return outcome{err: protocol.Err("UNAVAILABLE", "cannot persist active request")} }
 	store := s.native.store
@@ -206,7 +256,11 @@ func (c *connection) actionSubscription(f protocol.Frame) outcome {
 			if origin.App != "oic" && (origin.App != sub.App || f.WorkerID != sub.Worker) {
 				continue
 			}
-			if source, ok := s.eventSourceLocked(sub.Service, sub.Event, os.Getenv(scope.CredentialEnv), true); !ok || source != sub.Source {
+			token := scope.token(sub.Service)
+			if token == "" {
+				continue
+			}
+			if source, ok := s.eventSourceLocked(sub.Service, sub.Event, token, true); !ok || source != sub.Source {
 				continue
 			}
 			runtime = append(runtime, s.appSubscriptionViewLocked(id, sub, false))
@@ -237,7 +291,7 @@ func (c *connection) actionSubscription(f protocol.Frame) outcome {
 		if !ok {
 			return appDenied()
 		}
-		sub.CredentialEnv, sub.Origin = scope.CredentialEnv, &origin
+		sub.CredentialEnv, sub.Origin = scope.credentialEnv(sub.Source.Service), &origin
 		if _, _, _, ok := s.bindEventLocked(sub); !sub.valid() || !ok {
 			return appDenied()
 		}

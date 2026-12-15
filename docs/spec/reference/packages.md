@@ -118,7 +118,7 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | `inspect_app` | `name` | 查看安装来源、契约、配置要求、共享引用与故障 |
 | `plan_install` | `source, sha256?, version?, inputs?, instance?, service?` | `inputs` 供 Bundle 使用，`instance`、`service` 供单包使用。预览变更、必要输入和权限差额，返回可核对的计划，未提交不启动实例 |
 | `install_app` | `plan_id` | 复核原计划，在获准范围内安装、初始化并申请发布，返回分项状态和稳定引用 |
-| `upgrade_app` | `name, source?, version?, sha256?` | 列明受影响的实例并按核准版本升级 |
+| `upgrade_app` | `name, source?, version?, sha256?, dry_run?` | `dry_run=true` 时可在原实例运行中[预览升级](cli.md#包分发与实例)，返回版本、摘要、宿主校验结果和需停止的实例。实际替换前须停止相应实例。 |
 | `uninstall_app` | `name` | 核对共享引用，仅卸载不再使用的内容 |
 | `list_instances` | `package?` | 查看获准实例、管理主体、修订、就绪和登记状态 |
 | `create_instance` | `package, name, config?` | 从已安装包创建独立实例，返回稳定身份 |

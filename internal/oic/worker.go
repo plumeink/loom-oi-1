@@ -29,6 +29,7 @@ type worker struct {
 	writeMu       sync.Mutex
 	mu            sync.Mutex
 	pending       map[string]chan protocol.Frame
+	upstream      map[string]chan struct{}
 	ready         chan protocol.Frame
 	handlers      map[string]bool
 	workspaceRole string
@@ -38,6 +39,14 @@ type worker struct {
 	alive         atomic.Bool
 	err           error
 	onExit        func()
+}
+
+func workerStartFrame(spec runtimeSpec, config map[string]any) protocol.Frame {
+	frame := protocol.Frame{Type: "start", Protocol: protocol.Version, Config: config}
+	if spec.formats[protocol.FormatContent] {
+		frame.ResultFormats = []string{protocol.FormatJSON, protocol.FormatContent}
+	}
+	return frame
 }
 
 func startWorker(ctx context.Context, spec runtimeSpec, dir string, config map[string]any, logDir, appCode string, forbiddenEnv string, onExit func(), hosts ...*Host) (*worker, error) {
@@ -133,11 +142,8 @@ func startWorker(ctx context.Context, spec runtimeSpec, dir string, config map[s
 			w.onExit()
 		}
 	}()
-	var offered []string
-	if spec.formats[protocol.FormatContent] {
-		offered = []string{protocol.FormatJSON, protocol.FormatContent}
-	}
-	if err = w.send(protocol.Frame{Type: "start", Protocol: protocol.Version, Config: config, ResultFormats: offered}); err != nil {
+	start := workerStartFrame(spec, config)
+	if err = w.send(start); err != nil {
 		w.close(context.Background())
 		return nil, err
 	}
@@ -150,7 +156,7 @@ func startWorker(ctx context.Context, spec runtimeSpec, dir string, config map[s
 			return nil, fmt.Errorf("worker did not negotiate protocol %d", protocol.Version)
 		}
 		for _, format := range frame.ResultFormats {
-			if format == "" || !protocol.SupportsFormat(offered, format) {
+			if format == "" || !protocol.SupportsFormat(start.ResultFormats, format) {
 				w.close(context.Background())
 				return nil, fmt.Errorf("worker returned an unoffered result format %q", format)
 			}
@@ -237,14 +243,15 @@ func (w *worker) read(r io.Reader) {
 			}
 			select {
 			case w.active <- struct{}{}:
-				go func(f protocol.Frame) {
+				run := w.queueRequest(frame)
+				go func() {
 					defer func() { <-w.active }()
-					result := w.host.handleWorkerRequest(w, f)
+					result := run()
 					if err := w.send(result); err != nil {
 						w.fail(err)
 						w.group.Close()
 					}
-				}(frame)
+				}()
 			default:
 				if err := w.send(workerError(frame.CallID, "CAPACITY_EXCEEDED", "too many worker requests")); err != nil {
 					w.fail(err)

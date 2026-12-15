@@ -56,21 +56,23 @@ func (sub ActionSubscription) valid() bool {
 func (s *Server) bindEventLocked(sub ActionSubscription) (EventSource, Source, string, bool) {
 	var source EventSource
 	var target Source
+	sourceToken := os.Getenv(sub.CredentialEnv)
+	targetToken := sourceToken
 	if sub.Origin != nil {
 		scope, allowed := s.appScopeLocked(*sub.Origin, sub.Source.Service, sub.Target.Service)
-		if !allowed || scope.CredentialEnv != sub.CredentialEnv {
+		if !allowed || scope.credentialEnv(sub.Source.Service) != sub.CredentialEnv {
 			return source, target, "", false
 		}
+		targetToken = scope.token(sub.Target.Service)
 	}
-	credential := os.Getenv(sub.CredentialEnv)
-	if credential == "" {
+	if sourceToken == "" || targetToken == "" {
 		return source, target, "", false
 	}
-	from, _, err := s.accessedServiceLocked(sub.Source.Service, credential, true, false)
+	from, _, err := s.accessedServiceLocked(sub.Source.Service, sourceToken, true, false)
 	if err != nil {
 		return source, target, "", false
 	}
-	to, _, err := s.accessedServiceLocked(sub.Target.Service, credential, true, false)
+	to, _, err := s.accessedServiceLocked(sub.Target.Service, targetToken, true, false)
 	if err != nil {
 		return source, target, "", false
 	}
@@ -84,7 +86,7 @@ func (s *Server) bindEventLocked(sub ActionSubscription) (EventSource, Source, s
 			target = m.Source
 		}
 	}
-	return source, target, credential, source.Channel != "" && target.Channel != "" && target.App != "oic"
+	return source, target, targetToken, source.Channel != "" && target.Channel != "" && target.App != "oic"
 }
 
 type localJob struct {

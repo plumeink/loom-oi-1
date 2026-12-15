@@ -100,6 +100,7 @@ func (s *Server) startNative() error {
 	}
 	n.background(n.presence)
 	n.background(s.processReplays)
+	n.background(s.maintainEventHistory)
 	s.nativeWorkers = 4
 	for range s.nativeWorkers {
 		n.background(s.processNative)
