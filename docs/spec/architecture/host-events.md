@@ -175,6 +175,8 @@ RA 在自身事务内一并记录收件、业务结果或可恢复待办及 Core
 
 规则引擎作为普通 OIApp 独立订阅微信事实，按应用自己的规则判断。命中后使用已发布的 `one.call_agent`。对 OIS 而言，这是一次普通 Service 调用。下图与[同一宿主的双向绑定示例](../reference/ois-access.md#ra-entry)使用相同来源。
 
+同一条链路也能处理官方 Chat OIApp 经 OIC 发布的观察。目标 [规则引擎](../reference/rule-engine.md)可在命中前按普通 Service 调用已发布的 Code Mode 程序，收回判断，再由引擎核权并提交意图。已知身份和引用可直接核实。需要取证或判断的程序按[固定依赖和预算](../reference/rule-engine.md#evidence)调用 `media-use`、`model-use`。Chat 的公开 RPC 通知到 Chat App 为止，OIS 不读 Chat 的私有事件库。已由直接收件路径负责的消息不再从规则自动交办。[等 Hansion 回复接口设计](../goals/host-events.md#hansion-reply)
+
 ```mermaid
 sequenceDiagram
     participant W as 规则 OIApp
@@ -205,11 +207,13 @@ sequenceDiagram
 
 OIS 持久保存发起方、请求映射和因果引用。RA 核对可信来源、稳定意图和预绑定目标，自行选择 Session。回执表示该入口已可靠收件。Run 完成和结果交付另有约定，OIS 无需理解规则条件或会话语义。
 
+**跨 Host 待联验。** 现行[主动调用](../../../internal/ois/active_consumer.go)的请求范围包含具体实例和服务凭据。目标要求可信上下文另带 [`decision_id`、`purpose_ref` 与 `source_ref`](../reference/rule-engine.md#handoff)，保留原身份校验，按有效交接核对同一决定。单个请求防重不能证明跨 Host 只交付一次。
+
 ### App 调用另一台主机上的 OCR
 
 假设 Host A 的规则 OIApp 收到一张图，需要 Host B 上的 OCR。图中表示职责之间的数据流，内部步骤可以在同一进程完成。
 
-从规则作者看，一次调用可以写作 `await oi.call("vision", "recognize", {image_ref})`。这里的 `recognize` 是 Service 发布给消费者的成员名。应用端 SDK 将请求交给本机 OIC，无需让规则作者自行建立 WS 连接、订阅回执或配对 ID。
+假设 Service `vision` 发布了 `media-use` 的 `read_ocr`。在已授权的应用端，一次调用可写作 `await oi.call("vision", "read_ocr", {image: image_ref, request_id})`。SDK 将请求交给本机 OIC。使用 Code Mode 时通过绑定好的工具名调用同一成员，无需让规则作者自行建立 WS 连接、订阅回执或配对 ID。
 
 ```mermaid
 sequenceDiagram
@@ -220,8 +224,8 @@ sequenceDiagram
     participant E as OIS 内嵌 Core
     participant S as OIS · Service 调用处理
     participant CB as Host B · OIC
-    participant B as Host B · OCR OIApp
-    A->>CA: 本机请求 r，调用 vision 服务的 recognize 成员
+    participant B as Host B · media-use
+    A->>CA: 本机请求 r，调用 vision 服务的 read_ocr 成员
     CA->>I: 沿 A 的 WS/WSS 上报请求与来源实例
     I->>E: 核对通道绑定后发布来自 A 的调用请求
     E->>S: 交给调用处理
@@ -341,6 +345,8 @@ sequenceDiagram
 **交办改变时怎样换手。** 上层解释自然语言，决定哪些操作失去依据，先禁止按旧决定发出新操作，再按原号停止可能在途的操作。普通建议或获准查看进度都不会改变控制权。调用方分别记录改口与设备停手时刻，按回执核对期间仍可能发出的输入。OIS 无需解析交办内容或指定承办 Session。
 
 通用键鼠、专用 App 和程序若共用同一组输入，须在设备端共用控制归属和有效代次。不能协调的入口不得同时启用。接手前须确认旧控制不能再发输入、原先持有的输入已释放，再核实当前授权并取得新观察。旧代次的请求换操作号、换 Service 别名或经程序转发仍然无效。用户直接接管时先阻止自动输入，交还时也要重新核实。
+
+具体字段和控制范围见[通用键鼠](https://github.com/wyw-ai/loom-oi-apps/blob/main/docs/spec/reference/computer-use.md#input-step)、[可选游戏操作](https://github.com/wyw-ai/loom-one/blob/main/docs/architecture/tool-catalog.md#game-control)和 [scene-use 的角色动作](https://github.com/wyw-ai/3d-scene-use/blob/main/docs/spec/reference/capabilities.md#actions)。
 
 ## 故障与兼容边界
 

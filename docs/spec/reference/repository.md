@@ -6,8 +6,10 @@
 
 本仓维护协议、SDK、OIS、OIC 和官方基础应用。OIC 内置设备管理 `oic`。Workspace、Filesystem、Shell、Skills、Code Mode、File Store、目录应用和可选 Registry 各自按包提供。工作区 Bundle 组合独立的应用，运行时由实际实例维护状态。
 
+- [工作表和文稿](work-data.md)计划在本仓按 `apps/sql-use/` 和 `apps/obsidian/` 两个独立官方包交付，分别管理工作库和 Vault 文稿。它们按需安装和授权，不随工作区默认开启。工程和交付件沿用 `apps/filesystem/` 与 `apps/file-store/`。[memory-use](https://github.com/wyw-ai/memory-use) 独立维护记忆的存储、索引和跨来源关联。One 负责按授权归集实际使用依据。
 - [官方 Workspace](../../../apps/workspace/README.md) 统一维护共享目录、可信主体绑定、归档记录和可选 WebDAV 映射契约。目录策略与状态在 `apps/workspace/`，通用受信上下文由 SDK、OIS、OIC 传递核验，各项目成员约束实际操作。RA 提供获准的身份依据和工作区选择。组合仓负责站点配置、外部 WebDAV 服务和迁移联验。详见[目录规范](workspace-directories.md)。
 - [loom-oi-apps](https://github.com/wyw-ai/loom-oi-apps) 承接通用功能应用。Browser、Computer Use 计划连同平台构建、CI、使用文档和回归用例迁入。迁移前仍沿用下表的实际路径。完成应用身份、动作、包校验和授权联验后，再切换发布来源和示例引用，移除重复实现。
+- 本仓定义[规则引擎与 Code Mode 的协作](rule-engine.md#evidence)。[Chat 适配器](https://github.com/wyw-ai/loom-chat/blob/main/docs/spec/reference/actions.md)由聊天仓维护，[模型推理与媒体取证](https://github.com/wyw-ai/loom-oi-apps/blob/main/docs/spec/architecture/inference-and-media.md)由通用应用仓维护。按需发布和授权，OIS 不内置模型和聊天业务逻辑。
 - [loom-devops-use](https://github.com/wyw-ai/loom-devops-use) 管部署意图、版本、依赖与恢复。普通设备可以只装 OIC，通过获准的设备管理成员接受应用维护。按[安装与升级规则](packages.md)核实发布源、摘要、安装主体和共享引用。执行器不绕过 OIC 修改应用安装目录、worker 或托管关系。
 - 使用已有主机、绑定沙盒或把 OIC 放入容器，都不改变 OIS 对 Service 的[来源与授权校验](service.md)。部署容器、安装 App、发布 Service 与实际调用分别核验。主机可在没有远程管理入口时从本机安装或恢复。
 

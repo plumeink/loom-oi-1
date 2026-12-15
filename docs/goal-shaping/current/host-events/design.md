@@ -9,6 +9,8 @@
 - 同一事实可被多个应用独立消费。简单的输入交接通过订阅绑定完成。需要判断、识别或多步处理时，由独立应用承担。来源应用不保存接收方清单。
 - 同一设备切换连接进程时，已经选定的应用、工作区和订阅应继续可用。更换实际执行目标必须重新核实。断线不能成为重复执行旧操作的理由。
 
+**持续观察，分步操作。** 即使没有专用接口，获准的工作 Agent 也能在同一 Session 里看窗口、听现场、操作键鼠，再用新画面判断效果。其他获准者可同时观察。同一输入资源同一时刻只接受一个控制方。设备可按实时音画、程序或模型建议连续执行一段有界动作，调用者不必逐帧发命令。交办收窄或转交时，控制方能停下受影响的动作，查清已发输入、释放情况和实际效果。换模型、重连或停止一次推理都不能自动恢复旧输入。[执行与停止](../../../spec/architecture/host-events.md#bounded-control) · [MC 盖桥、改口与断连验收](../../../spec/goals/host-events.md#bounded-control)
+
 ## 宿主怎样接入
 
 OIS 提供统一的标准接入协议。任何程序都能按这份协议登记 App 和可提供的 Action、Event，在授权范围内消费其他 Service。OIC SDK 是官方实现。独立 OIC 在 SDK 上加载应用包、托管本机进程。已有服务可以直接嵌入 SDK，用自己的处理函数响应调用。两者沿用同一套通道、成员绑定、发布和授权规则。
@@ -45,6 +47,16 @@ OIS 提供统一的标准接入协议。任何程序都能按这份协议登记 
 
 Code Mode 可以在一次有期限、可撤销的授权内反复处理新观察，配合 computer-use 操作设备。持续收发音画和控制需要两端实际具备相应能力。设备随时能停手。授权、运行位置、实际效果和中途的缺口应当可查，慢速上报不得拖住现场。原始材料离开设备、交给谁以及保留多久都要另行核实。[传输与上报](../../../spec/architecture/host-events.md#local-routing) · [持续执行](../../../spec/reference/code-mode.md#continuous-program)
 
+<a id="rule-engine"></a>
+
+## 让应用持续等一个有意义的变化
+
+Agent 可以交代“留意 Hansion 对这个接口问题的答复”，结束当前 Run。官方 [Chat OIApp 的 11 个 Action](https://github.com/wyw-ai/loom-chat/blob/main/docs/spec/reference/actions.md#actions)负责聊天，App 自动按接收身份补读并发布获准的观察。Host 上的 [规则引擎 OIApp 的 6 个 Action](../../../spec/reference/rule-engine.md#actions)负责查找、查看、预演、应用和撤销规则，以及查回判断。订阅和收包交给 worker。普通协作已有可信投递路径时，继续沿该路径办理。
+
+One 决定留意的目的、范围、投入和接收方。规则引擎将订阅、条件和获准的处理方法组合起来。简单条件可直接判断，定制 Lua 由 Code Mode 维护和执行，规则只绑定已发布的特定修订。处理方法提出略过、留存观察、等证据或交给 Agent 的意图。引擎核实当前授权和有效修订，持久保存并落实决定。OIS 和 OIC 沿原有协议工作，聊天内容、规则含义与 Agent 的去向留给各应用。
+
+只按身份、引用或群内提及匹配时，无需推理服务。Hansion 回了一段语音或一张截图时，程序可以通过已发布的 `media-use` 取证，必要时请 `model-use` 对限定材料作判断。两者[分别授权、分别核对用量和回执](../../../spec/reference/rule-engine.md#evidence)，判断期间不启动 Agent。原文不可读、预算不足或结果未知时，保留待核依据。
+
 ## 系统边界
 
 OIS 内嵌 Core，保留应用目录、Service、授权和通道管理。设备上的独立 OIC 通过 WS/WSS 接入。RA 内嵌 OIC SDK，复用自身 Core 直连目标 OIS 的 Redis，既能消费工具也能按授权提供入口。Service 的固定来源与传输方式分开，新增宿主不要求 OIS 为具体产品增加分支。OI 在没有 RA、规则引擎和外部订阅者时也能独立完成应用间交互。
@@ -64,5 +76,7 @@ RA 不启动额外 OIC 或代理 worker 即可读取设备文件，并让获准�
 让 [Code Mode 和 computer-use 在同一台和不同电脑协作](../../../spec/goals/host-events.md#placement-trial)。分别检验旧包普通调用、同机持续执行、实际跨机传输和获准后靠近设备执行。撤权、断连或上报拥塞时能核对最后一步、停手与释放，重连不重复操作。
 
 让 Agent [初玩魔兽世界](../../../spec/goals/host-events.md#continuous-program)，从画面、声音和键鼠反馈中逐渐学会跟随指定队友、识别单个技能冷却和躲避危险。能对照原始观察、程序修订和实际效果。要能识别误跟、错判与未完成目标，停手或换版后旧决定不能再驱动设备。
+
+等 Hansion 回复接口设计。无关消息不唤醒。在线漏掉最后一次通知也会核对原历史。执行 Host 更换或恰逢到点复查时，同一答复仍只交给原事项一次。换程序、撤权、暂停或撤销后可解释当时使用的版本、覆盖缺口及实际收件情况。独立订阅继续运行。[跨仓验收](../../../spec/goals/host-events.md#hansion-reply)
 
 [标准接入协议](../../../spec/reference/ois-access.md) · [交付目标与验收用例](../../../spec/goals/host-events.md) · [组件与数据流](../../../spec/architecture/host-events.md) · [清单及运行协议](../../../spec/reference/app-events.md)

@@ -6,6 +6,7 @@
 
 | 阅读目的 | 入口 | 内容 |
 | --- | --- | --- |
+| 让 Agent 管工作表、共写文稿和找回交付件 | [协作目标](../goal-shaping/current/work-data/design.md) · [五个 App 的 Action](reference/work-data.md#actions) · [配乐联验](goals/work-data.md#music) | `sql-use` 与 `obsidian` 的目标设计，以及和 Filesystem、File Store、memory-use 的分工。维护方另见[原件到期与恢复](reference/oiapps/file-store.md#retention) |
 | 从空设备开始部署、管理和使用 | [独立部署与脚本、Compose 初始化](architecture/system.md#deployment) · [Windows 首次接入到 Browser 打开网页](goals/packages.md#windows) · [应用交付时序](architecture/system.md#distribution) | [发行脚本与 Compose](../../scripts/standalone)用于独立部署，组合部署另验 |
 | 配置设备和安装应用 | [内置 oic 与可选 Registry](reference/packages.md) · [Bundle](reference/packages.md#bundle) · [接入与管理命令](reference/cli.md#target) | [本机和受权远程管理](../../internal/oic/management.go)与[可选分发源](../../internal/integration/registry_test.go) |
 | 判断新应用和部署逻辑应放在哪个仓库 | [跨仓分工目标](reference/repository.md#跨仓分工目标) | 官方基础应用、通用集合与 DevOps 的职责。迁出前的源码位置见同页工程目录 |
@@ -13,7 +14,9 @@
 | 临时组合工具或发布可复用程序 | [Code Mode 契约与时序](reference/code-mode.md) · [验收](goals/host-events.md#code-mode-tests) | [执行器与程序版本](../../apps/code-mode/README.md)及[设备集成用例](../../internal/integration/code_mode_device_test.go) |
 | 用程序学习怎样感知和操作 | [目标](../goal-shaping/current/host-events/design.md#continuous-program) · [设备端持续执行](reference/code-mode.md#continuous-program) · [首次玩魔兽世界](goals/host-events.md#continuous-program) | 待实现与联验。固定修订、局部组合、只读对照、授权激活与停手。不要求逐帧远程调用 |
 | Code Mode 与 computer-use 同机或跨机协作 | [目标](../goal-shaping/current/host-events/design.md#local-routing) · [路径与异步上报](architecture/host-events.md#local-routing) · [授权](reference/ois-access.md#execution-grant) · [联验](goals/host-events.md#placement-trial) | 待实现与实测。区分[原包可以获得的优化](reference/app-events.md#transport)和[持续运行控制](reference/code-mode.md#program-control) |
+| 按条件等待消息并交给 Agent | [目标](../goal-shaping/current/host-events/design.md#rule-engine) · [Chat 11 项](https://github.com/wyw-ai/loom-chat/blob/main/docs/spec/reference/actions.md#actions) · [规则引擎 6 项](reference/rule-engine.md#actions) · [等 Hansion 回复](goals/host-events.md#hansion-reply) | 目标契约，待联验。Code Mode [取证与受限推理](reference/rule-engine.md#evidence)、[跨 Host 接手续办](reference/rule-engine.md#handoff) |
 | 让已有服务和设备通过同一协议接入 OIS | [标准接入与 OIC SDK](reference/ois-access.md) · [宿主内部结构](architecture/host-events.md#access) · [双向验收](goals/host-events.md#sdk-tests) | [Go SDK 的 WS/WSS 接入](../../sdk/oic/README.md)和 [Rust SDK 的 Core 传输](../../sdk/rust/README.md) |
+| 工作 Agent 持续观察和操作电脑，途中调整委托 | [控制与回执](architecture/host-events.md#bounded-control) · [MC 盖桥、改口与断连验收](goals/host-events.md#bounded-control) | 多方观察、同一资源独占输入、控制交接和[只读规则脚本](reference/rule-engine.md#handler)的目标边界。现有[调用取消](reference/ois-api.md)只涉及原请求 |
 | OI 接入 Core 与应用协作 | [目标共识](../goal-shaping/current/host-events/design.md) · [验收](goals/host-events.md) · [目标架构与交互](architecture/host-events.md) | [主机间事件用例](../../internal/integration/events_test.go)覆盖协议。[微信触发 Today Use 原有 Action](goals/host-events.md#wechat-today-use)须单独核对真实应用。 |
 | 管理 Host 工作区并接入 RA | [本轮设计](../goal-shaping/current/service-management/design.md) · [Windows 工作区安装](goals/packages.md#windows-workspace) · [工作区与 Mac 双项目验收](goals/ra-workspaces.md) · [工作区契约](reference/ra-workspaces.md) | [Bundle 集成用例](../../internal/integration/managed_workspace_test.go)覆盖应用管理和托管发布。RA 的选择与刷新另验 |
 | 让 Agent 直接使用共享或独立目录 | [目录策略与调用示例](reference/workspace-directories.md) · [目录验收](goals/ra-workspaces.md#directory-acceptance) | 合并目标，待实现。可信身份、按需分配、归档、可选 WebDAV 与一次性迁移 |
