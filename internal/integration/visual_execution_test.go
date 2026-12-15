@@ -15,7 +15,7 @@ func TestExecutionWorkersVision(t *testing.T) {
 	}
 	for _, remote := range []bool{false, true} {
 		t.Run(map[bool]string{false: "same-host", true: "cross-host"}[remote], func(t *testing.T) {
-			srv := runExecutionScenario(t, remote, map[string][]string{"code-mode": {programs}, "computer-use": {device}}, false, true)
+			srv := runExecutionScenario(t, remote, map[string][]string{"code-mode": {programs}, "computer-use": {device}}, false, "sandbox-vision")
 			args := executionObject{"operation_id": "demo"}
 			wait := func(match func(executionObject) bool) executionObject {
 				t.Helper()

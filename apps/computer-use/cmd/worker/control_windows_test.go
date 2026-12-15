@@ -25,7 +25,7 @@ func deviceFixture(t *testing.T, ttl time.Duration) (*device, frame) {
 	req.Context.Grant = executionGrant{Operation: "job", Generation: 1, Intent: 1,
 		Expires: time.Now().Add(ttl).UnixMilli(), Program: "walk", Revision: "approved",
 		Surface: "sandbox", Service: "device", Actions: []string{"capture_surface", "input_step", "stop_input", "get_input_state"},
-		Keys: []string{"d", "w"}, MaxDuration: 500, MaxSteps: 2}
+		Keys: []string{"d", "w"}, MaxDuration: 500, MaxSteps: 2, MaxObservations: 240}
 	return d, req
 }
 
@@ -186,7 +186,7 @@ func TestVisualSandboxKeepsCooldownAtDevice(t *testing.T) {
 	}
 	for i := 1; i <= 19; i++ {
 		snapshot := invokeOK(t, d, f)
-		if len(snapshot) != 7 || len(snapshot["samples"].([][]int)) != 48 {
+		if len(snapshot) != 10 || len(snapshot["samples"].([][]int)) != 48 {
 			t.Fatal("unexpected additional state or dimensions in observation")
 		}
 		seq := 1.0

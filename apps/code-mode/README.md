@@ -34,11 +34,25 @@ return results
 在 Windows 上运行 `python -B tests/continuous_worker.py -v`。脚本编译并启动 Rust 和 Go 两个 worker，以标准输入输出验证程序和虚拟设备。首次需先执行 `cargo fetch --locked`。它用 [Lua 示例](tests/continuous_worker.py)读取 16 × 8 灰度图，每步只提议一个方向。走到目标后必须在下一帧看见重叠才结束。停止、撤权、意图切换、过期和释放回执丢失均有独立断言。真实 OIS 和 OIC 另见 [同机与跨机联验](../../internal/integration)。
 
 1. 为设备的四个成员 `capture_surface`、`input_step`、`stop_input`、`get_input_state` 配置同名依赖。每个依赖的 `service`、`action` 和 `expected_source` 与 OIS 成员一致。保存时的 `dependencies` 必须与实例 `approved_dependencies[程序名]` 中批准的依赖一致。只观察可省略输入权。OIS 另配持续执行策略，每次请求由 Host 注入授权，Lua 无权设置。
-2. 发布后调用 `start_program`，传入不可变的 `revision`、`program_id`、唯一 `operation_id`、`surface_id`、`intent_revision=1`、`intent` 和程序配置 `input`。可选 `read_only=true` 限制本次仅观察。每轮等待 `interval_ms` 毫秒，默认 60，范围 10 至 1000。授权的步数用完后允许最后观察一次。
-3. 宿主每轮提供 `input.observation`、`input.settings`、`input.intent`、`input.state`、上次设备回执 `input.receipt` 和待发的 `input.step_seq`。Lua 返回对象，可含状态 `state`、短摘要 `summary`，以及一个有期限的按键提议或 `done=true`。每轮输出上限 8 KiB。宿主只持久化进度摘要，禁止程序直接调用工具。
+2. 发布后调用 `start_program`，传入不可变的 `revision`、`program_id`、唯一 `operation_id`、`surface_id`、`intent_revision=1`、`intent` 和程序配置 `input`。可选 `read_only=true` 限制本次仅观察。每轮等待 `interval_ms` 毫秒，默认 60，范围 10 至 1000。观察次数 `max_observations` 和输入步数 `max_steps` 独立核算。最后一帧只能验证，不能再发输入，观察耗尽时返回 `observation_budget_exhausted`。
+3. 宿主每轮提供 `input.observation`、`input.settings`、`input.intent`、`input.state`、上次设备回执 `input.receipt` 和待发的 `input.step_seq`。Lua 返回对象，可含状态 `state`、短摘要 `summary`、一种短时操作提议或 `done=true`。提议须给出 `duration_ms`，可以组合 `keys` 与相对位移 `move`，单击 `click` 必须单独一步。每轮输出上限 8 KiB。宿主只持久化进度摘要，禁止程序直接调用工具。
 4. `update_program` 提交原操作号、`request_id`、`expected_intent_revision`、递增一的 `intent_revision` 和完整 `intent`。设备新帧确认后 `effective_intent_revision` 才前进，旧意图下的 Lua 状态随之清空。切换程序、设备或授权范围需先停旧，再另行申请。
 5. `get_program_state` 按原操作号查询。传入 `after` 轮次可看快照是否变化、合并的中间轮数和已持久化位置。每次执行有容量 8 的异步摘要队列，满时增加 `reports_dropped`。设备输入按 `steps` 和 `device_steps` 核对，`observed_after_step` 表示取得了后续帧。程序完成不代表现实目标已达成。
 6. `stop_program` 阻断后续调度，另查 `fenced` 和 `release_confirmed`。失联、设备回执丢失或进程重启时保留缺口。重启后原操作显示 `unknown`，不会继续发输入。
+
+### 连续观察和操作虚拟桌面
+
+在 `sandbox-desktop` 上可以向 `start_program` 传入顶层字段 `"interaction_guard":"sandbox-selection"`。它在本次操作中固定有效，启动及每次更新均须传入布尔字段 `intent.watch` 与 `intent.finish`。两者不能同时开启。省略此护栏时，Code Mode 继续将意图交给相应程序解释。
+
+- `watch=true` 时，运行时会在发送前拦截所有输入提议并终止违规程序。纯观察操作仍应在启动时设置 `read_only=true`，从授权中移除输入权限。
+- `finish=true` 时只允许一次左键单击。漏点时终止并释放设备，布局变化或重复更新不会补发点击。两项均关闭时可持续移动和点选。护栏只接受指针移动和左键。
+- 护栏根据设备后续帧生成摘要。只有本次操作发出单击、同一布局在对应步骤后显示选中标记时才返回 `selection_verified=true`。单次任务若发现已有选中状态，会以 `already_selected` 结束，`selection_verified=false`。另查设备释放回执，不能从选中状态推断已松手。可运行 `python -B tests/continuous_worker.py Selection -v` 验证违规操作、虚假报告和正常点选。
+
+在 [共享虚拟桌面](../computer-use/README.md#共享虚拟桌面) 运行 [desktop-select.lua](examples/desktop-select.lua)。初始 `intent={}` 时，程序根据灰度样本估算控件中心和光标位置，每步最多移动 8 像素。居中后只单击一次，等到后续帧出现选中指示才报告 `selected`。布局修订变化会清空上次识别状态和输入回执，再从新画面定位。可加 `finish=true` 在选中后结束。
+
+第二个操作用 `read_only=true` 及 `intent={"watch":true}` 观察同一画面。先停止前一个控制操作，再用新号和 `intent={"exercise":true}` 练习短时双键加移动。失焦或人工接管时设备主动释放，程序以 `interrupted` 结束。回执中的 `frame_age_ms` 是设备提交最近一步时距取样的时间，无法当作完整决策时延。`moves`、`key_steps` 和 `clicks` 分别统计输入类型，同一步可同时包含按键和移动。
+
+在 OI 根目录指定两个 worker 绝对路径，运行 `go test -count=1 -run '^TestExecutionWorkersDesktop$' -v ./internal/integration`。该测试通过一个 OIS 分别连接一个或两个本机 OIC，验证变更布局后重新定位、观察授权、撤销、失焦和设备回执。测试只接入模拟设备。
 
 ### 视觉示教与跟随
 

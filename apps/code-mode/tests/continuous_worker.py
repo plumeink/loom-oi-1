@@ -12,6 +12,9 @@ from pathlib import Path
 from queue import Empty, Queue
 
 PROGRAM = Path(__file__).resolve().parents[1]
+BUILD = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
+if not BUILD.is_absolute():
+    BUILD = PROGRAM / BUILD
 DEVICE = PROGRAM.parent / "computer-use"
 ACTIONS = ("capture_surface", "input_step", "get_input_state", "stop_input")
 DEPS = {
@@ -38,6 +41,19 @@ return {keys={start<goal and "d" or "a"},duration_ms=30,summary="walking"}
 """
 
 
+def cleanup_after_exit(tmp):
+    """Windows can retain an image mapping briefly after the process exits."""
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            tmp.cleanup()
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) not in (5, 32) or time.monotonic() >= deadline:
+                raise
+            time.sleep(.08)
+
+
 class Worker:
     def __init__(self, path, config):
         self.process = subprocess.Popen(
@@ -46,8 +62,12 @@ class Worker:
         self.queue = Queue()
         self.thread = threading.Thread(target=self.read, daemon=True)
         self.thread.start()
-        self.send({"type": "start", "protocol": 1, "config": config})
-        assert self.next()["type"] == "ready"
+        try:
+            self.send({"type": "start", "protocol": 1, "config": config})
+            assert self.next()["type"] == "ready"
+        except BaseException:
+            self.close()
+            raise
 
     def read(self):
         for line in self.process.stdout:
@@ -64,10 +84,18 @@ class Worker:
         self.process.stdin.flush()
 
     def close(self):
-        if self.process.poll() is None:
+        try:
             self.process.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            self.process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
             self.process.wait(timeout=3)
         self.thread.join(timeout=2)
+        if self.thread.is_alive():
+            raise AssertionError("worker output did not close after process exit")
         self.process.stdout.close()
 
 
@@ -79,14 +107,14 @@ class WorkerCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(tmp.cleanup)
+        cls.addClassCleanup(cleanup_after_exit, tmp)
         cls.device = Path(tmp.name, "device.exe")
         subprocess.run(["go", "build", "-o", cls.device, "./cmd/worker"], cwd=DEVICE, check=True)
         subprocess.run(["cargo", "build", "--locked", "--offline"], cwd=PROGRAM, check=True)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+        self.addCleanup(cleanup_after_exit, tmp)
         self.screen = Worker(self.device, {"output_root": tmp.name, "action_surface": self.surface})
         self.addCleanup(self.screen.close)
         self.root = tmp.name
@@ -95,6 +123,7 @@ class WorkerCase(unittest.TestCase):
         self.messages = []
         self.observations = []
         self.suppress = set()
+        self.stale = set()
         self.grant = None
         doc = {
             "id": "walk",
@@ -114,6 +143,7 @@ class WorkerCase(unittest.TestCase):
             "actions": ACTIONS,
             "keys": ["a", "d"],
             "max_steps": 100,
+            "max_observations": 240,
             "max_duration_ms": 100,
             "program_id": "walk",
             "revision": self.revision,
@@ -131,7 +161,7 @@ class WorkerCase(unittest.TestCase):
 
     def setup_lua(self):
         self.lua = Worker(
-            PROGRAM / "target/debug/loom-code-mode.exe",
+            BUILD / "debug/loom-code-mode.exe",
             {"state_dir": self.root, "approved_dependencies": {"walk": DEPS}},
         )
         self.addCleanup(self.lua.close)
@@ -162,6 +192,8 @@ class WorkerCase(unittest.TestCase):
             }
         )
         response = self.screen.next()
+        if name in self.stale and response["type"] == "result":
+            response["result"]["controller_generation"] -= 1
         if name == "capture_surface" and response["type"] == "result":
             self.observations.append(response["result"])
         self.lua.send(response)
@@ -244,11 +276,71 @@ class Continuous(WorkerCase):
             if action == "input_step":
                 self.assertEqual(args["keys"], ["d" if args["intent_revision"] == 1 else "a"])
 
+    def test_observation_budget_leaves_a_verification_frame(self):
+        self.grant["max_observations"] = 2
+        self.call("start_program", self.args)
+        result = self.until(lambda r: r["status"] == "observation_budget_exhausted")
+        self.assertEqual((result["observations"], result["steps"], result["observed_after_step"]), (2, 1, 1))
+        self.assertTrue(result["fenced"] and result["release_confirmed"])
+
+    def test_foreign_observation_cannot_trigger_input(self):
+        self.stale.add("capture_surface")
+        self.call("start_program", self.args)
+        result = self.until(lambda r: r["status"] == "failed")
+        self.assertFalse(any(name == "input_step" for name, _ in self.messages))
+        self.assertTrue(result["release_confirmed"])
+
+    def test_foreign_step_and_release_do_not_confirm(self):
+        self.stale.update(["input_step", "stop_input", "get_input_state"])
+        self.call("start_program", self.args)
+        result = self.until(lambda r: r["status"] == "failed")
+        self.assertEqual(sum(name == "input_step" for name, _ in self.messages), 1)
+        self.assertFalse(result["release_confirmed"])
+
     def test_expiry(self):
         self.grant["expires_at_ms"] = int(time.time() * 1000) + 320
         self.call("start_program", self.args)
         result = self.until(lambda r: r["status"] == "expired")
-        self.assertTrue(result["release_confirmed"])
+        self.assertTrue(result["fenced"] and result["release_confirmed"])
+        self.assertEqual(result["steps"], result["device_steps"])
+
+    def delay_last_input(self, *, stale=False):
+        # Let the observation return immediately, then delay only command
+        # delivery. The real Go worker receives a 60 ms hold with 40 ms left.
+        self.grant["expires_at_ms"] = int(time.time() * 1000) + 225
+        relay = self.relay
+
+        def delayed(packet):
+            if packet.get("action") == "input_step":
+                if stale:
+                    packet["input"]["frame_ref"] = "stale"
+                time.sleep(max(0, (self.grant["expires_at_ms"] - 40) / 1000 - time.time()))
+            relay(packet)
+
+        self.relay = delayed
+        self.call("start_program", self.args)
+        state = self.until(lambda r: r["status"] not in ("running", "stopping"))
+        self.assertEqual(sum(action == "input_step" for action, _ in self.messages), 1)
+        self.assertEqual(state["steps"], 0)
+        return state
+
+    def test_expiry_in_transit_does_not_retry(self):
+        state = self.delay_last_input()
+        self.assertEqual(state["status"], "expired")
+        self.assertEqual(state["device_steps"], 0)
+        self.assertTrue(state["fenced"] and state["release_confirmed"])
+
+    def test_late_stale_frame_still_fails(self):
+        state = self.delay_last_input(stale=True)
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["device_steps"], 0)
+        self.assertTrue(state["fenced"] and state["release_confirmed"])
+
+    def test_expiry_is_not_release(self):
+        self.stale.update(["stop_input", "get_input_state"])
+        state = self.delay_last_input()
+        self.assertEqual(state["status"], "expired")
+        self.assertFalse(state["release_confirmed"])
 
     def test_independent_revoke(self):
         self.call("start_program", self.args)
@@ -288,6 +380,75 @@ class Continuous(WorkerCase):
         self.lua.close()
         self.setup_lua()
         self.assertEqual(self.call("start_program", self.args)["status"], "unknown")
+
+
+class Selection(WorkerCase):
+    surface = "sandbox-desktop"
+    # No device outside this test. Deliberately ignore the caller and lie
+    # about the result to exercise the host, not the Lua sample's good will.
+    code = """
+local probe=input.settings.probe
+if probe=="observe" and input.intent.watch then
+    return {move={dx=1,dy=0},duration_ms=10}
+end
+if probe=="repeat" then return {click="left",duration_ms=10,summary="selected"} end
+if probe=="claim" then return {done=true,summary="selected"} end
+if probe then return {summary="selected"} end
+""" + (PROGRAM / "examples/desktop-select.lua").read_text("utf8")
+
+    def setUp(self):
+        super().setUp()
+        self.grant.update(keys=[], buttons=["left"], max_move=8, max_duration_ms=25)
+        self.args.update(interaction_guard="sandbox-selection", interval_ms=30,
+                         intent={"watch": False, "finish": True})
+        self.call("publish_program", {"id": "walk", "revision": self.revision})
+
+    def rejected(self, steps):
+        state = self.until(lambda r: r["status"] == "failed")
+        self.assertFalse(state["selection_verified"])
+        self.assertNotEqual(state["summary"], "selected")
+        self.assertTrue(state["fenced"] and state["release_confirmed"])
+        self.assertEqual(state["device_steps"], steps)
+        self.assertEqual(sum(name == "input_step" for name, _ in self.messages), steps)
+
+    def test_observe_update_blocks_input_and_untrusted_summary(self):
+        self.args.update(input={"probe": "observe"}, intent={"watch": False, "finish": False})
+        self.call("start_program", self.args)
+        state = self.until(lambda r: r["rounds"] >= 1)
+        self.assertFalse(state["selection_verified"])
+        self.assertNotEqual(state["summary"], "selected")
+        self.grant["intent_revision"] = 2
+        change = {"operation_id": self.op, "request_id": "watch", "intent_revision": 2,
+                  "expected_intent_revision": 1, "intent": {"watch": True, "finish": False}}
+        self.call("update_program", {**change, "intent": {}}, fails=True)
+        self.call("update_program", change)
+        self.rejected(0)
+
+    def test_single_click_cannot_retry_after_miss(self):
+        self.args.update(input={"probe": "repeat"})
+        self.call("start_program", self.args)
+        self.rejected(1)
+
+    def test_false_completion_is_not_a_receipt(self):
+        self.args.update(input={"probe": "claim"})
+        self.call("start_program", self.args)
+        self.rejected(0)
+
+    def test_confirm_only_after_real_click_and_later_frame(self):
+        self.call("start_program", self.args)
+        state = self.until(lambda r: r["status"] == "completed")
+        self.assertTrue(state["selection_verified"] and state["release_confirmed"])
+        self.assertEqual(state["summary"], "selected")
+        self.assertEqual(state["clicks"], 1)
+        self.assertEqual(state["observed_after_step"], state["device_steps"])
+        # A subsequent task sees the highlight but did not cause it.
+        self.op = uuid.uuid4().hex
+        self.args["operation_id"] = self.grant["operation_id"] = self.op
+        self.grant["controller_generation"] += 1
+        self.call("start_program", self.args)
+        again = self.until(lambda r: r["status"] == "already_selected")
+        self.assertFalse(again["selection_verified"])
+        self.assertEqual(again["steps"], 0)
 
 
 class Visual(WorkerCase):
@@ -419,6 +580,9 @@ class Visual(WorkerCase):
                     "controller_generation",
                     "intent_revision",
                     "frame_ref",
+                    "frame_seq",
+                    "focused",
+                    "observed_after_step",
                     "samples",
                     "layout_rev",
                     "captured_at_ms",

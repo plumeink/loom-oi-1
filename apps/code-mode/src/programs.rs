@@ -58,6 +58,17 @@ fn validate(schema: &Value, data: &Value) -> Result<()> {
     Ok(())
 }
 
+// Keep typed refusals separate from timeouts and malformed receipts. Do not
+// echo arbitrary error text from dependencies into a program's public error.
+#[derive(Debug)]
+struct Refusal(Value);
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "request failed: {}", self.0["code"])
+    }
+}
+impl std::error::Error for Refusal {}
+
 struct Host {
     controls: continuous::Controls,
     db: Mutex<Connection>,
@@ -100,6 +111,9 @@ impl Host {
             loop {
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(mut r) if r["type"] == "result" => return Ok(r["result"].take()),
+                    Ok(mut r) if r["type"] == "error" => {
+                        return Err(Refusal(r["error"].take()).into());
+                    }
                     Ok(r) => bail!("request failed: {}", r["error"]["code"]),
                     Err(mpsc::RecvTimeoutError::Disconnected) => bail!("host gone"),
                     _ => {}

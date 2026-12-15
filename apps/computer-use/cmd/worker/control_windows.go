@@ -16,18 +16,22 @@ import (
 
 // executionGrant comes from the host envelope, never the action arguments.
 type executionGrant struct {
-	Operation   string   `json:"operation_id"`
-	Generation  int64    `json:"controller_generation"`
-	Intent      int64    `json:"intent_revision"`
-	Expires     int64    `json:"expires_at_ms"`
-	Program     string   `json:"program_id"`
-	Revision    string   `json:"revision"`
-	Service     string   `json:"service"`
-	Surface     string   `json:"surface_id"`
-	Actions     []string `json:"actions"`
-	Keys        []string `json:"keys"`
-	MaxDuration int64    `json:"max_duration_ms"`
-	MaxSteps    int64    `json:"max_steps"`
+	Operation       string   `json:"operation_id"`
+	Generation      int64    `json:"controller_generation"`
+	Intent          int64    `json:"intent_revision"`
+	Expires         int64    `json:"expires_at_ms"`
+	Program         string   `json:"program_id"`
+	Revision        string   `json:"revision"`
+	Service         string   `json:"service"`
+	Surface         string   `json:"surface_id"`
+	Actions         []string `json:"actions"`
+	Keys            []string `json:"keys"`
+	Buttons         []string `json:"buttons"`
+	MaxMove         int64    `json:"max_move"`
+	ReadOnly        bool     `json:"read_only"`
+	MaxObservations int64    `json:"max_observations"`
+	MaxDuration     int64    `json:"max_duration_ms"`
+	MaxSteps        int64    `json:"max_steps"`
 }
 
 type device struct {
@@ -37,27 +41,31 @@ type device struct {
 	capture    func() (*image.RGBA, error)
 	operations map[string]*operation
 	exclusive  *operation
+	screen     desktop
 	x, y       int
 }
 
 type operation struct {
-	actor                 string
-	grant                 executionGrant
-	deadline              time.Time
-	expiry, hold          *time.Timer
-	held, stopped, frame  string
-	frameAt               time.Time
-	steps, sent, released int64
-	lastHash              [32]byte
-	stage                 visualStage
+	actor                             string
+	grant                             executionGrant
+	deadline                          time.Time
+	expiry, hold                      *time.Timer
+	held                              []string
+	stopped, frame                    string
+	observations, frameLayout         int64
+	moves, clicks, keySteps, frameAge int64
+	frameAt                           time.Time
+	steps, sent, released             int64
+	lastHash                          [32]byte
+	stage                             visualStage
 }
 
 func (d *device) virtualInput() bool {
-	return d.mode == "sandbox" || d.mode == "sandbox-vision"
+	return d.mode == "sandbox" || d.mode == "sandbox-vision" || d.mode == "sandbox-desktop"
 }
 
 func newDevice(root *os.Root, mode string, capture func() (*image.RGBA, error)) (*device, error) {
-	if mode != "" && mode != "sandbox" && mode != "sandbox-vision" && mode != "desktop-readonly" {
+	if mode != "" && mode != "sandbox" && mode != "sandbox-vision" && mode != "sandbox-desktop" && mode != "desktop-readonly" {
 		return nil, errors.New("invalid action_surface")
 	}
 	if mode != "" {
@@ -65,7 +73,7 @@ func newDevice(root *os.Root, mode string, capture func() (*image.RGBA, error)) 
 			return nil, err
 		}
 	}
-	return &device{root: root, mode: mode, operations: make(map[string]*operation), capture: capture, x: 3, y: 3}, nil
+	return &device{root: root, mode: mode, operations: make(map[string]*operation), capture: capture, x: 3, y: 3, screen: desktop{layout: 1, focused: true, x: 4, y: 18}}, nil
 }
 
 // Persist admission before the first observation. A restarted process cannot
@@ -85,8 +93,8 @@ func (o *operation) release() {
 		o.hold.Stop()
 		o.hold = nil
 	}
-	if o.held != "" {
-		o.held = ""
+	if len(o.held) > 0 {
+		o.held = nil
 		o.released = time.Now().UnixMilli()
 	}
 }
@@ -104,6 +112,9 @@ func (o *operation) stop(why string) {
 func (d *device) close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	for _, timer := range d.screen.timers {
+		timer.Stop()
+	}
 	for _, o := range d.operations {
 		o.stop("disconnected")
 	}
@@ -127,13 +138,11 @@ func (d *device) revoke(id string, generation int64) error {
 	return nil
 }
 func (o *operation) status() map[string]any {
-	held := []string{}
-	if o.held != "" {
-		held = append(held, o.held)
-	}
+	held := append([]string{}, o.held...)
 	return map[string]any{"operation_id": o.grant.Operation, "controller_generation": o.grant.Generation,
 		"intent_revision": o.grant.Intent, "step_seq": o.steps, "held": held,
-		"sent_at_ms": o.sent, "released_at_ms": o.released, "release_confirmed": o.held == "",
+		"sent_at_ms": o.sent, "released_at_ms": o.released, "release_confirmed": len(o.held) == 0,
+		"observations": o.observations, "frame_age_ms": o.frameAge, "moves": o.moves, "clicks": o.clicks, "key_steps": o.keySteps,
 		"fenced": o.stopped != "", "reason": o.stopped}
 }
 func (o *operation) expired() bool {
@@ -151,13 +160,28 @@ func (d *device) invoke(f frame) (map[string]any, error) {
 	if f.Handler == "list_surfaces" {
 		items := []any{}
 		if d.mode != "" {
-			items = append(items, map[string]any{"surface_id": d.mode, "control": d.virtualInput(), "layout_rev": 1})
+			surface := map[string]any{"surface_id": d.mode, "control": d.virtualInput(), "layout_rev": d.screen.layout, "focused": d.screen.focused, "max_frame_age_ms": 250}
+			if d.virtualInput() {
+				surface["keys"] = []string{"w", "a", "s", "d"}
+				surface["max_duration_ms"] = 1000
+				surface["max_keys"] = 1
+				if d.mode == "sandbox-vision" {
+					surface["keys"] = []string{"w", "a", "s", "d", "q"}
+				}
+				if d.mode == "sandbox-desktop" {
+					surface["max_keys"] = 2
+					surface["move"] = map[string]any{"unit": "sample_pixel", "positive_x": "right", "positive_y": "down", "max_per_axis": desktopMoveLimit}
+					surface["buttons"] = []string{"left", "right", "middle"}
+				}
+			}
+			items = append(items, surface)
 		}
 		return map[string]any{"items": items}, nil
 	}
 	if d.mode == "" || g.Surface != d.mode || g.Operation == "" || len(g.Operation) > 128 || g.Generation < 1 || g.Intent < 1 ||
 		g.Revision == "" || g.Program == "" || g.Service == "" || a["operation_id"] != g.Operation || a["surface_id"] != g.Surface ||
-		!slices.Contains(g.Actions, f.Handler) || (f.Context.Service != "" && f.Context.Service != g.Service) {
+		!slices.Contains(g.Actions, f.Handler) || (f.Context.Service != "" && f.Context.Service != g.Service) ||
+		(f.Context.VMCP != "" && f.Context.VMCP != g.Service) {
 		return nil, deny
 	}
 	switch f.Handler {
@@ -176,11 +200,11 @@ func (d *device) invoke(f frame) (map[string]any, error) {
 			return nil, errors.New("no active observation")
 		}
 		if !stopping && (time.Now().UnixMilli() >= g.Expires || g.Expires > time.Now().Add(24*time.Hour).UnixMilli() ||
-			g.MaxDuration < 1 || g.MaxDuration > 1000 || g.MaxSteps < 1 || g.MaxSteps > 1000000) {
+			g.MaxDuration < 1 || g.MaxDuration > 1000 || g.MaxSteps < 1 || g.MaxSteps > 1000000 || g.MaxObservations < 1 || g.MaxObservations > 1000000) {
 			return nil, deny
 		}
 		if !stopping && slices.Contains(g.Actions, "input_step") {
-			if !d.virtualInput() {
+			if g.ReadOnly || !d.virtualInput() || !d.screen.focused {
 				return nil, deny
 			}
 			if old := d.exclusive; old != nil && old.stopped == "" {
@@ -196,6 +220,7 @@ func (d *device) invoke(f frame) (map[string]any, error) {
 		o = &operation{actor: actor, grant: g}
 		d.operations[g.Operation] = o
 		if !stopping {
+			d.beginDesktop()
 			if slices.Contains(g.Actions, "input_step") {
 				d.exclusive = o
 			}
@@ -246,6 +271,10 @@ func (d *device) invoke(f frame) (map[string]any, error) {
 		o.grant.Intent = g.Intent
 	}
 	if f.Handler == "capture_surface" {
+		if o.observations >= g.MaxObservations {
+			o.stop("observation budget exhausted")
+			return nil, deny
+		}
 		img, err := d.sample(o)
 		if err != nil {
 			return nil, err
@@ -255,11 +284,14 @@ func (d *device) invoke(f frame) (map[string]any, error) {
 			return nil, deny
 		}
 		o.frame = rand.Text()
+		o.observations++
+		o.frameLayout = d.screen.layout
 		o.frameAt = time.Now()
 		return map[string]any{"frame_ref": o.frame, "captured_at_ms": o.frameAt.UnixMilli(), "surface_id": d.mode,
-			"intent_revision": g.Intent, "controller_generation": g.Generation, "layout_rev": 1, "samples": img}, nil
+			"intent_revision": g.Intent, "controller_generation": g.Generation, "layout_rev": o.frameLayout, "focused": d.screen.focused,
+			"frame_seq": o.observations, "observed_after_step": o.steps, "samples": img}, nil
 	}
-	if !d.virtualInput() || d.exclusive != o {
+	if !d.virtualInput() || d.exclusive != o || !d.screen.focused {
 		return nil, deny
 	}
 	raw, err := json.Marshal(a)
@@ -270,30 +302,28 @@ func (d *device) invoke(f frame) (map[string]any, error) {
 	if o.steps > 0 && o.lastHash == hash {
 		return o.status(), nil
 	}
-	if a["step_seq"] != float64(o.steps+1) || o.steps >= g.MaxSteps || a["layout_rev"] != float64(1) ||
+	if a["step_seq"] != float64(o.steps+1) || o.steps >= g.MaxSteps || o.frameLayout != d.screen.layout || a["layout_rev"] != float64(o.frameLayout) ||
 		o.frame == "" || a["frame_ref"] != o.frame || time.Since(o.frameAt) > 250*time.Millisecond {
 		return nil, errors.New("stale frame, step, layout or step budget")
 	}
 	duration, _ := a["duration_ms"].(float64)
-	keys, _ := a["keys"].([]any)
-	if len(keys) != 1 || duration < 1 || duration != float64(int64(duration)) || duration > float64(g.MaxDuration) {
+	stepInput, err := parseStep(a, g, d.mode == "sandbox-desktop")
+	if err != nil || duration < 1 || duration != float64(int64(duration)) || duration > float64(g.MaxDuration) {
 		return nil, deny
 	}
 	hold := time.Duration(duration) * time.Millisecond
 	if time.Until(o.deadline) <= hold {
 		return nil, errors.New("insufficient time for input")
 	}
-	key, _ := keys[0].(string)
-	if !slices.Contains(g.Keys, key) {
-		return nil, deny
-	}
-	// This backend moves one cell per key press, never the Windows keyboard.
-	if d.mode == "sandbox-vision" {
-		if !o.stage.advance(key) {
+	// All mutable state here belongs to synthetic devices.
+	if d.mode == "sandbox-desktop" {
+		d.screen.apply(stepInput)
+	} else if d.mode == "sandbox-vision" {
+		if !o.stage.advance(stepInput.keys[0]) {
 			return nil, deny
 		}
 	} else {
-		switch key {
+		switch stepInput.keys[0] {
 		case "d":
 			d.x = min(15, d.x+1)
 		case "a":
@@ -310,7 +340,18 @@ func (d *device) invoke(f frame) (map[string]any, error) {
 	o.steps++
 	o.frame = ""
 	o.sent = time.Now().UnixMilli()
-	o.held = key
+	o.frameAge = time.Since(o.frameAt).Milliseconds()
+	o.held = stepInput.keys
+	if len(o.held) > 0 {
+		o.keySteps++
+	}
+	if stepInput.dx != 0 || stepInput.dy != 0 {
+		o.moves++
+	}
+	if stepInput.click != "" {
+		o.held = []string{"mouse:" + stepInput.click}
+		o.clicks++
+	}
 	o.lastHash = hash
 	step := o.steps
 	o.hold = time.AfterFunc(hold, func() {
@@ -327,6 +368,8 @@ func (d *device) invoke(f frame) (map[string]any, error) {
 // The simulator paints a target and a movable cursor without exposing their coordinates.
 func (d *device) sample(o *operation) ([][]int, error) {
 	switch d.mode {
+	case "sandbox-desktop":
+		return d.screen.sample(), nil
 	case "sandbox-vision":
 		return o.stage.sample(), nil
 	case "sandbox":

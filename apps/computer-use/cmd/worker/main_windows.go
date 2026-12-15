@@ -19,8 +19,9 @@ type frame struct {
 	Type     string `json:"type"`
 	Protocol int    `json:"protocol"`
 	Config   struct {
-		OutputRoot    string `json:"output_root"`
-		ActionSurface string `json:"action_surface"`
+		OutputRoot    string         `json:"output_root"`
+		ActionSurface string         `json:"action_surface"`
+		SandboxEvents []desktopEvent `json:"sandbox_events"`
 	} `json:"config"`
 	OperationID string         `json:"operation_id"`
 	Generation  int64          `json:"controller_generation"`
@@ -130,6 +131,9 @@ func serve(input io.Reader, output io.Writer, capture func() (*image.RGBA, error
 		return err
 	}
 	defer device.close()
+	if err := device.configureEvents(start.Config.SandboxEvents); err != nil {
+		return err
+	}
 	if err := send(map[string]any{"type": "ready", "protocol": 1, "handlers": []string{"screenshot", "list_surfaces", "capture_surface", "input_step", "stop_input", "get_input_state"}}); err != nil {
 		return err
 	}
@@ -178,6 +182,10 @@ func serve(input io.Reader, output io.Writer, capture func() (*image.RGBA, error
 			} else if err := send(map[string]any{"type": "result", "call_id": req.ID, "result": result}); err != nil {
 				return err
 			}
+			continue
+		}
+		if device.virtualInput() {
+			fail(req.ID, "CONTROL_DENIED", "physical screenshots unavailable on a synthetic surface")
 			continue
 		}
 		if req.Type != "invoke" || req.Handler != "screenshot" || len(req.Input) != 0 || req.Context.Identity == "" || (req.Context.VMCP == "" && req.Context.Service == "") {

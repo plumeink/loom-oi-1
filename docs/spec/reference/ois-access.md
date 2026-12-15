@@ -128,17 +128,23 @@ execution_policies:
     status: get_program_state
     surface_id: sandbox
     actions: [capture_surface, input_step, get_input_state, stop_input]
+    observation_actions: [capture_surface]
     release_actions: [stop_input, get_input_state]
     keys: [w, a, d]
     max_duration_ms: 100
     max_steps: 100
+    max_observations: 240
     ttl_ms: 15000
     allow_remote: true
 ```
 
 当前仅支持同一 OIS 实例持有的固定进程绑定。允许跨 OIC 时须显式开启 `allow_remote`。授权保存在当前实例内，最长 60 秒，不跨重启、连接切换和进程替换续期。启动以 `operation_id` 定位，保存程序、修订、控制代次、目标、按键范围、步数和时限。更新以 `request_id` 和相邻意图修订校验，须另查程序状态中的 `effective_intent_revision` 确认生效。终止后的 2 秒内仅准许核对状态和释放设备，`release_actions` 只能配置这类成员。
 
-原调用凭据可用 `GET /api/v1/executions/{operation_id}` 查看授权、路径及累计的本机请求数、远端请求数和错误数。OIC 每 200 毫秒异步报告变化，终止时尽力补报，统计缺失不代表没有执行。`DELETE` 同路径受理撤销，返回 202。真实释放依赖 [程序与设备的回执](code-mode.md#continuous-program)，授权失效本身不能证明释放。需要长时间执行、跨 OIS 实例迁移或可靠报告的场景仍按下述目标完善。
+策略显式列出 `observation_actions` 和 `max_observations`。观察和停止查证各自为 `actions` 的子集，两组须互斥。启动时指定 `read_only=true`，OIS 只向两端发放这两组成员，清空按键、鼠标和位移权限。修改意图不能扩大授权。观察次数和输入步数由 OIC 与设备分别核验。使用 [sandbox-desktop](../../../apps/computer-use/README.md#共享虚拟桌面) 时，将 `surface_id` 改为 `sandbox-desktop`，按需添加 `buttons: [left]` 与 `max_move: 8`。未声明的鼠标操作默认关闭，位移限制按每个轴的采样像素计算。
+
+原调用凭据可用 `GET /api/v1/executions/{operation_id}` 查看授权、路径及累计的本机请求数、远端请求数和错误数。OIC 每 200 毫秒异步报告变化，终止时尽力补报，统计缺失不代表没有执行。`DELETE` 同路径受理撤销，返回 202。`stop_program` 也会在 OIS 受理时立即封住该授权，并分别通知控制端和设备端。
+
+设备 OIC 对声明为 `release_actions` 的成员回执另作核验。设备确认封住原号后，异步报告 `fenced`、`release_confirmed` 和 `device_steps`，不附画面或程序内容。OIS 按设备连接、App、成员、进程和操作代次匹配后记录这些字段，提前结束已完成或被现场打断的操作。尚无设备回执时省略三项。仅凭 `active=false` 无法推断按键已经松开，应另查[程序与设备回执](code-mode.md#continuous-program)。需要长时间执行、跨 OIS 实例迁移或可靠报告的场景仍按下述目标完善。
 
 验证可运行 `go test -run TestOrdinaryServiceLocalRouting ./internal/integration`。另将 `LOOM_TEST_CODE_MODE` 和 `LOOM_TEST_COMPUTER_USE` 指向本机构建的两个 worker，再运行 `go test -count=1 -run TestExecutionWorkers ./internal/integration`。测试启动临时 OIS、一个或两个 OIC 和独立进程，检查本机与跨 OIC 实际步数、修改意图、拒绝旧修订、撤销与设备释放。额外用例让临时控制进程意外退出，验证同一受控设备会在授权到期前接受新操作，旧操作不能复活。全程使用进程内模拟设备。见[集成用例](../../../internal/integration/execution_test.go)。
 

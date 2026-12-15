@@ -23,10 +23,10 @@ type executionObject = map[string]any
 
 func runExecutionTrial(t *testing.T, remote bool, commands map[string][]string, fixture bool, watch ...func(*oic.Host, string)) *httptest.Server {
 	t.Helper()
-	return runExecutionScenario(t, remote, commands, fixture, false, watch...)
+	return runExecutionScenario(t, remote, commands, fixture, "sandbox", watch...)
 }
 
-func runExecutionScenario(t *testing.T, remote bool, commands map[string][]string, fixture, visual bool, watch ...func(*oic.Host, string)) *httptest.Server {
+func runExecutionScenario(t *testing.T, remote bool, commands map[string][]string, fixture bool, surface string, watch ...func(*oic.Host, string)) *httptest.Server {
 	t.Helper()
 	t.Setenv("OI_EXEC_APP", "device-secret")
 	t.Setenv("OI_EXEC_ORIGIN", "controller-code")
@@ -48,9 +48,9 @@ func runExecutionScenario(t *testing.T, remote bool, commands map[string][]strin
 		return p
 	}
 	targets := []string{"capture_surface", "input_step", "get_input_state", "stop_input"}
-	surface, keys := "sandbox", []string{"w", "a", "d"}
-	if visual {
-		surface, keys = "sandbox-vision", []string{"w", "a", "s", "d", "q"}
+	keys := []string{"w", "a", "d"}
+	if surface == "sandbox-vision" {
+		keys = []string{"w", "a", "s", "d", "q"}
 	}
 	actions := func(app, ch string, names []string) executionObject {
 		members := []executionObject{}
@@ -71,10 +71,16 @@ func runExecutionScenario(t *testing.T, remote bool, commands map[string][]strin
 	cfg := executionObject{"version": 1, "server": executionObject{"listen": "127.0.0.1:0", "request_timeout_ms": 7000},
 		"channels": channels, "services": executionObject{"programs": actions("code-mode", "origin", programs), "device": actions("computer-use", device, targets)},
 		"execution_policies": executionObject{"programs": executionObject{
-			"release_actions": []string{"stop_input", "get_input_state"},
-			"service":         "device", "start": "start_program", "update": "update_program", "stop": "stop_program", "status": "get_program_state",
+			"release_actions":     []string{"stop_input", "get_input_state"},
+			"observation_actions": []string{"capture_surface"}, "max_observations": 240,
+			"service": "device", "start": "start_program", "update": "update_program", "stop": "stop_program", "status": "get_program_state",
 			"surface_id": surface, "actions": targets, "keys": keys, "max_steps": 100, "max_duration_ms": 100, "ttl_ms": 15000, "allow_remote": remote,
 		}},
+	}
+	if surface == "sandbox-desktop" {
+		policy := cfg["execution_policies"].(executionObject)["programs"].(executionObject)
+		policy["max_move"] = 8
+		policy["buttons"] = []string{"left"}
 	}
 	if fixture {
 		channels["origin"].(executionObject)["app_consumers"] = executionObject{
@@ -96,6 +102,11 @@ func runExecutionScenario(t *testing.T, remote bool, commands map[string][]strin
 		appConfig := executionObject{
 			"code-mode":    executionObject{"state_dir": filepath.Join(root, "programs"), "approved_dependencies": executionObject{"walk": deps}},
 			"computer-use": executionObject{"output_root": filepath.Join(root, "captures"), "action_surface": surface}}
+		if surface == "sandbox-desktop" {
+			appConfig["computer-use"].(executionObject)["sandbox_events"] = []executionObject{
+				{"event": "relayout", "after_ms": 800}, {"event": "blur", "after_ms": 3200},
+			}
+		}
 		if err = os.MkdirAll(filepath.Join(root, "captures"), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -154,7 +165,15 @@ func runExecutionScenario(t *testing.T, remote bool, commands map[string][]strin
 		program := executionObject{"id": "walk", "description": "Move a sandbox pointer", "code": "return {keys={'d'},duration_ms=40}",
 			"dependencies": deps, "schema": executionObject{"input": executionObject{"type": "object"}, "output": executionObject{"type": "object"}}}
 		args := startInput("demo", nil)
-		if visual {
+		if surface == "sandbox-desktop" {
+			source, err := os.ReadFile("../../apps/code-mode/examples/desktop-select.lua")
+			if err != nil {
+				t.Fatal(err)
+			}
+			program["code"] = string(source)
+			args["surface_id"], args["interval_ms"] = surface, 30
+		}
+		if surface == "sandbox-vision" {
 			source, err := os.ReadFile("../../apps/code-mode/examples/visual-follow.lua")
 			if err != nil {
 				t.Fatal(err)

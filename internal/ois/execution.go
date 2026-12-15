@@ -17,19 +17,23 @@ import (
 // A controller Service needs an explicit policy and the principal needs
 // simultaneous access to both the controller and device Services.
 type ExecutionPolicy struct {
-	Service        string   `yaml:"service" json:"service"`
-	Start          string   `yaml:"start" json:"start"`
-	Update         string   `yaml:"update" json:"update"`
-	Status         string   `yaml:"status" json:"status"`
-	Stop           string   `yaml:"stop" json:"stop"`
-	SurfaceID      string   `yaml:"surface_id" json:"surface_id"`
-	Actions        []string `yaml:"actions" json:"actions"`
-	Keys           []string `yaml:"keys" json:"keys"`
-	MaxDurationMS  int64    `yaml:"max_duration_ms" json:"max_duration_ms"`
-	MaxSteps       int64    `yaml:"max_steps" json:"max_steps"`
-	TTLMS          int64    `yaml:"ttl_ms" json:"ttl_ms"`
-	AllowRemote    bool     `yaml:"allow_remote" json:"allow_remote"`
-	ReleaseActions []string `yaml:"release_actions,omitempty" json:"release_actions,omitempty"`
+	Service            string   `yaml:"service" json:"service"`
+	Start              string   `yaml:"start" json:"start"`
+	Update             string   `yaml:"update" json:"update"`
+	Status             string   `yaml:"status" json:"status"`
+	Stop               string   `yaml:"stop" json:"stop"`
+	SurfaceID          string   `yaml:"surface_id" json:"surface_id"`
+	Actions            []string `yaml:"actions" json:"actions"`
+	Keys               []string `yaml:"keys" json:"keys"`
+	Buttons            []string `yaml:"buttons,omitempty" json:"buttons,omitempty"`
+	MaxMove            int64    `yaml:"max_move,omitempty" json:"max_move,omitempty"`
+	ObservationActions []string `yaml:"observation_actions" json:"observation_actions"`
+	MaxObservations    int64    `yaml:"max_observations" json:"max_observations"`
+	MaxDurationMS      int64    `yaml:"max_duration_ms" json:"max_duration_ms"`
+	MaxSteps           int64    `yaml:"max_steps" json:"max_steps"`
+	TTLMS              int64    `yaml:"ttl_ms" json:"ttl_ms"`
+	AllowRemote        bool     `yaml:"allow_remote" json:"allow_remote"`
+	ReleaseActions     []string `yaml:"release_actions,omitempty" json:"release_actions,omitempty"`
 }
 
 type execution struct {
@@ -40,6 +44,11 @@ type execution struct {
 	stopped                              string
 	releaseUntil                         time.Time
 	startHash, updateHash                string
+	release                              *executionRelease
+}
+type executionRelease struct {
+	steps     int64
+	confirmed bool
 }
 type executionReport struct {
 	LocalCalls  int64 `json:"local_calls"`
@@ -64,7 +73,8 @@ func (s *Server) validateExecutionPolicies() error {
 			seen[name] = true
 		}
 		if !validID(id) || !validID(p.Service) || id == p.Service || p.SurfaceID == "" || len(p.Actions) == 0 || p.MaxSteps < 1 || p.MaxSteps > 1000000 ||
-			p.MaxDurationMS < 1 || p.MaxDurationMS > 5000 || p.TTLMS < p.MaxDurationMS || p.TTLMS > 60000 {
+			p.MaxDurationMS < 1 || p.MaxDurationMS > 1000 || p.TTLMS < p.MaxDurationMS || p.TTLMS > 60000 ||
+			p.MaxMove < 0 || p.MaxMove > 1024 || p.MaxObservations < 1 || p.MaxObservations > 1000000 || len(p.ObservationActions) == 0 {
 			return fmt.Errorf("invalid execution policy for %q", id)
 		}
 		for _, action := range p.Actions {
@@ -72,9 +82,18 @@ func (s *Server) validateExecutionPolicies() error {
 				return fmt.Errorf("invalid execution member in %q", id)
 			}
 		}
-		for _, action := range p.ReleaseActions {
-			if !slices.Contains(p.Actions, action) {
-				return fmt.Errorf("release member must be part of execution policy %q", id)
+		declared := map[string]bool{}
+		for _, group := range [][]string{p.ObservationActions, p.ReleaseActions} {
+			for _, action := range group {
+				if !slices.Contains(p.Actions, action) || declared[action] {
+					return fmt.Errorf("invalid observation or release member for execution policy %q", id)
+				}
+				declared[action] = true
+			}
+		}
+		for _, button := range p.Buttons {
+			if button != "left" && button != "middle" && button != "right" {
+				return fmt.Errorf("invalid mouse button for execution policy %q", id)
 			}
 		}
 	}
@@ -123,9 +142,8 @@ func (s *Server) executionRouteLocked(ctl Source, p ExecutionPolicy, bearer stri
 }
 func executionInt(x any) int64 { n, _ := strconv.ParseInt(fmt.Sprint(x), 10, 64); return n }
 
-func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer string, secure bool, src Source, frame *protocol.Frame) (func(), *protocol.Error) {
-	done := func() {}
-	deny := func(msg string) (func(), *protocol.Error) { return done, protocol.Err("FORBIDDEN", msg) }
+func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer string, secure bool, src Source, frame *protocol.Frame) *protocol.Error {
+	deny := func(msg string) *protocol.Error { return protocol.Err("FORBIDDEN", msg) }
 	if call, ok := ctx.Value(executionKey{}).(executionCall); ok {
 		x := s.executions[call.op]
 		if x == nil || x.grant.IntentRevision != call.intent || x.grant.ControllerGeneration != call.generation ||
@@ -136,14 +154,14 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 		route.Mode = "device"
 		frame.ExecutionRoute = &route
 		frame.Context.ExecutionGrant = &g
-		return done, nil
+		return nil
 	}
 	p, ok := s.cfg.ExecutionPolicies[svc]
 	if !ok || !slices.Contains([]string{p.Start, p.Status, p.Stop, p.Update}, name) {
-		return done, nil
+		return nil
 	}
 	op, _ := frame.Input["operation_id"].(string)
-	if op == "" || len(op) > 160 || strings.TrimSpace(op) != op || strings.ContainsAny(op, "/\x00") || bearer == "" || s.state.Services[svc].Access.CredentialEnv == "" {
+	if op == "" || len(op) > 128 || strings.TrimSpace(op) != op || strings.ContainsAny(op, "/\x00") || bearer == "" || s.state.Services[svc].Access.CredentialEnv == "" {
 		return deny("authenticated controller and operation ID required")
 	}
 	principal := secretDigest(bearer)
@@ -168,14 +186,25 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 		if program == "" || rev == "" || frame.Input["surface_id"] != p.SurfaceID || executionInt(frame.Input["intent_revision"]) != 1 {
 			return deny("program, surface and initial intent required")
 		}
+		// Narrow both the route and grant before handing anything to the controller.
+		// Neither an update nor a direct worker request can add an input later.
+		readOnly, valid := frame.Input["read_only"].(bool)
+		if _, present := frame.Input["read_only"]; present && !valid {
+			return deny("invalid observation mode")
+		}
+		if readOnly {
+			p.Actions = append(slices.Clone(p.ObservationActions), p.ReleaseActions...)
+			p.Buttons, p.Keys, p.MaxMove = nil, nil, 0
+		}
 		route, peer, e := s.executionRouteLocked(src, p, bearer, secure)
 		if e != nil {
-			return done, e
+			return e
 		}
 		now := time.Now()
 		route.ExpiresAtMS = now.UnixMilli() + p.TTLMS
 		grant := protocol.ExecutionGrant{OperationID: op, ControllerGeneration: now.UnixMicro(), IntentRevision: 1, ExpiresAtMS: route.ExpiresAtMS,
-			ProgramID: program, Revision: rev, SurfaceID: p.SurfaceID, Service: p.Service, Actions: p.Actions, Keys: p.Keys, MaxSteps: p.MaxSteps, MaxDurationMS: p.MaxDurationMS}
+			ProgramID: program, Revision: rev, SurfaceID: p.SurfaceID, Service: p.Service, Actions: p.Actions, Keys: p.Keys, MaxSteps: p.MaxSteps, MaxDurationMS: p.MaxDurationMS,
+			ReadOnly: readOnly, ObservationActions: p.ObservationActions, MaxObservations: p.MaxObservations, Buttons: p.Buttons, MaxMove: p.MaxMove}
 		if len(s.executions) >= 4096 {
 			return deny("operation history capacity exceeded")
 		}
@@ -194,7 +223,9 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 			return deny("operation has not started")
 		}
 		mode = "stop"
-		done = func() { s.stopExecution(op, x, "stop requested") }
+		// Fence the grant before dispatch. Never wait for the program to answer
+		// before signalling the device, even if the controller is blocked.
+		s.fenceExecutionLocked(op, x, "stop requested")
 	case p.Update:
 		if x == nil || !s.executionValidLocked(x) {
 			return deny("operation expired or revoked")
@@ -216,7 +247,7 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 	route.Mode = mode
 	frame.ExecutionRoute = &route
 	frame.Context.ExecutionGrant = &g
-	return done, nil
+	return nil
 }
 
 func (s *Server) executionTokenLocked(x *execution) (string, string) {
@@ -303,15 +334,17 @@ func (s *Server) expireExecution(op string, x *execution) {
 }
 func (s *Server) stopExecution(op string, x *execution, reason string) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fenceExecutionLocked(op, x, reason)
+}
+func (s *Server) fenceExecutionLocked(op string, x *execution, reason string) {
 	if x.stopped != "" || s.executions[op] != x {
-		s.mu.Unlock()
 		return
 	}
 	x.stopped = reason
 	x.releaseUntil = time.Now().Add(2 * time.Second)
 	generation := x.grant.ControllerGeneration
 	s.expireExecution(op, x)
-	s.mu.Unlock()
 	// Never hold the state lock while writing to a potentially congested peer.
 	for _, peer := range []*connection{x.origin, x.device} {
 		if peer != nil {
@@ -347,6 +380,9 @@ func (s *Server) executionStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	doc := map[string]any{"operation_id": op, "active": s.executionValidLocked(x), "stopped": x.stopped, "grant": x.grant, "local": x.route.Local, "report": s.executionReports[op]}
+	if x.release != nil {
+		doc["fenced"], doc["release_confirmed"], doc["device_steps"] = true, x.release.confirmed, x.release.steps
+	}
 	s.mu.RUnlock()
 	writeJSON(w, 200, doc)
 }
@@ -370,7 +406,31 @@ func (c *connection) executionRequest(ctx context.Context, f protocol.Frame) out
 		s.mu.Unlock()
 		return outcome{err: protocol.Err("FORBIDDEN", "inactive operation or invalid target")}
 	}
-	if x == nil || x.origin != c || f.ControllerGeneration != x.grant.ControllerGeneration || f.App != x.route.Controller.App || !slices.Contains(x.route.ControllerWorkers, f.WorkerID) {
+	if x == nil || f.ControllerGeneration != x.grant.ControllerGeneration {
+		return deny()
+	}
+	// Only the registered device Host can attest release. These receipts also
+	// close a grant after autonomous completion, before the next policy tick.
+	if f.Type == "execution_report" && f.Payload["fenced"] == true {
+		number, _ := f.Payload["device_steps"].(json.Number)
+		steps, err := number.Int64()
+		confirmed, known := f.Payload["release_confirmed"].(bool)
+		if c != x.device || !slices.Contains(x.route.DeviceWorkers, f.WorkerID) ||
+			!slices.ContainsFunc(x.route.ReleaseActions, func(name string) bool {
+				src := x.route.Targets[name]
+				return src.Channel == c.channel && src.App == f.App && src.Action == f.Action
+			}) || err != nil || !known || steps < 0 || steps > x.grant.MaxSteps {
+			return deny()
+		}
+		if x.release != nil && (x.release.steps != steps || x.release.confirmed && !confirmed) {
+			return deny()
+		}
+		x.release = &executionRelease{steps: steps, confirmed: confirmed}
+		s.fenceExecutionLocked(f.OperationID, x, "device fenced")
+		s.mu.Unlock()
+		return outcome{result: json.RawMessage("true")}
+	}
+	if x.origin != c || f.App != x.route.Controller.App || !slices.Contains(x.route.ControllerWorkers, f.WorkerID) {
 		return deny()
 	}
 	if f.Type == "execution_report" {

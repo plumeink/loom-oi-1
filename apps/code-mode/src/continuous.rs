@@ -1,6 +1,8 @@
 //! The worker owns timing and device I/O. Lua receives a bounded observation,
 //! never an execution grant, an unmediated device or a long-lived VM.
 use super::*;
+#[path = "selection.rs"]
+mod selection;
 use std::{
     sync::{Condvar, atomic::AtomicU64},
     time::{SystemTime, UNIX_EPOCH},
@@ -19,6 +21,58 @@ fn positive(v: &Value, k: &str) -> Result<u64> {
 }
 fn has(list: &Value, name: &str) -> bool {
     list.as_array().is_some_and(|v| v.iter().any(|s| s == name))
+}
+
+// Only these bounded primitives can leave Lua. The host fills in device identity,
+// control generation, layout, frame and step. Both OIC and the device recheck.
+fn propose(d: &Value, grant: &Value) -> Result<Option<Value>> {
+    let (keys, motion, click) = (d.get("keys"), d.get("move"), d.get("click"));
+    if keys.is_none() && motion.is_none() && click.is_none() {
+        ensure!(d.get("duration_ms").is_none(), "duration requires an input");
+        return Ok(None);
+    }
+    let duration = positive(d, "duration_ms")?;
+    ensure!(
+        d["done"] != true
+            && duration <= positive(grant, "max_duration_ms")?
+            && grant["read_only"] != true,
+        "input exceeds grant"
+    );
+    let mut step = json!({"duration_ms":duration});
+    if let Some(v) = click {
+        let button = v.as_str().context("click")?;
+        ensure!(
+            keys.is_none() && motion.is_none() && has(&grant["buttons"], button),
+            "click must be separate and authorized"
+        );
+        step["click"] = v.clone();
+    }
+    if let Some(v) = keys {
+        let chord = v.as_array().context("keys")?;
+        ensure!(
+            (1..=4).contains(&chord.len())
+                && chord
+                    .iter()
+                    .enumerate()
+                    .all(|(i, k)| k.as_str().is_some_and(|s| has(&grant["keys"], s))
+                        && !chord[..i].contains(k)),
+            "invalid key chord"
+        );
+        step["keys"] = v.clone();
+    }
+    if let Some(v) = motion {
+        let dx = v["dx"].as_i64().context("dx")?;
+        let dy = v["dy"].as_i64().context("dy")?;
+        let limit = positive(grant, "max_move")?;
+        ensure!(
+            v.as_object().is_some_and(|m| m.len() == 2)
+                && (dx != 0 || dy != 0)
+                && dx.unsigned_abs().max(dy.unsigned_abs()) <= limit,
+            "invalid displacement"
+        );
+        step["move"] = v.clone();
+    }
+    Ok(Some(step))
 }
 
 // A progress cursor compares snapshots. It does not promise a frame log.
@@ -151,6 +205,9 @@ impl Host {
             }
             let mut p = session.data.lock().unwrap();
             if name == "update_program" {
+                if p.report["interaction_guard"] == selection::NAME {
+                    selection::validate_intent(&a["intent"], p.report["read_only"] == true)?;
+                }
                 let key = field(a, "request_id")?;
                 ensure!(key.len() <= 128, "request id too long");
                 if let Some(sig) = p.updates.get(key) {
@@ -174,6 +231,8 @@ impl Host {
                 p.grant = next;
                 p.intent = a["intent"].clone();
                 p.report["intent_revision"] = (prev + 1).into();
+                p.report["summary"] = Value::Null;
+                selection::reset(&mut p.report);
                 p.report["intent_requested_at_ms"] = millis().into();
                 p.updates.insert(key.to_owned(), signature);
                 session.wake.notify_all();
@@ -197,6 +256,7 @@ impl Host {
         let revision = field(a, "revision")?;
         let surface = field(a, "surface_id")?;
         let until = positive(g, "expires_at_ms")?;
+        let admitted = Instant::now();
         let left = until.saturating_sub(millis());
         let interval = a
             .get("interval_ms")
@@ -207,7 +267,16 @@ impl Host {
             None => false,
             Some(v) => v.as_bool().context("invalid read_only")?,
         };
+        let guarded = a.get("interaction_guard").is_some();
+        if guarded {
+            ensure!(
+                a["interaction_guard"] == selection::NAME && surface == "sandbox-desktop",
+                "unsupported interaction guard"
+            );
+            selection::validate_intent(&a["intent"], read_only)?;
+        }
         let max_steps = positive(g, "max_steps")?;
+        let max_observations = positive(g, "max_observations")?;
         ensure!(
             g["program_id"] == program
                 && g["revision"] == revision
@@ -217,6 +286,8 @@ impl Host {
                 && (1..=86400000).contains(&left)
                 && (10..=1000).contains(&interval)
                 && max_steps <= 1_000_000
+                && max_observations <= 1_000_000
+                && (read_only || g["read_only"] != true)
                 && positive(g, "max_duration_ms")? <= 1000
                 && a["input"].is_object()
                 && a["intent"].is_object()
@@ -257,11 +328,16 @@ impl Host {
             );
             source = Some(pair);
         }
-        let report = json!({"operation_id":id,"program_id":program,"revision":revision,"surface_id":surface,
+        let mut report = json!({"operation_id":id,"program_id":program,"revision":revision,"surface_id":surface,
             "controller_generation":generation,"intent_revision":1,"effective_intent_revision":0,
+            "max_observations":max_observations,"max_steps":max_steps,
             "status":"running","read_only":read_only,"expires_at_ms":until,"steps":0,"rounds":0,
             "release_confirmed":false,"fenced":false,"started_at_ms":millis(),"reports_dropped":0,
             "service":service,"source":doc["dependencies"]["capture_surface"]["expected_source"]});
+        if guarded {
+            report["interaction_guard"] = selection::NAME.into();
+            selection::reset(&mut report);
+        }
         self.db.lock().unwrap().execute(
             "INSERT INTO operations VALUES(?,?,?,?,1,?)",
             params![id, actor, signature, program, report.to_string()],
@@ -285,9 +361,11 @@ impl Host {
             doc,
             input: a["input"].clone(),
             interval: Duration::from_millis(interval),
-            deadline: Instant::now() + Duration::from_millis(left),
+            deadline: admitted + Duration::from_millis(left),
             read_only,
+            guarded,
             max_steps,
+            max_observations,
         };
         std::thread::spawn(move || task.run());
         Ok(report)
@@ -302,7 +380,9 @@ struct Task {
     interval: Duration,
     deadline: Instant,
     read_only: bool,
+    guarded: bool,
     max_steps: u64,
+    max_observations: u64,
 }
 
 impl Task {
@@ -374,6 +454,7 @@ impl Task {
                 }
             });
             if status == "failed" {
+                selection::reset(&mut p.report);
                 p.report["gap"] = "invalid observation, proposal or missing device receipt".into()
             }
             p.requested = Some(status);
@@ -391,11 +472,33 @@ impl Task {
         p.report["ended_at_ms"] = millis().into();
         if let Ok(a) = ack
             && a["operation_id"] == g["operation_id"]
+            && a["controller_generation"] == g["controller_generation"]
+            && a["step_seq"].as_u64().is_some_and(|n| n <= self.max_steps)
             && a["fenced"] == true
         {
             p.report["fenced"] = true.into();
             p.report["release_confirmed"] = (a["release_confirmed"] == true).into();
             p.report["device_steps"] = a["step_seq"].clone();
+            for k in [
+                "released_at_ms",
+                "sent_at_ms",
+                "moves",
+                "clicks",
+                "key_steps",
+                "frame_age_ms",
+                "observations",
+            ] {
+                if a[k].is_u64() {
+                    p.report[k] = a[k].clone();
+                }
+            }
+            if let Some(reason) = a["reason"].as_str() {
+                p.report["device_reason"] = json!(reason);
+                if matches!(reason, "blur" | "takeover") {
+                    p.report["status"] = json!("interrupted");
+                    p.report["gap"] = json!("device focus or control lost");
+                }
+            }
         } else {
             p.report["release_confirmed"] = false.into();
             p.report["gap"] = "device release unconfirmed".into();
@@ -416,18 +519,30 @@ impl Task {
         }
         s.wake.notify_all();
     }
+    fn remaining(&self, g: &Value) -> Duration {
+        let wall = g["expires_at_ms"]
+            .as_u64()
+            .unwrap_or_default()
+            .saturating_sub(millis());
+        self.deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(wall))
+    }
     fn expired(&self, g: &Value) -> bool {
-        self.deadline <= Instant::now()
-            || millis() >= g["expires_at_ms"].as_u64().unwrap_or_default()
+        self.remaining(g).is_zero()
     }
 
     fn drive(&self, tx: &mpsc::SyncSender<Value>) -> Result<&'static str> {
         let s = &self.session;
+        let mut selection = self.guarded.then(selection::Selection::default);
         let mut state = json!({});
         let mut receipt = Value::Null;
         let mut steps = 0;
         let mut rounds = 0;
         let mut previous_intent = Value::Null;
+        let mut previous_layout = Value::Null;
+        let mut frame_seq = 0;
+        let mut requested_frames = 0;
         loop {
             let (g, intent) = {
                 let p = s.data.lock().unwrap();
@@ -441,9 +556,16 @@ impl Task {
             }
             if previous_intent != g["intent_revision"] {
                 state = json!({});
+                receipt = Value::Null;
                 previous_intent = g["intent_revision"].clone();
             }
+            if requested_frames >= self.max_observations {
+                return Ok("observation_budget_exhausted");
+            }
+            requested_frames += 1;
+            let sent = Instant::now();
             let observation = self.device(&g, "capture_surface", json!({}));
+            let round_trip = sent.elapsed();
             {
                 let mut p = s.data.lock().unwrap();
                 if p.grant["intent_revision"] != g["intent_revision"] {
@@ -452,12 +574,27 @@ impl Task {
                 if let Ok(obs) = &observation {
                     ensure!(
                         obs["intent_revision"] == g["intent_revision"]
+                            && obs["controller_generation"] == g["controller_generation"]
                             && obs["surface_id"] == g["surface_id"]
                             && obs["samples"].is_array()
-                            && obs["layout_rev"].is_u64(),
+                            && obs["layout_rev"].is_u64()
+                            && obs["observed_after_step"] == steps
+                            && positive(obs, "frame_seq")? > frame_seq
+                            && (self.read_only || obs["focused"] == true),
                         "invalid observation"
                     );
                     field(obs, "frame_ref")?;
+                    frame_seq = positive(obs, "frame_seq")?;
+                    if previous_layout != obs["layout_rev"] {
+                        state = json!({});
+                        receipt = Value::Null;
+                        p.report["summary"] = Value::Null;
+                        selection::reset(&mut p.report);
+                        previous_layout = obs["layout_rev"].clone();
+                    }
+                    p.report["frame_seq"] = frame_seq.into();
+                    p.report["layout_rev"] = previous_layout.clone();
+                    p.report["observed_after_step"] = obs["observed_after_step"].clone();
                     if p.report["effective_intent_revision"] != g["intent_revision"] {
                         p.report["effective_intent_revision"] = g["intent_revision"].clone();
                         p.report["intent_effective_at_ms"] = millis().into();
@@ -498,34 +635,52 @@ impl Task {
             if self.expired(&g) {
                 return Ok("expired");
             }
-            if let Some(keys) = decision.get("keys") {
-                let key = keys
-                    .as_array()
-                    .filter(|v| v.len() == 1)
-                    .and_then(|v| v[0].as_str())
-                    .context("expected one key")?;
-                let ms = positive(&decision, "duration_ms")?;
-                ensure!(
-                    !done
-                        && !self.read_only
-                        && has(&g["keys"], key)
-                        && ms <= positive(&g, "max_duration_ms")?,
-                    "proposal exceeds authorization"
-                );
+            let step = propose(&decision, &g)?;
+            let feedback = selection
+                .as_mut()
+                .map(|guard| guard.check(&intent, &obs, step.as_ref(), done))
+                .transpose()?;
+            if let Some(mut step) = step {
+                ensure!(!self.read_only, "input requires control");
+                let ms = positive(&step, "duration_ms")?;
                 if steps >= self.max_steps {
                     return Ok("budget_exhausted");
                 }
-                if Instant::now() + Duration::from_millis(ms) >= self.deadline {
+                // Leave at least one observation for checking the actual effect.
+                if requested_frames >= self.max_observations {
+                    return Ok("observation_budget_exhausted");
+                }
+                // A fast capture doesn't bound the next command's transport.
+                // Keep at least one scheduling interval for delivery and
+                // confirmation, in addition to the entire requested hold.
+                let hold = Duration::from_millis(ms);
+                if self.remaining(&g) <= hold + round_trip.max(self.interval) {
                     return Ok("expired");
                 }
-                let r = self.device(
-                    &g,
-                    "input_step",
-                    json!({"step_seq":steps+1,"frame_ref":obs["frame_ref"],
-                    "layout_rev":obs["layout_rev"],"keys":keys,"duration_ms":ms}),
-                )?;
+                step["step_seq"] = (steps + 1).into();
+                step["frame_ref"] = obs["frame_ref"].clone();
+                step["layout_rev"] = obs["layout_rev"].clone();
+                let r = match self.device(&g, "input_step", step) {
+                    Ok(receipt) => receipt,
+                    // Delivery can still race the device's clock. Only an
+                    // explicit refusal backed by our own clock is definitive.
+                    // Never retry or count that step. Release is checked below
+                    // using the same independent stop/get receipts as usual.
+                    Err(error)
+                        if error.downcast_ref::<Refusal>().is_some_and(|r| {
+                            r.0["code"] == "CONTROL_DENIED"
+                                && r.0["message"] == "insufficient time for input"
+                                && self.remaining(&g) <= hold
+                        }) =>
+                    {
+                        return Ok("expired");
+                    }
+                    Err(error) => return Err(error),
+                };
                 ensure!(
                     r["operation_id"] == g["operation_id"]
+                        && r["controller_generation"] == g["controller_generation"]
+                        && r["fenced"] == false
                         && r["step_seq"] == steps + 1
                         && r["intent_revision"] == g["intent_revision"],
                     "uncertain input"
@@ -536,22 +691,30 @@ impl Task {
             let mut p = s.data.lock().unwrap();
             p.report["steps"] = steps.into();
             p.report["rounds"] = rounds.into();
-            p.report["observed_after_step"] = input["receipt"]["step_seq"].clone();
+            if receipt["frame_age_ms"].is_u64() {
+                p.report["frame_age_ms"] = receipt["frame_age_ms"].clone();
+            }
             if p.grant["intent_revision"] != g["intent_revision"] {
                 continue;
             }
-            if let Some(text) = decision["summary"].as_str() {
+            if let Some(ref checked) = feedback {
+                p.report["summary"] = checked.summary.into();
+                p.report["selection_verified"] = checked.verified.into();
+            } else if let Some(text) = decision["summary"].as_str() {
                 p.report["summary"] = text.chars().take(240).collect::<String>().into();
             }
             if tx.try_send(p.report.clone()).is_err() {
                 p.report["reports_dropped"] =
                     (p.report["reports_dropped"].as_u64().unwrap_or(0) + 1).into();
             }
+            if let Some(terminal) = feedback.and_then(|checked| checked.terminal) {
+                return Ok(terminal);
+            }
             if done {
                 return Ok("completed");
             }
-            if rounds > self.max_steps {
-                return Ok("budget_exhausted");
+            if requested_frames >= self.max_observations {
+                return Ok("observation_budget_exhausted");
             }
             if p.requested.is_some() {
                 return Ok("stopped");

@@ -13,6 +13,11 @@ type ExecutionGrant struct {
 	SurfaceID            string   `json:"surface_id"`
 	Actions              []string `json:"actions"`
 	Keys                 []string `json:"keys"`
+	Buttons              []string `json:"buttons,omitempty"`
+	MaxMove              int64    `json:"max_move,omitempty"`
+	ReadOnly             bool     `json:"read_only"`
+	MaxObservations      int64    `json:"max_observations"`
+	ObservationActions   []string `json:"observation_actions"`
 	MaxDurationMS        int64    `json:"max_duration_ms"`
 	MaxSteps             int64    `json:"max_steps"`
 }

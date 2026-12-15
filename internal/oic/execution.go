@@ -2,7 +2,9 @@ package oic
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -28,6 +30,7 @@ type localExecution struct {
 	deadline                     time.Time
 	releaseUntil                 time.Time
 	calls, local, remote, failed atomic.Int64
+	observations                 atomic.Int64
 	graceCalls                   atomic.Int64
 }
 type workerPin struct{}
@@ -169,8 +172,10 @@ func (h *Host) installGrant(p *connection, f protocol.Frame) (*worker, *protocol
 			go p.reportExecution(x, revoke)
 		}
 	} else {
-		if x.grant.ControllerGeneration != g.ControllerGeneration || x.grant.IntentRevision > g.IntentRevision || x.grant.ExpiresAtMS != g.ExpiresAtMS ||
-			x.grant.ProgramID != g.ProgramID || x.grant.Revision != g.Revision || ctl && program != x.controller || device != x.device || time.Now().After(x.deadline) && !release {
+		expected := x.grant
+		expected.IntentRevision = g.IntentRevision
+		if !reflect.DeepEqual(expected, *g) || x.grant.IntentRevision > g.IntentRevision ||
+			ctl && program != x.controller || device != x.device || time.Now().After(x.deadline) && !release {
 			return deny()
 		}
 		if ctl && g.IntentRevision != x.grant.IntentRevision && r.Mode != "update" {
@@ -182,6 +187,37 @@ func (h *Host) installGrant(p *connection, f protocol.Frame) (*worker, *protocol
 		return program, nil
 	}
 	return device, nil
+}
+
+// A terminal observation travels separately from counters. Only a declared
+// safety action's positive fence receipt can cause an early close. Never
+// forward the full observation, controller program or device output.
+func (p *connection) reportDeviceRelease(f protocol.Frame, w *worker, result json.RawMessage) {
+	r, g := f.ExecutionRoute, f.Context.ExecutionGrant
+	if !slices.ContainsFunc(r.ReleaseActions, func(name string) bool {
+		src := r.Targets[name]
+		return src.App == f.App && src.Action == f.Action
+	}) {
+		return
+	}
+	var receipt struct {
+		Operation  string `json:"operation_id"`
+		Generation int64  `json:"controller_generation"`
+		Steps      *int64 `json:"step_seq"`
+		Fenced     bool   `json:"fenced"`
+		Released   *bool  `json:"release_confirmed"`
+	}
+	if json.Unmarshal(result, &receipt) != nil || !receipt.Fenced || receipt.Operation != g.OperationID ||
+		receipt.Generation != g.ControllerGeneration || receipt.Released == nil || receipt.Steps == nil || *receipt.Steps < 0 || *receipt.Steps > g.MaxSteps {
+		return
+	}
+	report := protocol.Frame{Type: "execution_report", OperationID: g.OperationID, ControllerGeneration: g.ControllerGeneration,
+		WorkerID: w.identity, App: f.App, Action: f.Action, Payload: map[string]any{"fenced": true, "device_steps": *receipt.Steps, "release_confirmed": *receipt.Released}}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, _ = p.Request(ctx, report)
+	}()
 }
 
 func (p *connection) reportExecution(x *localExecution, id protocol.Frame) {
@@ -271,7 +307,7 @@ func (h *Host) executionRequest(ctx context.Context, p *connection, w *worker, f
 	}
 	if raw, present := f.Input["keys"]; present {
 		keys, ok := raw.([]any)
-		if !ok {
+		if !ok || g.ReadOnly || len(keys) == 0 || len(keys) > 4 {
 			return deny()
 		}
 		for _, key := range keys {
@@ -281,9 +317,31 @@ func (h *Host) executionRequest(ctx context.Context, p *connection, w *worker, f
 			}
 		}
 	}
+	if raw, present := f.Input["move"]; present {
+		move, ok := raw.(map[string]any)
+		if !ok || len(move) != 2 || g.ReadOnly || g.MaxMove < 1 {
+			return deny()
+		}
+		for _, axis := range []string{"dx", "dy"} {
+			v, ok := move[axis].(float64)
+			if !ok || float64(int64(v)) != v || int64(v) < -g.MaxMove || int64(v) > g.MaxMove {
+				return deny()
+			}
+		}
+	}
+	if raw, present := f.Input["click"]; present {
+		key, ok := raw.(string)
+		if !ok || g.ReadOnly || !slices.Contains(g.Buttons, key) || f.Input["move"] != nil || f.Input["keys"] != nil {
+			return deny()
+		}
+	}
+	if slices.Contains(g.ObservationActions, f.Action) && x.observations.Add(1) > g.MaxObservations {
+		return deny()
+	}
 	// Regular steps consume multiple calls (observe, input, inspect). A hard
 	// ceiling prevents an untrusted loop bypassing the step cap with reads.
-	if deadline == x.deadline && x.calls.Add(1) > 4*g.MaxSteps+16 {
+	if deadline == x.deadline && x.calls.Add(1) > 3*g.MaxSteps+g.MaxObservations+16 &&
+		(!release || x.graceCalls.Add(1) > 8) {
 		return deny()
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)

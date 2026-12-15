@@ -192,12 +192,16 @@ func (h *Host) receiveInvoke(ctx context.Context, p *connection, f protocol.Fram
 		return workerError(f.CallID, "ACCESS_DENIED", "not allowed on this connection")
 	}
 	id := f.CallID
+	var device *worker
 	if f.Context.ExecutionGrant != nil || f.ExecutionRoute != nil {
 		w, err := h.installGrant(p, f)
 		if err != nil {
 			return protocol.Frame{Type: "error", CallID: id, Error: err}
 		}
 		ctx = context.WithValue(ctx, workerPin{}, w)
+		if f.ExecutionRoute.Mode == "device" {
+			device = w
+		}
 	}
 	f.CallID = h.scopedID(p, id)
 	if p.secondary && f.App != "oic" {
@@ -206,6 +210,9 @@ func (h *Host) receiveInvoke(ctx context.Context, p *connection, f protocol.Fram
 	ctx = context.WithValue(ctx, originKey{}, p)
 	ctx = context.WithValue(ctx, wireKey{}, id)
 	result := h.invoke(ctx, f, p.Formats())
+	if result.Error == nil && device != nil {
+		p.reportDeviceRelease(f, device, result.Result)
+	}
 	result.CallID = id
 	return result
 }

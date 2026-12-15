@@ -101,6 +101,7 @@ actions:
         intent: {type: object}
         interval_ms: {type: integer, minimum: 10, maximum: 1000}
         read_only: {type: boolean}
+        interaction_guard: {type: string, enum: [sandbox-selection]}
       additionalProperties: false
   update_program:
     description: Replace intent at the expected revision without expanding capabilities
