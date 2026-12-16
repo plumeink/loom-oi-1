@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wyw-ai/loom-oi/internal/protocol"
@@ -25,6 +26,7 @@ type snapshot struct {
 type Server struct {
 	executions        map[string]*execution
 	executionReports  map[string]executionReport
+	executionForwards atomic.Uint64
 	connections       sync.WaitGroup
 	revision          int64
 	remote            map[string]*connection
@@ -109,7 +111,9 @@ func (s *Server) Handler() http.Handler {
 		closed := s.closed || s.draining
 		expected := r.Header.Get("Loom-Expected-Instance")
 		wrongInstance := expected != "" && expected != s.state.InstanceID
-		if !closed && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/exec" || strings.HasPrefix(r.URL.Path, "/mcp/")) {
+		_, pattern := s.mux.Handler(r)
+		dav := pattern == "/api/v1/dav/{service}/{mapping}/{path...}"
+		if !closed && (dav || r.Method == http.MethodPost && (r.URL.Path == "/api/v1/exec" || strings.HasPrefix(r.URL.Path, "/mcp/"))) {
 			s.httpCalls++
 			defer func() { s.mu.Lock(); s.httpCalls--; s.mu.Unlock() }()
 		}
@@ -120,7 +124,8 @@ func (s *Server) Handler() http.Handler {
 		}
 		if strings.HasPrefix(token(r), pairedPrefix) {
 			path := r.URL.Path
-			if path != "/api/v1/consumer/services" && path != "/api/v1/consumer/core" && path != "/api/v1/consumer/events" && path != "/api/v1/exec" && !strings.HasPrefix(path, "/mcp/") {
+			execution := pattern == "GET /api/v1/executions/{operation}" || pattern == "DELETE /api/v1/executions/{operation}"
+			if !dav && !execution && path != "/api/v1/consumer/services" && path != "/api/v1/consumer/core" && path != "/api/v1/consumer/events" && path != "/api/v1/exec" && !strings.HasPrefix(path, "/mcp/") {
 				writeError(w, http.StatusForbidden, "", protocol.Err("FORBIDDEN", "credential is restricted to Service consumption"))
 				return
 			}

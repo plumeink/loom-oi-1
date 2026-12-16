@@ -1,11 +1,49 @@
 version: 2
-app: {code: workspace, version: "1.0.0"}
+app: {code: workspace, version: "1.1.0"}
 runtime: {command: [./runtime/oiapp-workspace]}
 metadata: {capabilities: [loom.workspace.manager.v1]}
 service:
   name: workspace-manager
   actions: [list_workspaces, get_workspace, list_available_apps, create_workspace, update_workspace, start_workspace, stop_workspace, delete_workspace]
 actions:
+  directory_info:
+    description: Check the current directory, sharing scope and external access without allocating a directory.
+    input_schema: &empty
+      type: object
+      properties: {}
+      additionalProperties: false
+  archive_directory:
+    description: Preview retention and affected sessions. Confirm only with explicit authorization and the current preview reference. Closing a session does not archive files.
+    input_schema:
+      type: object
+      properties:
+        preview_ref: {type: string}
+        confirm: {type: boolean}
+      additionalProperties: false
+  start_directory:
+    description: Start an empty directory after archiving, only when explicitly requested. Preserves the original archive.
+    input_schema: *empty
+  read_archive:
+    description: Read an authorized archived file in base64 chunks using its archive receipt and a relative path.
+    input_schema:
+      type: object
+      properties:
+        archive_id: {type: string}
+        path: {type: string}
+        offset: {type: integer}
+      required: [archive_id, path]
+      additionalProperties: false
+  webdav_read:
+    description: Read the approved WebDAV view using a current mapping and authenticated subject.
+    input_schema:
+      type: object
+      properties:
+        mapping: {type: string}
+        path: {type: string}
+        operation: {type: string}
+        offset: {type: integer}
+      required: [mapping, path, operation]
+      additionalProperties: false
   list_workspaces:
     description: List workspace definitions and the actual state of their hosted instances.
     input_schema:
@@ -36,6 +74,17 @@ actions:
         alias: {type: string, pattern: '^[a-zA-Z0-9_-]{1,40}$'}
         environment: {type: string}
         directory: {type: string, description: Project directory relative to the environment root.}
+        directory_policy:
+          type: object
+          properties:
+            mode: {type: string, enum: [shared, per_subject]}
+            subject_kind: {type: string, enum: [session, agent, user]}
+          required: [mode]
+          additionalProperties: false
+        webdav:
+          type: object
+          properties: {profile: {type: string}}
+          additionalProperties: false
         apps: {type: array, items: {type: string}, uniqueItems: true}
       required: [name, environment, apps]
       additionalProperties: false

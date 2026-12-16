@@ -81,6 +81,9 @@ func (d deviceTrial) waitFor(app string) {
 	d.t.Fatalf("no registration for %s: %+v", app, d.host.Status())
 }
 func pairDeviceTrial(t *testing.T) deviceTrial {
+	return pairConfiguredDevice(t, nil)
+}
+func pairConfiguredDevice(t *testing.T, settings map[string]map[string]any) deviceTrial {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "ois.yaml")
 	t.Setenv("OI_TRIAL_ADMIN", "admin-secret")
@@ -122,12 +125,15 @@ func pairDeviceTrial(t *testing.T) deviceTrial {
 	if e != nil || bytes.Contains(b, []byte("oi_host_")) {
 		t.Fatal("channel token in config", e)
 	}
-	if state := os.Getenv("OIC_TEST_BROWSER_STATE"); state != "" {
+	if state := os.Getenv("OIC_TEST_BROWSER_STATE"); state != "" || settings != nil {
 		var config oic.Config
 		if err := yaml.Unmarshal(b, &config); err != nil {
 			t.Fatal(err)
 		}
-		config.AppConfig = map[string]map[string]any{"browser": {"state_dir": state}}
+		config.AppConfig = settings
+		if settings == nil {
+			config.AppConfig = map[string]map[string]any{"browser": {"state_dir": state}}
+		}
 		raw, err := yaml.Marshal(config)
 		if err != nil {
 			t.Fatal(err)

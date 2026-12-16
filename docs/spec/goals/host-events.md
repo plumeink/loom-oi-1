@@ -117,7 +117,7 @@
 
 ## 联验 · Code Mode 与 computer-use 在同一台和不同电脑上运行
 
-**目标，待实现与实测。** A 为发起机。事先记录程序、应用包摘要、实际绑定、控制和资料授权、帧龄上限、输入与停手时限、预算及采样频率。对照[传输选择](../architecture/host-events.md#local-routing)、[持续运行](../reference/code-mode.md#continuous-program)与[设备测试窗口](https://github.com/wyw-ai/loom-oi-apps/blob/main/docs/spec/goals/inference-and-media.md#placement-trial)。测试窗口随机点亮左右标记，程序短按对应方向键，随后复查反馈。独立记录实际输入。
+**部分验证。** [本机回环记录](../../reports/execution-placement-20261216.md)覆盖同 OIC、双 OIC、双 OIS 副本三种部署方式，使用虚拟设备。以下跨物理机、真实测试窗口与故障矩阵仍为联验目标。A 为发起机。事先记录程序、应用包摘要、实际绑定、控制和资料授权、帧龄上限、输入与停手时限、预算及采样频率。对照[传输选择](../architecture/host-events.md#local-routing)、[持续运行](../reference/code-mode.md#continuous-program)与[设备测试窗口](https://github.com/wyw-ai/loom-oi-apps/blob/main/docs/spec/goals/inference-and-media.md#placement-trial)。测试窗口随机点亮左右标记，程序短按对应方向键，随后复查反馈。独立记录实际输入。
 
 | 验什么 | 设置和通过判据 |
 | --- | --- |

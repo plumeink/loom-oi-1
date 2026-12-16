@@ -2,6 +2,7 @@
 # 所有 Action 使用根 runtime，handler 默认等于 Action 名。view_image 的 result_format 需要新版 OIC/OIS。
 version: 1
 workspace:
+  scope_protocol: loom.directory.v1
   root_field: root
   role: files
   version: "1"

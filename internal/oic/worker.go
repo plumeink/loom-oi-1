@@ -33,6 +33,7 @@ type worker struct {
 	ready         chan protocol.Frame
 	handlers      map[string]bool
 	workspaceRole string
+	scopeProtocol string
 	done          chan struct{}
 	stopOnce      sync.Once
 	failOnce      sync.Once
@@ -169,6 +170,7 @@ func startWorker(ctx context.Context, spec runtimeSpec, dir string, config map[s
 		}
 		w.handlers = map[string]bool{}
 		w.workspaceRole, _ = frame.Config["workspace_role"].(string)
+		w.scopeProtocol, _ = frame.Config["scope_protocol"].(string)
 		for _, handler := range frame.Handlers {
 			w.handlers[handler] = true
 		}

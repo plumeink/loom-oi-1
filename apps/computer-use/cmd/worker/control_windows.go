@@ -46,18 +46,20 @@ type device struct {
 }
 
 type operation struct {
-	actor                             string
-	grant                             executionGrant
-	deadline                          time.Time
-	expiry, hold                      *time.Timer
-	held                              []string
-	stopped, frame                    string
-	observations, frameLayout         int64
-	moves, clicks, keySteps, frameAge int64
-	frameAt                           time.Time
-	steps, sent, released             int64
-	lastHash                          [32]byte
-	stage                             visualStage
+	actor                               string
+	grant                               executionGrant
+	deadline                            time.Time
+	expiry, hold                        *time.Timer
+	held                                []string
+	stopped, frame                      string
+	observations, frameLayout           int64
+	moves, clicks, keySteps, frameAgeUS int64
+	stopReceivedUS, releaseLatencyNS    int64
+	heldAtStop                          bool
+	frameAt                             time.Time
+	steps, sent, released               int64
+	lastHash                            [32]byte
+	stage                               visualStage
 }
 
 func (d *device) virtualInput() bool {
@@ -102,12 +104,16 @@ func (o *operation) stop(why string) {
 	if o.stopped != "" {
 		return
 	}
+	received := time.Now()
+	o.stopReceivedUS = received.UnixMicro()
+	o.heldAtStop = len(o.held) > 0
 	o.stopped = why
 	o.frame = ""
 	if o.expiry != nil {
 		o.expiry.Stop()
 	}
 	o.release()
+	o.releaseLatencyNS = time.Since(received).Nanoseconds()
 }
 func (d *device) close() {
 	d.mu.Lock()
@@ -142,7 +148,8 @@ func (o *operation) status() map[string]any {
 	return map[string]any{"operation_id": o.grant.Operation, "controller_generation": o.grant.Generation,
 		"intent_revision": o.grant.Intent, "step_seq": o.steps, "held": held,
 		"sent_at_ms": o.sent, "released_at_ms": o.released, "release_confirmed": len(o.held) == 0,
-		"observations": o.observations, "frame_age_ms": o.frameAge, "moves": o.moves, "clicks": o.clicks, "key_steps": o.keySteps,
+		"observations": o.observations, "frame_age_ms": o.frameAgeUS / 1000, "frame_age_us": o.frameAgeUS, "moves": o.moves, "clicks": o.clicks, "key_steps": o.keySteps,
+		"stop_received_at_us": o.stopReceivedUS, "release_latency_ns": o.releaseLatencyNS, "held_at_stop": o.heldAtStop,
 		"fenced": o.stopped != "", "reason": o.stopped}
 }
 func (o *operation) expired() bool {
@@ -340,7 +347,7 @@ func (d *device) invoke(f frame) (map[string]any, error) {
 	o.steps++
 	o.frame = ""
 	o.sent = time.Now().UnixMilli()
-	o.frameAge = time.Since(o.frameAt).Milliseconds()
+	o.frameAgeUS = time.Since(o.frameAt).Microseconds()
 	o.held = stepInput.keys
 	if len(o.held) > 0 {
 		o.keySteps++

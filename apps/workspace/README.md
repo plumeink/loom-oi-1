@@ -2,7 +2,7 @@
 
 Workspace 管理 Host 上的项目定义、实例选择、修订和重试回执。官方 [workspace](app.yaml) 通过 [Bundle](../../scripts/workspace/bundle.yaml) 取得限定目录和包的实例管理权，向 OIC 申请项目成员。OIS 将管理 Service 与各项目执行 Service 分别发布和授权。没有项目时仍可使用管理入口。
 
-**下一版的目录能力。** 仍安装同一个 `workspace` 包。共享项目使用固定目录，办公项目可按可信 Session、Agent 或用户分配目录。Agent 直接使用获准的原工具和相对路径，归档单独确认，WebDAV 可选。详见[目录契约与调用示例](../../docs/spec/reference/workspace-directories.md)和[验收](../../docs/spec/goals/ra-workspaces.md#directory-acceptance)。这些扩展尚未在当前清单和 worker 中实现。
+**目录策略。** 共享项目使用固定目录。办公项目可按可信 Session、Agent 或用户分配独立目录。当前支持按次限定目录的包是 Filesystem。管理器会拒绝把 Shell、Skills 和未声明该协议的包加入独立项目。普通文件调用使用相对路径，归档单独确认，WebDAV 可选。详见[配置与授权](../../docs/spec/reference/workspace-directories.md#setup)和[验收](../../docs/spec/goals/ra-workspaces.md#directory-acceptance)。
 
 ## 安装和启动
 

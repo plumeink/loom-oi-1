@@ -386,6 +386,24 @@ struct Task {
 }
 
 impl Task {
+    // Only an explicit pre-dispatch refusal permits discarding the old
+    // proposal. Never repeat an input whose outcome is unknown.
+    fn superseded(&self, grant: &Value, error: &anyhow::Error) -> bool {
+        if !error
+            .downcast_ref::<Refusal>()
+            .is_some_and(|r| r.0["code"] == "INTENT_SUPERSEDED")
+        {
+            return false;
+        }
+        let s = &self.session;
+        let (p, _) = s
+            .wake
+            .wait_timeout_while(s.data.lock().unwrap(), Duration::from_millis(100), |p| {
+                p.requested.is_none() && p.grant["intent_revision"] == grant["intent_revision"]
+            })
+            .unwrap();
+        p.grant["intent_revision"] != grant["intent_revision"]
+    }
     fn device(&self, g: &Value, action: &str, mut args: Value) -> Result<Value> {
         let dep = &self.doc["dependencies"][action];
         for k in [
@@ -479,6 +497,9 @@ impl Task {
             p.report["fenced"] = true.into();
             p.report["release_confirmed"] = (a["release_confirmed"] == true).into();
             p.report["device_steps"] = a["step_seq"].clone();
+            if a["held_at_stop"].is_boolean() {
+                p.report["held_at_stop"] = a["held_at_stop"].clone();
+            }
             for k in [
                 "released_at_ms",
                 "sent_at_ms",
@@ -486,6 +507,9 @@ impl Task {
                 "clicks",
                 "key_steps",
                 "frame_age_ms",
+                "frame_age_us",
+                "stop_received_at_us",
+                "release_latency_ns",
                 "observations",
             ] {
                 if a[k].is_u64() {
@@ -494,6 +518,13 @@ impl Task {
             }
             if let Some(reason) = a["reason"].as_str() {
                 p.report["device_reason"] = json!(reason);
+                // A split channel can fence an in-flight observation on the
+                // device before the controller receives its revoke frame.
+                // Only a verified terminal receipt can resolve that race.
+                if status == "failed" && reason == "revoked" && a["release_confirmed"] == true {
+                    p.report["status"] = json!("revoked");
+                    p.report["gap"] = json!("device revoked during dispatch");
+                }
                 if matches!(reason, "blur" | "takeover") {
                     p.report["status"] = json!("interrupted");
                     p.report["gap"] = json!("device focus or control lost");
@@ -565,6 +596,12 @@ impl Task {
             requested_frames += 1;
             let sent = Instant::now();
             let observation = self.device(&g, "capture_surface", json!({}));
+            if observation
+                .as_ref()
+                .is_err_and(|error| self.superseded(&g, error))
+            {
+                continue;
+            }
             let round_trip = sent.elapsed();
             {
                 let mut p = s.data.lock().unwrap();
@@ -662,6 +699,7 @@ impl Task {
                 step["layout_rev"] = obs["layout_rev"].clone();
                 let r = match self.device(&g, "input_step", step) {
                     Ok(receipt) => receipt,
+                    Err(error) if self.superseded(&g, &error) => continue,
                     // Delivery can still race the device's clock. Only an
                     // explicit refusal backed by our own clock is definitive.
                     // Never retry or count that step. Release is checked below

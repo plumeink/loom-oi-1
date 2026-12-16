@@ -30,14 +30,31 @@ type ToolDescriptor struct {
 	InputSchema map[string]any `json:"input_schema"`
 }
 
+// Subject is added by the authorizing server, never decoded from tool input.
+// Issuer includes the deployment. The principal is independent of the subject.
+type Subject struct {
+	Host      string   `json:"host"`
+	Issuer    string   `json:"issuer"`
+	Namespace string   `json:"namespace"`
+	Kind      string   `json:"kind"`
+	ID        string   `json:"id"`
+	Principal string   `json:"principal"`
+	Service   string   `json:"service"`
+	Actions   []string `json:"actions"`
+	Expires   int64    `json:"expires_at_ms"`
+}
+
 type Context struct {
-	ExecutionGrant  *ExecutionGrant   `json:"execution_grant,omitempty"`
-	Tools           *[]ToolDescriptor `json:"tools,omitempty"`
-	BindingRevision string            `json:"binding_revision,omitempty"`
-	ActionRevision  string            `json:"action_revision,omitempty"`
-	AccessIdentity  string            `json:"access_identity"`
-	VMCPID          string            `json:"vmcp_id"`
-	IdempotencyKey  string            `json:"idempotency_key,omitempty"`
+	Subject *Subject `json:"subject,omitempty"`
+	// Scope is supplied exclusively by a Host-local instance owner.
+	Scope           *map[string]string `json:"scope,omitempty"`
+	ExecutionGrant  *ExecutionGrant    `json:"execution_grant,omitempty"`
+	Tools           *[]ToolDescriptor  `json:"tools,omitempty"`
+	BindingRevision string             `json:"binding_revision,omitempty"`
+	ActionRevision  string             `json:"action_revision,omitempty"`
+	AccessIdentity  string             `json:"access_identity"`
+	VMCPID          string             `json:"vmcp_id"`
+	IdempotencyKey  string             `json:"idempotency_key,omitempty"`
 }
 
 type HostInfo struct {
@@ -104,9 +121,10 @@ type Publication struct {
 	Members  []PublishedMember `json:"members"`
 }
 type PublishedMember struct {
-	Name   string `json:"name"`
-	App    string `json:"app"`
-	Action string `json:"action"`
+	ScopeProtocol string `json:"scope_protocol,omitempty"`
+	Name          string `json:"name"`
+	App           string `json:"app"`
+	Action        string `json:"action"`
 }
 
 type EventInfo struct {

@@ -78,6 +78,13 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 		}
 		identity = "oic-manager:" + identity
 	}
+	if slices.Contains(s.state.Channels[source.Channel].ManagedApps, source.App) {
+		p := s.state.Published[serviceID]
+		if p.Channel != source.Channel || p.App != source.App {
+			s.mu.Unlock()
+			return "", outcome{err: protocol.Err("FORBIDDEN", "requires the managed publication")}
+		}
+	}
 	if p := s.state.Published[serviceID]; expectedRevision != p.Revision || (p.Aggregate && expected == nil) {
 		s.mu.Unlock()
 		return "", outcome{err: protocol.Err("BINDING_CHANGED", "fixed publication revision changed or missing")}
@@ -86,6 +93,11 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 	if authErr != nil {
 		s.mu.Unlock()
 		return "", outcome{err: authErr}
+	}
+	subject, subjectErr := s.resolveSubjectLocked(ctx, serviceID, name, bearer, grantDigest)
+	if subjectErr != nil {
+		s.mu.Unlock()
+		return "", outcome{err: subjectErr}
 	}
 	if s.closed {
 		s.mu.Unlock()
@@ -144,6 +156,7 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 		return "", outcome{err: grantErr}
 	}
 	s.pending[id] = p
+	frame.Context.Subject = subject
 	frame.Context.ActionRevision = action.Revision
 	frame.Context.Tools = tools
 	frame.Context.BindingRevision = expectedRevision
@@ -181,6 +194,9 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 	if err := c.sendMessage(wire); err != nil {
 		c.close()
 		return id, outcome{err: protocol.Err("CALL_RESULT_UNKNOWN", "connection failed while delivering the call; execution is unknown")}
+	}
+	if frame.ExecutionRoute != nil && frame.ExecutionRoute.Mode == "device" {
+		s.executionForwards.Add(1)
 	}
 	select {
 	case result := <-p.done:
@@ -285,10 +301,11 @@ func (s *Server) Status() any {
 	}
 	return map[string]any{
 		"running": !s.closed, "listen": s.cfg.Server.Listen,
-		"channels": map[string]int{"configured": len(s.state.Channels), "online": len(s.live)},
-		"apps":     map[string]int{"registered": apps, "available": ready},
-		"tools":    map[string]int{"configured": len(s.state.Tools), "available": available},
-		"vmcps":    len(s.state.VMCPS),
-		"services": len(s.state.Services),
+		"channels":           map[string]int{"configured": len(s.state.Channels), "online": len(s.live)},
+		"apps":               map[string]int{"registered": apps, "available": ready},
+		"tools":              map[string]int{"configured": len(s.state.Tools), "available": available},
+		"vmcps":              len(s.state.VMCPS),
+		"services":           len(s.state.Services),
+		"execution_forwards": s.executionForwards.Load(),
 	}
 }

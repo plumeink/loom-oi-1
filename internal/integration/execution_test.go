@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/wyw-ai/loom-oi/internal/oic"
 	"github.com/wyw-ai/loom-oi/internal/ois"
 	"github.com/wyw-ai/loom-oi/internal/protocol"
@@ -27,6 +28,10 @@ func runExecutionTrial(t *testing.T, remote bool, commands map[string][]string, 
 }
 
 func runExecutionScenario(t *testing.T, remote bool, commands map[string][]string, fixture bool, surface string, watch ...func(*oic.Host, string)) *httptest.Server {
+	return runExecutionTopology(t, remote, false, commands, fixture, surface, nil, watch...)
+}
+
+func runExecutionTopology(t *testing.T, remote, replicas bool, commands map[string][]string, fixture bool, surface string, meter *placementMeter, watch ...func(*oic.Host, string)) *httptest.Server {
 	t.Helper()
 	t.Setenv("OI_EXEC_APP", "device-secret")
 	t.Setenv("OI_EXEC_ORIGIN", "controller-code")
@@ -87,13 +92,28 @@ func runExecutionScenario(t *testing.T, remote bool, commands map[string][]strin
 			"code-mode": executionObject{"credential_env": "OI_EXEC_APP", "services": []string{"metadata"}, "local_actions": []string{"metadata/inspect"}}}
 		cfg["services"].(executionObject)["metadata"] = actions("computer-use", device, []string{"inspect"})
 	}
+	if replicas {
+		t.Setenv("TRIAL_REDIS", "redis://"+miniredis.RunT(t).Addr())
+		t.Setenv("TRIAL_SHARED", filepath.Join(root, "shared.sqlite")+"?_pragma=journal_mode(WAL)")
+		cfg["core"] = executionObject{"realm": "trial", "endpoint": "ois", "database_env": "TRIAL_SHARED", "redis_url_env": "TRIAL_REDIS"}
+	}
 	s, err := ois.New(write("server", "ois.yaml", cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	srv := httptest.NewServer(s.Handler())
+	srv := meter.serve(s)
 	t.Cleanup(srv.Close)
+	targetServer := srv
+	if replicas {
+		b, e := ois.New(write("server-b", "ois.yaml", cfg))
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { b.Close() })
+		targetServer = meter.serve(b)
+		t.Cleanup(targetServer.Close)
+	}
 	deps := executionObject{}
 	for _, name := range targets {
 		deps[name] = executionObject{"service": "device", "action": name, "expected_source": protocol.Source{Channel: device, App: "computer-use", Action: name}}
@@ -111,11 +131,13 @@ func runExecutionScenario(t *testing.T, remote bool, commands map[string][]strin
 			t.Fatal(err)
 		}
 		key := "OI_EXEC_ORIGIN"
+		hostServer := srv
 		if channel == "target" {
 			key = "OI_EXEC_TARGET"
+			hostServer = targetServer
 		}
 		hc := executionObject{"version": 1, "host": executionObject{"id": channel}, "channel": executionObject{"id": channel},
-			"ois": executionObject{"url": srv.URL, "credential_env": key}, "app_config": appConfig}
+			"ois": executionObject{"url": hostServer.URL, "credential_env": key}, "app_config": appConfig}
 		h, err := oic.New(write(channel, "oic.yaml", hc))
 		if err != nil {
 			t.Fatal(err)
@@ -158,13 +180,18 @@ func runExecutionScenario(t *testing.T, remote bool, commands map[string][]strin
 		go func() { done <- h.Run(ctx) }()
 		t.Cleanup(func() { cancel(); <-done; h.Close(context.Background()) })
 		for _, app := range apps {
-			deviceTrial{t: t, server: srv, host: h}.waitFor(app)
+			deviceTrial{t: t, server: hostServer, host: h}.waitFor(app)
 		}
 	}
 	if !fixture {
 		program := executionObject{"id": "walk", "description": "Move a sandbox pointer", "code": "return {keys={'d'},duration_ms=40}",
 			"dependencies": deps, "schema": executionObject{"input": executionObject{"type": "object"}, "output": executionObject{"type": "object"}}}
 		args := startInput("demo", nil)
+		if meter != nil {
+			program["code"] = "return {keys={'d'},duration_ms=100}"
+			args["interval_ms"] = 120
+			meter.controller = srv
+		}
 		if surface == "sandbox-desktop" {
 			source, err := os.ReadFile("../../apps/code-mode/examples/desktop-select.lua")
 			if err != nil {
@@ -193,9 +220,14 @@ func runExecutionScenario(t *testing.T, remote bool, commands map[string][]strin
 		doc := programAction(t, srv, "save_program", program, 200)
 		args["revision"] = doc["revision"]
 		programAction(t, srv, "publish_program", executionObject{"id": "walk", "revision": doc["revision"]}, 200)
+		if meter != nil {
+			meter.started = time.Now()
+			meter.revision = doc["revision"].(string)
+			meter.base = meter.wire.Load()
+		}
 		programAction(t, srv, "start_program", args, 200)
 	}
-	return srv
+	return targetServer
 }
 
 func startInput(op string, revision any) executionObject {
@@ -373,6 +405,10 @@ func TestExecutionWorkers(t *testing.T) {
 			verifyExecution(t, srv, remote)
 		})
 	}
+	t.Run("split-owners", func(t *testing.T) {
+		srv := runExecutionTopology(t, true, true, map[string][]string{"code-mode": {programs}, "computer-use": {device}}, false, "sandbox", nil)
+		verifyExecution(t, srv, true)
+	})
 }
 
 // The helper owns this one child and can interrupt it without letting Code
@@ -412,8 +448,8 @@ func TestExecutionWorkersControllerExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, remote := range []bool{false, true} {
-		t.Run(map[bool]string{false: "same-host", true: "cross-host"}[remote], func(t *testing.T) {
+	for _, topology := range placementTopologies {
+		t.Run(topology.name, func(t *testing.T) {
 			signal := filepath.Join(t.TempDir(), "interrupt")
 			var host *oic.Host
 			var manifest string
@@ -421,7 +457,7 @@ func TestExecutionWorkersControllerExit(t *testing.T) {
 				"code-mode":    {helper, "-test.run=^TestInterruptibleController$", "--", "interruptible", programs, signal},
 				"computer-use": {device},
 			}
-			srv := runExecutionTrial(t, remote, commands, false, func(h *oic.Host, path string) { host, manifest = h, path })
+			srv := runExecutionTopology(t, topology.remote, topology.split, commands, false, "sandbox", nil, func(h *oic.Host, path string) { host, manifest = h, path })
 			steps := func(op string) executionObject {
 				for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
 					v := programAction(t, srv, "get_program_state", executionObject{"operation_id": op}, 200)

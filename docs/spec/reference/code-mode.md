@@ -32,7 +32,8 @@ return tools.parallel({
 | `list_programs(query?, cursor?)` | 分页查找可见程序，区分最新保存修订、当前登记修订和对外可用状态。 |
 | `get_program(id, revision?)` | 读取指定修订的代码、说明、契约和依赖声明。省略修订时读取最新保存版本，并标明生效版本。 |
 | `save_program(id, code, schema, description, dependencies?, expected_revision?)` | 首次保存创建程序，后续保存产生不可变修订。可通过 `dependencies` 声明依赖，以 `expected_revision` 指定编辑依据。若编辑依据的版本已过期，返回冲突并保留已保存版本。 |
-| `test_program(id, revision?, input?, mocks?)` | 开始时固定待测修订，校验输入、执行并检查输出，返回修订和子调用记录。当前[测试执行器](../../../apps/code-mode/src/programs.rs)要求子调用有模拟结果。真实证据可另行获准采集后作为输入。将来允许直接取证时也只可用明确获准的只读能力，未模拟的写操作必须停止并报告。 |
+| `test_program(id, revision?, input?, mocks?, expected?)` | 开始时固定待测修订，校验输入、执行并检查输出，返回修订和子调用记录。可传独立预计的输出对象 `expected`，回执增加 `passed`。当前[测试执行器](../../../apps/code-mode/src/programs.rs)要求子调用有模拟结果。真实证据可另行获准采集后作为输入。将来允许直接取证时也只可用明确获准的只读能力，未模拟的写操作必须停止并报告。 |
+| `run_program(id, revision, input)` | 作者通过固定入口调用本人的无依赖程序。核对正在生效的修订，禁止子调用。返回程序 ID、执行 ID、实际修订和 `result`。发布切换或撤销后拒绝旧修订的新请求。 |
 | `publish_program(id, revision)` | 核验发布权、指定修订、依赖和执行授权，将该程序登记为本实例的 Action。返回实际登记状态和来源，另列 Service 发布情况。 |
 | `unpublish_program(id)` | 停止该程序的新调用，撤回实例登记，保留草稿、历史和执行记录。 |
 | `delete_program(id)` | 删除已下线程序。仍在提供服务或有在途执行时返回原因。保留核对旧调用所需的身份和修订记录。 |
@@ -43,6 +44,23 @@ return tools.parallel({
 **作为规则处理方法时的目标约束。** 程序作者用上述接口保存、测试并发布纯判断或只读取证程序。运行中的 [规则引擎](rule-engine.md#handler)只获授相应的程序成员，固定来源、修订与依赖。程序返回候选意图，规则引擎保管跨事件的等待和执行回执。即使程序作者同时拥有发言权，规则程序也不能据此调用发送或交办成员。程序测试核对单次输入输出，规则预演另核对来源覆盖和处置。两者都不能确认线上投递。[联验](../goals/host-events.md#hansion-reply)
 
 按字段判断的版本可以没有外部依赖。需要[转写、识字或推理](rule-engine.md#evidence)时，逐一绑定已授权的 `media-use`、`model-use` 成员及对应的 `get_operation`。执行器在派发前核对证据范围和预算，为每个已登记步骤提供固定的 `request_id`，不允许脚本任意换键重试或把材料送到其他模型地址。预演默认复用可读结果，测试可用模拟结果。真实重算另批预算，费用与正式执行分开。Lua 不能持有模型密钥或直接联网。
+
+<a id="personal-library"></a>
+
+## 个人工具库怎样发布和复用
+
+独立 Code Mode 实例启用 `pure_library: true` 时，使用专用的状态目录。宿主据[应用清单](../../../apps/code-mode/app.yaml)仅开放保存、查询、列举、测试、发布、按修订调用和下架七项。实例还在执行侧复核限制，不转发子调用、执行临时代码或启动设备程序。One 的个人工作台使用这一配置。
+
+| 操作 | 个人库约束 |
+| --- | --- |
+| 保存 | `save_program` 只接受 `id`、`description`、`code` 和可选的 `expected_revision`。ID 以英文字母或数字开头，余下可含下划线和连字符，共 1 至 64 个字符，避开内置方法名。说明最多 1,024 字节。实例固定输入、输出契约均为 JSON 对象，拒绝 `schema` 和 `dependencies`。 |
+| 验证 | `test_program` 要求程序 ID、修订、输入对象与独立预计的输出对象，不能传 `mocks`。先按修订与样例输入记为未通过，完成并核对结果后才登记通过。相同输入以最后受理的测试为准，其他输入的失败仍保留。新修订单独验证。 |
+| 启用 | 只有最新保存的修订、至少一个样例且所有已测输入都通过，才可向 OIC 登记。收到确认后返回 `scope=personal`、`active=true` 和修订号。更换版本不会改变在途执行。登记后仍由 OIS 单独决定对外 Service 发布和授权。 |
+| 复用 | `list_programs` 按作者过滤，支持 ID 和用途搜索。列表的 `revision` 是最新草稿，`registered` 是生效版本，说明优先展示生效版本。用 `get_program` 核实实际代码，把 `registered` 作为 `run_program` 的 `revision`。撤回后 `active=false`，列表中的 `registered` 为空。 |
+| 核对进展 | 个人库清单可为 `list_programs` 增加 `status_for`，接受 1 至 50 对已知的 `id` 和 `revision`，不与搜索和分页混用。按输入顺序只返回本人可查的指定修订、`active`、`latest` 及样例总数 `samples` 与通过数 `passed`。未找到的修订省略，不读取说明、代码、样例输入或输出。上层展示时仍须按受众筛选查询依据。 |
+| 重试与恢复 | 写入个人库时使用调用身份、服务和 OIS 传入的幂等键识别原请求。相同方法和参数返回已完成回执，异参冲突。执行中断时保留状态，不能推定成功。保存和登记变更与本地回执在同一事务中提交。重新启动时按持久生效修订重新登记。 |
+
+实测用例见 [worker 测试](../../../apps/code-mode/tests/worker.rs)。保存有依赖的程序、未测先发布、用他人身份执行、文件访问和无限循环都应被拒绝。对外提供带授权依赖的业务能力时，使用独立的常规 Code Mode 实例，按下文分别授权。
 
 <a id="continuous-program"></a>
 

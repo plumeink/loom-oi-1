@@ -4,7 +4,7 @@
 
 [接入 Core 的目标路径](../architecture/host-events.md#ownership)保留 HTTP 发现和配对。RA 内嵌 [OIC SDK](ois-access.md)，复用本进程 Core，经目标 OIS 的 Redis 传递原生命令与回执，管理和执行成员均须遵守相同的绑定、授权和结果核验规则。不能同时用 HTTP 再执行一遍。
 
-**目录合并目标，待实现。** [共享和按身份分配目录](workspace-directories.md)沿用本页的管理入口、项目身份、工具别名和执行 Service。下文涉及 `directory_policy`、`webdav` 和按次约束有效根的条款是下一版要求。现有 [workspace 清单](../../../apps/workspace/app.yaml)仍按项目固定根组织。
+**目录合并。** [共享和按身份分配目录](workspace-directories.md)沿用本页的管理入口、项目身份、工具别名和执行 Service。官方 [Workspace 1.1 清单](../../../apps/workspace/app.yaml)支持 `directory_policy` 和 `webdav`。独立目录只向声明并在启动时确认支持 `loom.directory.v1` 的成员开放。
 
 ## 哪些记录由谁维护
 

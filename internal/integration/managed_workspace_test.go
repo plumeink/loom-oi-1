@@ -88,7 +88,7 @@ func TestDeviceWorkspaceBundle(t *testing.T) {
 			if row["id"] != service {
 				continue
 			}
-			if row["ready"] != true || len(row["actions"].([]any)) != 11 || row["revision"] == nil || row["metadata"].(map[string]any)["manager_service"] != manager {
+			if row["ready"] != true || len(row["actions"].([]any)) != 12 || row["revision"] == nil || row["metadata"].(map[string]any)["manager_service"] != manager {
 				t.Fatal(row)
 			}
 			for _, item := range row["actions"].([]any) {

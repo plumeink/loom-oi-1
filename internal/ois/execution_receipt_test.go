@@ -55,7 +55,7 @@ func TestExecutionDeviceReceiptRequiresBoundWorker(t *testing.T) {
 	changed = receipt()
 	changed.Payload["release_confirmed"] = false
 	check(to, changed, false)
-	if x.release == nil || !x.release.confirmed || x.release.steps != 2 || x.stopped != "operator revoked" {
+	if x.release == nil || !x.release.Confirmed || x.release.Steps != 2 || x.stopped != "operator revoked" {
 		t.Fatal("release proof changed the original stop reason or accepted conflicting data")
 	}
 }

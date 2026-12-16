@@ -33,6 +33,7 @@ type manager struct {
 }
 
 var handlers = []string{"list_workspaces", "get_workspace", "list_available_apps", "create_workspace", "update_workspace", "start_workspace", "stop_workspace", "delete_workspace"}
+var directoryHandlers = []string{"directory_info", "archive_directory", "start_directory", "read_archive", "webdav_read"}
 
 func (m *manager) receive() (protocol.Frame, error) {
 	var f protocol.Frame
@@ -83,8 +84,9 @@ func (m *manager) Packages() ([]workspace.Package, map[string]string) {
 			Actions       []string
 			Contracts     struct {
 				Workspace struct {
-					RootField string `json:"root_field"`
-					Actions   []string
+					ScopeProtocol string `json:"scope_protocol"`
+					RootField     string `json:"root_field"`
+					Actions       []string
 				}
 			}
 		}
@@ -103,7 +105,7 @@ func (m *manager) Packages() ([]workspace.Package, map[string]string) {
 			failures[entry.Name] = "missing or invalid workspace declaration"
 			continue
 		}
-		out = append(out, workspace.Package{Code: entry.Name, Version: entry.Version, Actions: binding.Actions, RootField: binding.RootField})
+		out = append(out, workspace.Package{Code: entry.Name, Version: entry.Version, Actions: binding.Actions, RootField: binding.RootField, ScopeProtocol: binding.ScopeProtocol})
 	}
 	return out, failures
 }
@@ -274,8 +276,16 @@ func (m *manager) Reconcile(ctx context.Context, d workspace.Definition) error {
 		}
 		return nil
 	}
+	if d.Private() {
+		if err := m.app.CheckRoot(d, d.Root); err != nil {
+			return err
+		}
+	}
 	path, err := m.ValidateEnvironment(d.Environment, d.Directory)
 	if err != nil {
+		return err
+	}
+	if err := m.app.CheckRoot(d, path); err != nil {
 		return err
 	}
 	pkg, failures := m.Packages()
@@ -288,20 +298,38 @@ func (m *manager) Reconcile(ctx context.Context, d workspace.Definition) error {
 			m.failures[id] = "package unavailable: " + failures[code]
 			continue
 		}
+		if d.Private() && pkg[n].ScopeProtocol != workspace.ScopeProtocol {
+			m.failures[id] = "package does not support the directory policy"
+			continue
+		}
 		if err := m.reconcileChild(ctx, children[id], id, path, pkg[n]); err != nil {
 			m.failures[id] = err.Error()
 			continue
 		}
 		for _, action := range pkg[n].Actions {
-			members = append(members, protocol.PublishedMember{Name: action, App: id, Action: action})
+			member := protocol.PublishedMember{Name: action, App: id, Action: action}
+			if d.Private() {
+				member.ScopeProtocol = workspace.ScopeProtocol
+			}
+			members = append(members, member)
 		}
 	}
 	if len(members) == 0 {
 		return nil
 	}
+	for _, name := range directoryHandlers {
+		if name != "directory_info" && !d.Private() || name == "webdav_read" && d.WebDAV == nil {
+			continue
+		}
+		members = append(members, protocol.PublishedMember{Name: name, App: m.name, Action: name})
+	}
 	data, _ := json.Marshal([]any{d.Generation, path, members})
 	revision := fmt.Sprintf("%x", sha256.Sum256(data))
 	metadata := map[string]any{"capabilities": []string{"loom.workspace.v1"}, "workspace_id": d.ID, "manager_service": m.name, "alias": d.Alias, "name": d.Name, "binding_revision": revision}
+	metadata["directory_policy"] = d.Policy
+	if d.Private() {
+		metadata["subject_kind"] = d.Policy.SubjectKind
+	}
 	input := map[string]any{"id": service, "name": d.Name, "revision": revision, "members": members, "metadata": metadata}
 	if err := m.host("apply_publication", input, nil); err != nil {
 		return err
@@ -321,16 +349,17 @@ func (m *manager) start() error {
 			Name  string
 			State string `json:"state_dir"`
 		} `json:"oic_instance"`
-		Environments map[string]string    `json:"environments"`
-		Available    []string             `json:"available_apps"`
-		Default      *workspace.Selection `json:"default_workspace"`
+		Environments map[string]string                  `json:"environments"`
+		Available    []string                           `json:"available_apps"`
+		Profiles     map[string]workspace.WebDAVProfile `json:"webdav_profiles"`
+		Default      *workspace.Selection               `json:"default_workspace"`
 	}
 	data, _ := json.Marshal(f.Config)
 	if json.Unmarshal(data, &params) != nil || !filepath.IsAbs(params.Host.State) || params.Host.Name == "" {
 		return errors.New("missing local instance delegation")
 	}
 	m.name = params.Host.Name
-	m.config = workspace.Config{Default: params.Default, Environments: params.Environments, Packages: map[string]string{}}
+	m.config = workspace.Config{Default: params.Default, Environments: params.Environments, Packages: map[string]string{}, Profiles: params.Profiles}
 	for _, dir := range params.Environments {
 		if !filepath.IsAbs(dir) || os.MkdirAll(dir, 0700) != nil {
 			return errors.New("invalid configured root")
@@ -343,7 +372,8 @@ func (m *manager) start() error {
 	if err != nil {
 		return err
 	}
-	if err = m.write.Encode(protocol.Frame{Type: "ready", Protocol: protocol.Version, Handlers: handlers}); err != nil {
+	all := slices.Concat(handlers, directoryHandlers, []string{"acquire_scope", "release_scope"})
+	if err = m.write.Encode(protocol.Frame{Type: "ready", Protocol: protocol.Version, Handlers: all}); err != nil {
 		return err
 	}
 	if err = m.app.Restore(context.Background()); err != nil {
@@ -373,7 +403,14 @@ func run() error {
 			continue
 		}
 		f.Action = f.Handler
-		value, err := m.app.Call(context.Background(), f)
+		var value any
+		var err error
+		if slices.Contains(handlers, f.Handler) {
+			value, err = m.app.Call(context.Background(), f)
+		} else {
+			id, _ := strings.CutPrefix(f.Context.VMCPID, m.name+"-")
+			value, err = m.app.Directory(id, m.revisions[id], f)
+		}
 		if m.setupErr != nil && f.Action == "list_workspaces" && err == nil {
 			value.(map[string]any)["initialization_error"] = m.setupErr.Error()
 		}

@@ -106,6 +106,7 @@ func withdraw(st *persisted, id string) {
 			continue
 		}
 		delete(g.Services, id)
+		delete(g.Subjects, id)
 		if len(g.Services) == 0 && !g.Workspaces && len(g.WorkspaceManagers) == 0 {
 			delete(st.ConsumerGrants, digest)
 		}

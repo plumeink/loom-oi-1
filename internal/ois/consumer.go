@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,10 +31,11 @@ const pairedPrefix = "oi_consumer_"
 var pairingPage []byte
 
 type consumerGrant struct {
-	ID                string            `json:"id"`
-	Services          map[string]Access `json:"services"`
-	Workspaces        bool              `json:"workspaces,omitempty"`
-	WorkspaceManagers map[string]bool   `json:"workspace_managers,omitempty"`
+	Subjects          map[string]subjectGrant `json:"subjects,omitempty"`
+	ID                string                  `json:"id"`
+	Services          map[string]Access       `json:"services"`
+	Workspaces        bool                    `json:"workspaces,omitempty"`
+	WorkspaceManagers map[string]bool         `json:"workspace_managers,omitempty"`
 }
 
 func (g consumerGrant) permits(id string, access Access) bool {
@@ -67,6 +69,7 @@ func (s *Server) registerConsumerRoutes() {
 		writeJSON(w, 200, info)
 	})
 	s.mux.HandleFunc("GET /api/v1/consumer/services", s.consumerServices)
+	s.mux.HandleFunc("/api/v1/dav/{service}/{mapping}/{path...}", s.webDAV)
 	s.mux.HandleFunc("POST /api/v1/consumer/pairings", s.startPairing)
 	s.mux.HandleFunc("POST /api/v1/consumer/pairings/{id}/token", s.exchangePairing)
 	s.mux.HandleFunc("GET /pair/{id}", s.pairingForm)
@@ -130,8 +133,15 @@ func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		actions := make([]map[string]any, 0, len(svc.Actions))
+		subject, scoped := grant.Subjects[id]
+		if s.subjectKindLocked(id) != "" && (!scoped || !s.subjectGrantValidLocked(id, subject)) {
+			continue
+		}
 		ready := true
 		for _, member := range svc.Actions {
+			if scoped && (!slices.Contains(subject.Actions, member.Name) || member.Name == "webdav_read") {
+				continue
+			}
 			info, permitted := s.actionDescriptionLocked(id, member, workspaceAccess, grant.ID)
 			if !permitted {
 				continue
@@ -152,6 +162,12 @@ func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
 			actions = append(actions, info)
 		}
 		row := map[string]any{"id": id, "actions": actions, "ready": ready}
+		if scoped {
+			row["subject_source"] = "fixed"
+			if subject.Peer != "" {
+				row["subject_source"] = "core"
+			}
+		}
 		if len(svc.Events) > 0 {
 			row["events"] = svc.Events
 		}
@@ -485,10 +501,11 @@ func (s *Server) approvePairing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		UserCode          string   `json:"user_code"`
-		Services          []string `json:"services"`
-		Workspaces        bool     `json:"workspaces"`
-		WorkspaceManagers []string `json:"workspace_managers"`
+		UserCode          string                  `json:"user_code"`
+		Services          []string                `json:"services"`
+		Workspaces        bool                    `json:"workspaces"`
+		WorkspaceManagers []string                `json:"workspace_managers"`
+		Subjects          map[string]subjectGrant `json:"subjects"`
 	}
 	if readJSON(w, r, &req) != nil || (len(req.Services) == 0 && !req.Workspaces && len(req.WorkspaceManagers) == 0) {
 		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "provide the user code and select at least one service"))
@@ -535,6 +552,19 @@ func (s *Server) approvePairing(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "select at least one protected service"))
 		return
 	}
+	for service, subject := range req.Subjects {
+		if _, ok := grant.Services[service]; !ok || !s.subjectGrantValidLocked(service, subject) {
+			writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "invalid subject, expiration or member scope"))
+			return
+		}
+	}
+	for service := range grant.Services {
+		if s.subjectKindLocked(service) != "" && req.Subjects[service].Kind == "" {
+			writeError(w, 400, "", protocol.Err("SUBJECT_REQUIRED", "explicit subject and member grant required"))
+			return
+		}
+	}
+	grant.Subjects = req.Subjects
 	bearer := protocol.ID(pairedPrefix)
 	if s.native != nil {
 		bearer = s.issuedToken(r.PathValue("id"), p.deviceHash)

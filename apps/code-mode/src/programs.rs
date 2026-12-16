@@ -18,12 +18,13 @@ use std::{
 #[path = "continuous.rs"]
 mod continuous;
 
-const METHODS: [&str; 13] = [
+const METHODS: [&str; 14] = [
     "execute",
     "list_programs",
     "get_program",
     "save_program",
     "test_program",
+    "run_program",
     "publish_program",
     "unpublish_program",
     "delete_program",
@@ -42,6 +43,28 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 fn digest(v: &Value) -> String {
     format!("{:x}", Sha256::digest(v.to_string()))
 }
+
+// Lua division always returns a float. Treat exactly representable integral
+// results like 4.0 as the JSON number 4, without rounding adjacent large IDs.
+fn same_result(actual: &Value, expected: &Value) -> bool {
+    match (actual, expected) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_result(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, v)| b.get(k).is_some_and(|w| same_result(v, w)))
+        }
+        (Value::Number(a), Value::Number(b)) if a.is_f64() != b.is_f64() => {
+            let (integer, decimal) = if a.is_f64() { (b, a) } else { (a, b) };
+            integer
+                .as_i64()
+                .is_some_and(|i| i.unsigned_abs() < 1 << 53 && decimal.as_f64() == Some(i as f64))
+        }
+        _ => actual == expected,
+    }
+}
 fn send(frame: Value) -> Result<()> {
     let mut out = io::stdout().lock();
     let line = frame.to_string();
@@ -56,6 +79,30 @@ fn validate(schema: &Value, data: &Value) -> Result<()> {
         "invalid program input or output"
     );
     Ok(())
+}
+
+// An OIS retry carries a new call_id, but preserves its service-scoped key.
+// A library operation and its receipt commit together, even across restarts.
+struct Receipt<'a> {
+    id: &'a str,
+    actor: &'a str,
+    signature: &'a str,
+}
+impl Receipt<'_> {
+    fn save(&self, db: &Connection, result: &Value) -> Result<()> {
+        db.execute(
+            "INSERT INTO runs VALUES(?,?,?,?,?,'completed',?)",
+            params![
+                self.id,
+                self.actor,
+                field(result, "id")?,
+                result["revision"].as_str().unwrap_or(""),
+                self.signature,
+                result.to_string()
+            ],
+        )?;
+        Ok(())
+    }
 }
 
 // Keep typed refusals separate from timeouts and malformed receipts. Do not
@@ -75,14 +122,17 @@ struct Host {
     pending: Mutex<HashMap<String, mpsc::Sender<Value>>>,
     active: Mutex<HashMap<String, Arc<AtomicBool>>>,
     grants: Value,
+    pure_library: bool,
     registration: Mutex<()>,
 }
 impl Host {
-    fn new(db: Connection, grants: Value) -> Result<Self> {
+    fn new(db: Connection, grants: Value, pure_library: bool) -> Result<Self> {
         db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS revisions(id TEXT, rev TEXT, doc TEXT,PRIMARY KEY(id,rev));
         CREATE TABLE IF NOT EXISTS heads(id TEXT PRIMARY KEY,latest TEXT,registered TEXT,deleted INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS authors(id TEXT PRIMARY KEY, actor TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS program_checks(id TEXT, rev TEXT, sample TEXT, passed INTEGER NOT NULL,
+            execution TEXT NOT NULL, PRIMARY KEY(id,rev,sample));
         CREATE TABLE IF NOT EXISTS child_states(parent TEXT,n INTEGER,status TEXT NOT NULL,PRIMARY KEY(parent,n));
         UPDATE child_states SET status='unknown' WHERE status='running';
         CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,actor TEXT,program TEXT,revision TEXT,signature TEXT,status TEXT,output TEXT);
@@ -92,6 +142,7 @@ impl Host {
             controls: continuous::Controls::new(&db)?,
             db: Mutex::new(db),
             grants,
+            pure_library,
             pending: Mutex::default(),
             active: Mutex::default(),
             registration: Mutex::default(),
@@ -165,7 +216,7 @@ impl Host {
         );
         Ok(())
     }
-    fn save(&self, a: &Value, actor: &str) -> Result<Value> {
+    fn save(&self, a: &Value, actor: &str, receipt: Option<Receipt<'_>>) -> Result<Value> {
         let id = field(a, "id")?;
         ensure!(
             id.len() <= 64
@@ -177,7 +228,19 @@ impl Host {
         );
         let code = field(a, "code")?;
         sandbox::validate(code)?;
-        let schema = &a["schema"];
+        let personal_schema = json!({"input":{"type":"object"},"output":{"type":"object"}});
+        let schema = if self.pure_library {
+            ensure!(
+                id.as_bytes()[0].is_ascii_alphanumeric()
+                    && field(a, "description")?.len() <= 1024
+                    && a.get("dependencies").is_none()
+                    && a.get("schema").is_none(),
+                "expected an alphanumeric initial, a short description and no external bindings"
+            );
+            &personal_schema
+        } else {
+            &a["schema"]
+        };
         for s in [&schema["input"], &schema["output"]] {
             ensure!(s.is_object(), "input and output schema required");
             jsonschema::validator_for(s)?;
@@ -207,8 +270,12 @@ impl Host {
             params![id, rev, doc.to_string()],
         )?;
         tx.execute("INSERT INTO heads(id,latest) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET latest=excluded.latest,deleted=0",[id,&rev])?;
+        let result = json!({"id":id,"revision":rev});
+        if let Some(op) = receipt {
+            op.save(&tx, &result)?;
+        }
         tx.commit()?;
-        Ok(json!({"id":id,"revision":rev}))
+        Ok(result)
     }
     fn registered(&self) -> Result<Vec<Value>> {
         let db = self.db.lock().unwrap();
@@ -224,8 +291,8 @@ impl Host {
         publish: bool,
         request: &str,
         cancel: &AtomicBool,
+        receipt: Option<Receipt<'_>>,
     ) -> Result<Value> {
-        let _guard = self.registration.lock().unwrap();
         let id = field(a, "id")?;
         let mut actions = self.registered()?;
         actions.retain(|x| x["name"] != id);
@@ -233,6 +300,21 @@ impl Host {
         if publish {
             let r = field(a, "revision")?;
             let doc = self.program(id, Some(r), false)?;
+            if self.pure_library {
+                ensure!(
+                    self.program(id, None, false)?["revision"] == r,
+                    "stale program revision"
+                );
+                let passed: Option<i64> = self.db.lock().unwrap().query_row(
+                    "SELECT MIN(passed) FROM program_checks WHERE id=? AND rev=?",
+                    params![id, r],
+                    |row| row.get(0),
+                )?;
+                ensure!(
+                    passed == Some(1),
+                    "test this revision with expected results before publishing; all tested inputs must pass"
+                );
+            }
             if let Some(deps) = doc["dependencies"].as_object() {
                 for (name, target) in deps {
                     ensure!(
@@ -259,20 +341,74 @@ impl Host {
             cancel,
         )?;
         ensure!(reply["registered"] == true, "registration not confirmed");
-        let changed = self.db.lock().unwrap().execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
             "UPDATE heads SET registered=? WHERE id=? AND deleted=0",
             params![rev, id],
         )?;
         ensure!(changed == 1, "registration target unavailable");
-        Ok(json!({"id":id,"revision":rev,"registration":reply}))
+        let mut result = json!({"id":id,"revision":rev,"registration":reply});
+        if self.pure_library {
+            result["active"] = rev.is_some().into();
+            result["scope"] = "personal".into();
+        }
+        if let Some(op) = receipt {
+            op.save(&tx, &result)?;
+        }
+        tx.commit()?;
+        Ok(result)
     }
     fn list(&self, programs: bool, args: &Value, actor: &str) -> Result<Value> {
         let start = args["cursor"].as_i64().unwrap_or(0);
         let db = self.db.lock().unwrap();
         let mut rows = Vec::new();
+        // A status query never enumerates the library or fetches the program
+        // document. Only revisions already known to the caller are checked.
+        if programs && let Some(pins) = args.get("status_for") {
+            let pins = pins.as_array().context("revisions required")?;
+            ensure!(
+                self.pure_library
+                    && (1..=50).contains(&pins.len())
+                    && args.get("query").is_none()
+                    && args.get("cursor").is_none(),
+                "provide up to 50 personal revisions without a query or cursor"
+            );
+            let mut q = db.prepare(
+                "SELECT coalesce(h.registered=r.rev,0),h.latest=r.rev,count(c.sample),coalesce(sum(c.passed),0)
+                 FROM heads h JOIN authors a USING(id) JOIN revisions r USING(id)
+                 LEFT JOIN program_checks c ON c.id=h.id AND c.rev=r.rev
+                 WHERE a.actor=? AND h.deleted=0 AND h.id=? AND r.rev=?
+                 GROUP BY h.id,r.rev")?;
+            for pin in pins {
+                let id = field(pin, "id")?;
+                let rev = field(pin, "revision")?;
+                if let Some(row) = q
+                    .query_row([actor, id, rev], |r| {
+                        Ok(
+                            json!({"id":id, "revision":rev, "active":r.get::<_,bool>(0)?,
+                        "latest":r.get::<_,bool>(1)?, "samples":r.get::<_,i64>(2)?,
+                        "passed":r.get::<_,i64>(3)?}),
+                        )
+                    })
+                    .optional()?
+                {
+                    rows.push(row);
+                }
+            }
+            return Ok(json!({"items":rows}));
+        }
         if programs {
-            let mut q=db.prepare("SELECT id,latest,registered FROM heads JOIN authors USING(id) WHERE actor=? AND deleted=0 AND instr(id,?)>0 ORDER BY id LIMIT 51 OFFSET ?")?;
-            for row in q.query_map(params![actor,args["query"].as_str().unwrap_or(""),start],|r|Ok(json!({"id":r.get::<_,String>(0)?,"revision":r.get::<_,String>(1)?,"registered":r.get::<_,Option<String>>(2)?})))?{rows.push(row?)}
+            // An unpublished edit must not change what callers discover about
+            // the still-active tool. get_program can fetch either revision.
+            let mut q = db.prepare(
+                "SELECT id,latest,registered,substr(json_extract(doc,'$.description'),1,256)
+                FROM heads JOIN authors USING(id) JOIN revisions USING(id)
+                WHERE actor=?1 AND deleted=0 AND rev=coalesce(registered,latest)
+                AND (instr(id,?2)>0 OR instr(json_extract(doc,'$.description'),?2)>0)
+                ORDER BY id LIMIT 51 OFFSET ?3",
+            )?;
+            for row in q.query_map(params![actor,args["query"].as_str().unwrap_or(""),start],|r|Ok(json!({"id":r.get::<_,String>(0)?,"revision":r.get::<_,String>(1)?,"registered":r.get::<_,Option<String>>(2)?,"description":r.get::<_,String>(3)?})))?{rows.push(row?)}
         } else {
             let mut q=db.prepare("SELECT id,program,revision,status FROM runs WHERE actor=?1 AND (?2 IS NULL OR program=?2) ORDER BY rowid DESC LIMIT 51 OFFSET ?3")?;
             for row in q.query_map(params![actor,args["program_id"].as_str(),start],|r|Ok(json!({"execution_id":r.get::<_,String>(0)?,"program_id":r.get::<_,String>(1)?,"revision":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?})))?{rows.push(row?)}
@@ -313,10 +449,48 @@ impl Host {
         Ok(items.into())
     }
     fn dispatch(self: &Arc<Self>, f: &Value, cancel: Arc<AtomicBool>) -> Result<Value> {
-        let id = field(f, "call_id")?;
+        let call_id = field(f, "call_id")?;
         let name = field(f, "handler")?;
         let a = &f["input"];
         let actor = field(&f["context"], "access_identity")?;
+        let key = if self.pure_library {
+            f["context"]["idempotency_key"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(|k| digest(&json!([actor, f["context"]["vmcp_id"], k])))
+        } else {
+            None
+        };
+        let id = key.as_deref().unwrap_or(call_id);
+        let test = name == "test_program";
+        let run = name == "run_program";
+        if self.pure_library {
+            ensure!(
+                !METHODS.contains(&name)
+                    || matches!(
+                        name,
+                        "get_program"
+                            | "list_programs"
+                            | "save_program"
+                            | "test_program"
+                            | "run_program"
+                            | "publish_program"
+                            | "unpublish_program"
+                    ),
+                "action unavailable for a pure library"
+            );
+            if test {
+                field(a, "revision")?;
+                ensure!(
+                    a["input"].is_object() && a["expected"].is_object() && a.get("mocks").is_none(),
+                    "give an input object and an independently expected object"
+                );
+            }
+            if !METHODS.contains(&name) {
+                Self::author(&self.db.lock().unwrap(), name, actor)?;
+                field(&f["context"], "action_revision")?;
+            }
+        }
         if matches!(
             name,
             "get_program"
@@ -324,6 +498,7 @@ impl Host {
                 | "unpublish_program"
                 | "delete_program"
                 | "test_program"
+                | "run_program"
         ) {
             Self::author(&self.db.lock().unwrap(), field(a, "id")?, actor)?;
         }
@@ -331,13 +506,9 @@ impl Host {
             "start_program" | "update_program" | "get_program_state" | "stop_program" => {
                 return self.control(f);
             }
-            "save_program" => return self.save(a, actor),
             "get_program" => return self.program(field(a, "id")?, a["revision"].as_str(), false),
             "list_programs" | "list_executions" => {
                 return self.list(name == "list_programs", a, actor);
-            }
-            "publish_program" | "unpublish_program" => {
-                return self.activate(a, name == "publish_program", id, &cancel);
             }
             "delete_program" => {
                 let _guard = self.registration.lock().unwrap();
@@ -347,6 +518,9 @@ impl Host {
             }
             _ => {}
         }
+        // Serialize admissions with publication; release before running Lua.
+        let temporary = name == "execute";
+        let admission = (!temporary).then(|| self.registration.lock().unwrap());
         let signature = digest(&json!([actor, name, a]));
         let prior: Option<(String, String, Option<String>)> = self
             .db
@@ -363,23 +537,35 @@ impl Host {
             ensure!(status == "completed", "original execution {status}");
             return Ok(serde_json::from_str(&output.context("lost output")?)?);
         }
-        let test = name == "test_program";
-        let temporary = name == "execute";
-        // Pin admission and the running row under the registration lock.
-        // Release before executing so a revision switch does not wait on I/O.
-        let admission = if temporary {
-            None
-        } else {
-            Some(self.registration.lock().unwrap())
-        };
+        let receipt = self.pure_library.then_some(Receipt {
+            id,
+            actor,
+            signature: &signature,
+        });
+        match name {
+            "save_program" => return self.save(a, actor, receipt),
+            "publish_program" | "unpublish_program" => {
+                return self.activate(a, name == "publish_program", call_id, &cancel, receipt);
+            }
+            _ => {}
+        }
         let doc = if temporary {
             json!({"code":field(a,"code")?,"id":"","revision":digest(&a["code"])})
         } else if test {
             self.program(field(a, "id")?, a["revision"].as_str(), false)?
+        } else if run {
+            ensure!(a["input"].is_object(), "input object required");
+            self.program(field(a, "id")?, Some(field(a, "revision")?), true)?
         } else {
             self.program(name, f["context"]["action_revision"].as_str(), true)?
         };
-        let input = if temporary || test {
+        if run || self.pure_library {
+            ensure!(
+                doc["dependencies"].is_null() || doc["dependencies"] == json!({}),
+                "only dependency-free tools may run here"
+            );
+        }
+        let input = if temporary || test || run {
             a.get("input").cloned().unwrap_or(json!({}))
         } else {
             a.clone()
@@ -391,18 +577,34 @@ impl Host {
         // A decision consumer can only *narrow* the existing Action grant.
         // Pin the immutable revision here as the service binding may outlive
         // a program upgrade between discovery and invocation.
-        let pure = !temporary && !test && input.get("__program_revision").is_some();
-        if pure {
+        let pinned = !temporary && !test && !run && input.get("__program_revision").is_some();
+        if pinned {
             ensure!(
                 input["__program_revision"] == rev,
                 "program revision changed"
             );
         }
+        let pure = pinned || run || self.pure_library;
         let program = doc["id"].as_str().unwrap_or("");
-        self.db.lock().unwrap().execute(
-            "INSERT INTO runs VALUES(?,?,?,?,?,'running',NULL)",
-            params![id, actor, program, rev, signature],
-        )?;
+        let check = (test && self.pure_library).then(|| digest(&input));
+        {
+            let mut db = self.db.lock().unwrap();
+            let tx = db.transaction()?;
+            tx.execute(
+                "INSERT INTO runs VALUES(?,?,?,?,?,'running',NULL)",
+                params![id, actor, program, rev, signature],
+            )?;
+            if let Some(sample) = &check {
+                // Record before running. A crash or a runtime error cannot
+                // turn a partially checked draft into a publishable tool.
+                tx.execute(
+                    "INSERT INTO program_checks VALUES (?,?,?,0,?)
+                    ON CONFLICT(id,rev,sample) DO UPDATE SET passed=0,execution=excluded.execution",
+                    params![program, rev, sample, id],
+                )?;
+            }
+            tx.commit()?;
+        }
         drop(admission);
         let host = self.clone();
         let deps = doc["dependencies"].clone();
@@ -427,7 +629,7 @@ impl Host {
                     .collect()
             },
             call: Arc::new(move |n, tool, args| {
-                ensure!(!pure, "pinned decisions cannot call dependencies");
+                ensure!(!pure, "pure programs cannot call dependencies");
                 let child = format!("{parent}-{n}");
                 ensure!(!child_cancel.load(Ordering::Acquire), "cancelled");
                 let mut frame = json!({"type":"request","call_id":child,"parent_call_id":parent,"input":args,"target":"caller","action":tool});
@@ -500,7 +702,17 @@ impl Host {
             }
             if test {
                 let children = Self::children(&self.db.lock().unwrap(), id)?;
-                Ok(json!({"execution_id":id,"revision":rev,"result":v,"children":children}))
+                let mut result =
+                    json!({"execution_id":id,"revision":rev,"result":v,"children":children});
+                if self.pure_library {
+                    result["id"] = program.into();
+                }
+                if let Some(expected) = a.get("expected") {
+                    result["passed"] = same_result(&v, expected).into();
+                }
+                Ok(result)
+            } else if run {
+                Ok(json!({"id":program,"execution_id":id,"revision":rev,"result":v}))
             } else {
                 Ok(v)
             }
@@ -517,10 +729,19 @@ impl Host {
         } else {
             "interrupted"
         };
-        self.db.lock().unwrap().execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
             "UPDATE runs SET status=?,output=? WHERE id=?",
             params![status, output.as_ref().ok().map(Value::to_string), id],
         )?;
+        if let Some(sample) = &check
+            && output.as_ref().is_ok_and(|v| v["passed"] == true)
+        {
+            tx.execute("UPDATE program_checks SET passed=1 WHERE id=? AND rev=? AND sample=? AND execution=?",
+                params![program,rev,sample,id])?;
+        }
+        tx.commit()?;
         output
     }
 }
@@ -537,6 +758,11 @@ pub fn serve() -> Result<()> {
     let host = Arc::new(Host::new(
         Connection::open(dir.join("programs.sqlite"))?,
         start["config"]["approved_dependencies"].clone(),
+        start["config"]
+            .get("pure_library")
+            .map(|v| v.as_bool().context("pure_library must be boolean"))
+            .transpose()?
+            .unwrap_or(false),
     )?);
     send(json!({"type":"ready","protocol":1,"handlers":METHODS}))?;
     let existing = host.registered()?;

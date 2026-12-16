@@ -24,20 +24,25 @@ import (
 var Manifest []byte
 
 type Selection struct {
-	Name        string   `json:"name" yaml:"name"`
-	Alias       string   `json:"alias" yaml:"alias"`
-	Environment string   `json:"environment" yaml:"environment"`
-	Directory   string   `json:"directory" yaml:"directory"`
-	Apps        []string `json:"apps" yaml:"apps"`
+	Policy      DirectoryPolicy `json:"directory_policy" yaml:"directory_policy"`
+	WebDAV      *WebDAV         `json:"webdav,omitempty" yaml:"webdav,omitempty"`
+	Name        string          `json:"name" yaml:"name"`
+	Alias       string          `json:"alias" yaml:"alias"`
+	Environment string          `json:"environment" yaml:"environment"`
+	Directory   string          `json:"directory" yaml:"directory"`
+	Apps        []string        `json:"apps" yaml:"apps"`
 }
 type Config struct {
-	Environments  map[string]string `yaml:"environments" json:"environments"`
-	Packages      map[string]string `yaml:"packages" json:"packages"`
-	Default       *Selection        `yaml:"default" json:"default,omitempty"`
-	LegacyProject string            `yaml:"legacy_project" json:"legacy_project,omitempty"`
+	Profiles      map[string]WebDAVProfile `json:"webdav_profiles,omitempty" yaml:"webdav_profiles,omitempty"`
+	Environments  map[string]string        `yaml:"environments" json:"environments"`
+	Packages      map[string]string        `yaml:"packages" json:"packages"`
+	Default       *Selection               `yaml:"default" json:"default,omitempty"`
+	LegacyProject string                   `yaml:"legacy_project" json:"legacy_project,omitempty"`
 }
 type Definition struct {
 	Selection
+	Root          string            `json:"protected_root,omitempty"`
+	Seal          string            `json:"seal,omitempty"`
 	ID            string            `json:"workspace_id"`
 	Revision      string            `json:"revision"`
 	Desired       string            `json:"desired_state"`
@@ -47,10 +52,12 @@ type Definition struct {
 	LegacyRootID  string            `json:"legacy_root_id,omitempty"`
 }
 type Package struct {
-	Code      string   `json:"code"`
-	Version   string   `json:"version"`
-	Actions   []string `json:"actions"`
-	RootField string   `json:"root_field"`
+	ScopeProtocol  string   `json:"scope_protocol,omitempty"`
+	DirectoryModes []string `json:"directory_modes,omitempty"`
+	Code           string   `json:"code"`
+	Version        string   `json:"version"`
+	Actions        []string `json:"actions"`
+	RootField      string   `json:"root_field"`
 }
 type Instance struct {
 	App        string   `json:"app"`
@@ -83,6 +90,7 @@ type receipt struct {
 	ID          string `json:"workspace_id"`
 }
 type state struct {
+	Protected   map[string]string     `json:"protected_roots,omitempty"`
 	Version     int                   `json:"version"`
 	Initialized bool                  `json:"initialized"`
 	Projects    map[string]Definition `json:"projects"`
@@ -92,16 +100,18 @@ type state struct {
 // The Host serializes lifecycle operations, including App calls and recovery.
 // Each mutating call commits its intent and request identity before reconciling.
 type App struct {
-	runtime  Runtime
-	config   Config
-	path     string
-	state    state
-	failures map[string]string
+	directories *directories
+	runtime     Runtime
+	config      Config
+	path        string
+	state       state
+	failures    map[string]string
 }
 
 func Open(dir string, cfg Config, host Runtime) (*App, error) {
 	a := &App{runtime: host, config: cfg, path: filepath.Join(dir, "workspaces.json"),
 		state: state{Version: 1, Projects: map[string]Definition{}, Requests: map[string]receipt{}}, failures: map[string]string{}}
+	a.directories = newDirectories(dir)
 	data, err := os.ReadFile(a.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return a, nil
@@ -117,6 +127,13 @@ func Open(dir string, cfg Config, host Runtime) (*App, error) {
 	}
 	instances := map[string]bool{}
 	for id, d := range a.state.Projects {
+		if d.Policy.Mode == "" {
+			d.Policy.Mode = "shared"
+			a.state.Projects[id] = d
+		}
+		if !d.Policy.valid() || d.Private() && (d.Seal == "" || !filepath.IsAbs(d.Root) || a.state.Protected[d.Root] != id) {
+			return nil, errors.New("invalid stored directory policy")
+		}
 		if id != d.ID || !validID.MatchString(id) || d.Revision == "" || d.Generation == "" || (d.Desired != "running" && d.Desired != "stopped") || len(d.InstanceIDs) != len(d.Apps) {
 			return nil, errors.New("invalid stored workspace")
 		}
@@ -138,11 +155,18 @@ var (
 )
 
 func (a *App) save(next state) error {
+	if err := saveJSON(a.path, next); err != nil {
+		return err
+	}
+	a.state = next
+	return nil
+}
+func saveJSON(path string, next any) error {
 	b, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(a.path), ".workspaces-*")
+	file, err := os.CreateTemp(filepath.Dir(path), ".workspaces-*")
 	if err != nil {
 		return err
 	}
@@ -156,11 +180,7 @@ func (a *App) save(next state) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(file.Name(), a.path); err != nil {
-		return err
-	}
-	a.state = next
-	return nil
+	return os.Rename(file.Name(), path)
 }
 
 func (a *App) OwnedInstances() map[string]bool {
@@ -189,6 +209,7 @@ func (a *App) Restore(ctx context.Context) error {
 	}
 	next := a.state
 	next.Initialized = true
+	next.protect(d)
 	next.Projects = maps.Clone(a.state.Projects)
 	next.Projects[d.ID] = d
 	if err := a.save(next); err != nil {
@@ -277,10 +298,31 @@ func (a *App) available(in map[string]any) (any, error) {
 		envs = append(envs, map[string]string{"id": id, "name": id})
 	}
 	packages, failures := a.runtime.Packages()
-	return map[string]any{"environments": envs, "apps": packages, "errors": failures}, nil
+	for i, p := range packages {
+		packages[i].DirectoryModes = []string{"shared"}
+		if p.ScopeProtocol == ScopeProtocol {
+			packages[i].DirectoryModes = append(packages[i].DirectoryModes, "per_subject")
+		}
+	}
+	return map[string]any{"environments": envs, "apps": packages, "errors": failures, "webdav_profiles": slices.Sorted(maps.Keys(a.config.Profiles))}, nil
 }
 
 func (a *App) prepare(d *Definition, old Definition, bootstrap bool) error {
+	if d.Policy.Mode == "" {
+		d.Policy.Mode = "shared"
+	}
+	if !d.Policy.valid() {
+		return invalid("choose shared or per_subject with session, agent or user")
+	}
+	if d.WebDAV != nil {
+		profile, ok := a.config.Profiles[d.WebDAV.Profile]
+		if !ok || !profile.valid() || !d.Private() {
+			return invalid("a private root and approved WebDAV profile are required")
+		}
+	}
+	if old.ID != "" && (d.Policy != old.Policy || (d.Private() && (d.Directory != old.Directory || d.Environment != old.Environment))) {
+		return protocol.Err("MIGRATION_REQUIRED", "use a new empty project and explicitly migrate reviewed content")
+	}
 	d.Name = strings.TrimSpace(d.Name)
 	if d.Name == "" || len(d.Name) > 256 {
 		return invalid("workspace name is required and must fit 256 bytes")
@@ -302,9 +344,15 @@ func (a *App) prepare(d *Definition, old Definition, bootstrap bool) error {
 	if d.Apps == nil || len(d.Apps) > 64 {
 		return invalid("apps must be an array of up to 64 packages")
 	}
+	if d.Private() && len(d.Apps) == 0 {
+		return invalid("per_subject needs a scope-aware member")
+	}
 	ids := map[string]string{}
 	available, failures := a.runtime.Packages()
 	for _, code := range d.Apps {
+		if d.Private() && !slices.ContainsFunc(available, func(p Package) bool { return p.Code == code && p.ScopeProtocol == ScopeProtocol }) {
+			return invalid("member does not enforce a per-invocation directory: " + code)
+		}
 		known := failures[code] != "" || slices.ContainsFunc(available, func(p Package) bool { return p.Code == code })
 		if code == "" || ids[code] != "" || (!known && old.InstanceIDs[code] == "") {
 			return invalid("unknown, disabled or duplicate package: " + code)
@@ -317,18 +365,28 @@ func (a *App) prepare(d *Definition, old Definition, bootstrap bool) error {
 			ids[code] = protocol.ID("wi_")
 		}
 	}
+	if err := a.checkRoots(*d); err != nil {
+		return err
+	}
 	root, err := a.runtime.ValidateEnvironment(d.Environment, d.Directory)
 	if err != nil {
 		return invalid(err.Error())
 	}
-	if bootstrap && a.config.LegacyProject != "" {
+	if d.Private() && d.Root == "" {
+		if err := reserveRoot(d, root); err != nil {
+			return err
+		}
+	} else if d.Private() && (root != d.Root || !d.verified()) {
+		return changed()
+	}
+	if bootstrap && a.config.LegacyProject != "" && !d.Private() {
 		d.LegacyRootID, d.LegacyProject = root, a.config.LegacyProject
 	} else if d.Environment != old.Environment || d.Directory != old.Directory || d.LegacyRootID != root {
 		d.LegacyRootID, d.LegacyProject = "", ""
 	}
 	d.InstanceIDs = ids
 	d.Revision = protocol.ID("r_")
-	if d.Generation == "" || d.Environment != old.Environment || d.Directory != old.Directory || !maps.Equal(ids, old.InstanceIDs) {
+	if d.Generation == "" || d.Environment != old.Environment || d.Directory != old.Directory || !maps.Equal(ids, old.InstanceIDs) || digest(d.WebDAV) != digest(old.WebDAV) {
 		d.Generation = protocol.ID("b_")
 	}
 	return nil
@@ -356,6 +414,27 @@ func apply(d *Definition, settings map[string]any) error {
 			d.Environment, _ = v.(string)
 		case "directory":
 			d.Directory, _ = v.(string)
+		case "directory_policy":
+			p, _ := v.(map[string]any)
+			mode, _ := p["mode"].(string)
+			kind, _ := p["subject_kind"].(string)
+			if mode == "" || len(p) > 2 || mode == "shared" && len(p) != 1 {
+				return invalid("invalid directory_policy")
+			}
+			d.Policy = DirectoryPolicy{Mode: mode, SubjectKind: kind}
+		case "webdav":
+			w, ok := v.(map[string]any)
+			if !ok {
+				return invalid("invalid webdav")
+			}
+			d.WebDAV = nil
+			if len(w) > 0 {
+				name, _ := w["profile"].(string)
+				if name == "" || len(w) != 1 {
+					return invalid("invalid webdav profile")
+				}
+				d.WebDAV = &WebDAV{Profile: name}
+			}
 		case "apps":
 			items, ok := v.([]any)
 			if !ok {
@@ -457,6 +536,7 @@ func (a *App) Call(ctx context.Context, f protocol.Frame) (any, error) {
 	}
 	next := a.state
 	next.Projects = maps.Clone(next.Projects)
+	next.protect(d)
 	next.Requests = maps.Clone(next.Requests)
 	next.Requests[request] = receipt{fingerprint, d.ID}
 	if d.Desired == "deleted" {

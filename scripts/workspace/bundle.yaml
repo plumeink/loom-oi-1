@@ -1,5 +1,5 @@
 version: 1
-bundle: {code: workspace, name: Loom Workspace, version: "1.0.0"}
+bundle: {code: workspace, name: Loom Workspace, version: "1.1.0"}
 inputs:
   root: {type: directory, title: 工作区目录, required: true}
   name: {type: string, title: 工作区名称, default: "${host.name}"}

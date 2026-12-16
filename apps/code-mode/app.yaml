@@ -43,7 +43,7 @@ actions:
         cursor: {type: integer}
       additionalProperties: false
   test_program:
-    description: Test an immutable revision with mock dependencies
+    description: Test an immutable revision with mock dependencies. Supply expected to check the result.
     input_schema:
       type: object
       required: [id]
@@ -52,6 +52,17 @@ actions:
         revision: {type: string}
         input: {type: object}
         mocks: {type: object}
+        expected: {type: object}
+      additionalProperties: false
+  run_program:
+    description: Run your dependency-free published tool with a pinned revision
+    input_schema:
+      type: object
+      required: [id, revision, input]
+      properties:
+        id: {type: string}
+        revision: {type: string}
+        input: {type: object}
       additionalProperties: false
   publish_program:
     description: Register a verified revision

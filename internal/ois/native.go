@@ -411,9 +411,11 @@ func (s *Server) executeNative(ctx context.Context, w storage.Work) (string, out
 	}
 	var req struct {
 		execRequest
-		Tools    *[]protocol.ToolDescriptor `json:"tools,omitempty"`
-		Bindings map[string]localBinding    `json:"local_bindings,omitempty"`
-		Caller   json.RawMessage            `json:"caller,omitempty"`
+		Tools      *[]protocol.ToolDescriptor `json:"tools,omitempty"`
+		Bindings   map[string]localBinding    `json:"local_bindings,omitempty"`
+		Caller     json.RawMessage            `json:"caller,omitempty"`
+		Invocation *wire.InvocationContext    `json:"invocation,omitempty"`
+		Session    json.RawMessage            `json:"session_id,omitempty"`
 	}
 	d := json.NewDecoder(bytes.NewReader(e.Payload))
 	d.UseNumber()
@@ -440,6 +442,13 @@ func (s *Server) executeNative(ctx context.Context, w storage.Work) (string, out
 	ctx, stop := s.watchCancellation(ctx, w.ID)
 	defer stop()
 	ctx = context.WithValue(ctx, nativeCommandKey{}, w)
+	if req.Invocation != nil || req.Session != nil {
+		subject, ok := workspaceCaller(e, req.Session)
+		if !ok || !p.ForwardCaller || sdk != "" || req.Caller != nil {
+			return reject("FORBIDDEN", "workspace invocation requires an authorized Core peer and device target")
+		}
+		ctx = context.WithValue(ctx, subjectKey{}, subject)
+	}
 	if req.Caller != nil {
 		// Only the authenticated native sender can supply opaque caller data.
 		// This is deliberately not a field of execRequest (HTTP/MCP).

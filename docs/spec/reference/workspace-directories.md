@@ -1,6 +1,41 @@
 # Workspace 目录分配、归档与访问
 
-**目标契约，待实现。** 由官方 `workspace` 包提供。当前[管理清单](../../../apps/workspace/app.yaml)只有项目管理动作，[调用上下文](../../../internal/protocol/protocol.go)也尚未提供下述完整主体依据。这里描述需要补齐的协议和行为。项目、实例和 Service 继续遵循[工作区管理与执行契约](ra-workspaces.md)。
+官方 `workspace` 1.1 Bundle 在[管理清单](../../../apps/workspace/app.yaml)中声明目录设置和执行动作。下面说明现有实现以及需要部署方另行验证的目标。项目、实例和 Service 继续遵循[工作区管理与执行契约](ra-workspaces.md)。
+
+### 受信 RA 的调用身份
+
+按主体分配目录时，RA 将运行者放进 Core 命令的 `payload.invocation.caller`，另用 `payload.session_id` 标识当前会话。issuer 为 RA 的持久部署 ID。subject 的格式为 `ra.<owner>.<agent>`，两段均为原始 UTF-8 的无填充 Base64URL。例如用户 u 的 Agent reader 为 `ra.dQ.cmVhZGVy`。不同 Session 仍是同一位 Agent。该编码不提供保密性。
+
+OIS 仅从已认证且允许转达身份的对端接收这份声明，并检查该 Service 当前绑定的对端、签发域、租户、主体类型、动作、期限和指定 Agent。会话仅用于选择作用范围。用户目录仍需管理员指定实际用户和获准代理。工作区这一入口拒绝附加的代办或发起人，不接收工具参数里的身份，也不接受原 `payload.subject`。固定身份的配对不接受这份动态声明。切换协议时先排空旧任务，成组更新 RA 和 OIS 后再放行按主体分配的工作区。普通共享目录不需要这份声明。
+
+<a id="setup"></a>
+
+## 1.1 安装与授权
+
+1. 重新构建并安装 [Bundle](../../../apps/workspace/README.md)。默认项目使用整个环境根。要在同一环境开独立办公区，先把共享项目指向单独的子目录，例如 `dev`，核对文件归属后再创建同级的空目录 `office`。调整项目路径不会搬迁文件。独立目录与共享根、其他独立根、管理状态目录不得重叠。删除项目仍保留独立根的归属记录。对于已经有数据的项目，改策略或改独立根需要显式迁移到新项目。
+2. 创建办公区时传下面示例里的目录策略和 `apps: ["filesystem"]`，并选用已批准的环境和独立目录。文件实例默认只读。确定允许写入后在 OIC 本机配置 `app_config.filesystem.read_only: false`。此项会影响该 Host 上采用该配置的 Filesystem 实例，另按成员授权。Shell、Skills 暂不支持独立目录。共享项目的 Shell 仍有宿主进程权限，须由部署方用受限账户或容器隔离独立数据。
+3. 管理员通过现有消费者配对批准接口，在 `services` 之外额外传 `subjects`，按实际项目执行 Service ID 授权。下例的签发域、主体、到期时间、项目和批准码均须替换。到期时间使用 Unix 毫秒。未授权和已过期的主体看不到该项目，也不能继续派发。身份和动作范围变更须重新批准。
+
+```json
+{
+  "user_code": "XXXX-XXXX",
+  "services": ["workspace-manager-ws_example"],
+  "subjects": {
+    "workspace-manager-ws_example": {
+      "kind": "session", "namespace": "office", "id": "verified-session",
+      "actions": ["directory_info","read_file","write_file","archive_directory","start_directory","read_archive"],
+      "expires_at_ms": 1800000000000
+    }
+  }
+}
+```
+
+- 固定主体只供一位已核验的消费者使用，HTTP 调用不能另传主体。RA 动态签发使用私有 Core 配置，OIS 中该 peer 开启 `forward_caller`，其消费凭据对应上面的配对。将固定 `id` 换为 `peer` 与 `owner`，`namespace` 填 RA 部署 ID。OIS 核对签名命令的来源、属主、部署、目标和期限，再按策略使用当前连续会话或 Agent。按用户授权则额外同时提供已核验的用户 `id` 与获准代办的 `agent_id`。仅有 Agent 显示名或自报的用户 ID 无效。RA 只接收 Core 签发模式的独立项目，Code Mode 仍回 RA 复核。跨副本沿共享的 OIS 归属路由派发。
+- 实例在启动时回报 `scope_protocol: loom.directory.v1`。OIC 先让 Filesystem 检查参数和只读限制，再向原管理器申请本次范围。管理器独立保存绑定记录，OIC 在 worker 返回后归还范围。结果不确定时保留占用，核对后重启管理器及其子进程再继续。独立目录使用不透明名称，单次操作打开独立 `os.Root`。投递重试沿用同一个 `idempotency_key`。归档确认和重开必须提供该键。普通写入结果不明时先核对文件。
+- 归档预览有效期五分钟。在线校验最多五万个条目、256 MiB 内容，不接受链接和特殊文件。重开需由同一主体的获权调用者先确认归档或查询归档状态。另授 `read_archive` 后，用 `archive_id`、相对 `path`、可选 `offset` 分块读取，每块最多 192 KiB。解码 `content_base64` 并另存到新位置，原档案始终只读。
+- 可选的只读 WebDAV 由 OIS 提供。Host 的 `app_config.workspace.webdav_profiles` 可配置 `office-files: {read_only: true}`，管理动作引用同名 profile。另授 `webdav_read`、`read_file`、`list_directory` 和 `directory_info`。通过后者取得相对 OIS 的路径，使用另行认证的 Bearer 访问。支持 OPTIONS、GET、HEAD 和深度 0 或 1 的 PROPFIND，单次最多 1000 项。路径按授权主体、发布修订与绑定代次隔离。每次读取重验当前权限。无须配置或探测 AList。未接入第三方映射和写入式 WebDAV。工作区内普通文件操作不依赖外部文件服务。
+
+执行 Windows 本机联测可先运行 `python scripts/build-workspace.py --os windows --arch amd64 --out dist/oi`，设置 `OIC_TEST_WORKSPACE_BUNDLE` 为生成的 `workspace-bundle/bundle.yaml` 绝对路径，再运行 `go test ./internal/integration -run 'Test(Device|Subject)WorkspaceBundle' -count=1`。
 
 ## 从 Agent 的一次任务看起
 
@@ -21,12 +56,13 @@
 
 ## 管理员配置
 
-以下为管理 Action 的新增可选输入示意，沿用现有项目创建、修改与查询。不作为当前发行包的可执行配置。
+以下为管理 Action 的可选输入示意，沿用现有项目创建、修改与查询。WebDAV 默认关闭，未批准相应配置时省略该字段。
 
 ```json
 {
   "name": "日常办公",
   "environment": "office-host",
+  "directory": "office",
   "apps": ["filesystem"],
   "directory_policy": {"mode": "per_subject", "subject_kind": "session"},
   "webdav": {"profile": "office-files"}
@@ -64,7 +100,7 @@
 
 ## 查看、归档和继续工作
 
-以下是**目标动作**。通过原项目执行 Service 按需发现，执行范围从当前调用确定。管理项目、查看当前目录、归档和开启新目录分别授权。普通文件读写不需要先调用这些动作。目录动作由官方 Workspace 提供，管理实例的项目增删和配置权限不对执行者开放。
+以下动作通过原项目执行 Service 按需发现，执行范围从当前调用确定。管理项目、查看当前目录、归档和开启新目录分别授权。普通文件读写不需要先调用这些动作。目录动作由官方 Workspace 提供，管理实例的项目增删和配置权限不对执行者开放。
 
 | 模型可用动作 | 行为 |
 | --- | --- |

@@ -15,7 +15,7 @@
 
 ## 目录合并验收 · 共享代码和独立报告
 
-以下验证[目录契约](../reference/workspace-directories.md)的目标能力，待实现后执行。用两个 RA 副本、一个共享工作区 `dev` 和一个按会话分配的工作区 `office`。两个工作区仅为测试开通必要的文件读写。另行授权归档和重开，初始不配置 WebDAV。
+以下验证[目录契约](../reference/workspace-directories.md)的目标能力。用两个 RA 副本、一个共享工作区 `dev` 和一个按会话分配的工作区 `office`。两个工作区仅为测试开通必要的文件读写。另行授权归档和重开，初始不配置 WebDAV。现有[临时设备联测](../../../internal/integration/subject_workspace_test.go)覆盖一个 OIS 和一个 OIC，多个获准客户端和真实的 Workspace、Filesystem worker。双副本和实体设备仍需独立验证。
 
 | 操作 | 必须核对的结果 |
 | --- | --- |

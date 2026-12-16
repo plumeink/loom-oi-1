@@ -29,6 +29,12 @@ return results
 3. `list_executions` 查看执行与子调用记录。进程在执行中退出时保留未核实的状态，避免重复写入。
 4. 用 `unpublish_program` 下架，再用 `delete_program` 退役。已受理的执行保留原修订。断点、重放和修订切换见 [worker 测试](tests/worker.rs)。
 
+## 个人工具库
+
+只需编写、验证和反复使用纯计算工具时，可为独立实例配置 `pure_library: true` 和专用 `state_dir`。此时使用[个人库清单约束](../../docs/spec/reference/code-mode.md#personal-library)缩小目录。One 的 `scripts/workbench.py` 已负责生成清单和配置。调度器不授予子调用、临时执行、访问文件或控制设备的权限。
+
+例如用 `save_program` 保存 `{"id":"square","description":"计算 x 的平方","code":"return {square=input.x*input.x}"}`。用返回的 `revision` 和 `id` 调用 `test_program`，输入 `{"x":2}`，期望 `{"square":4}`。确认 `passed=true` 后再按同一修订调用 `publish_program`。个人库回执 `active=true` 表示作者可以通过 `run_program` 传入该修订和新对象 `{"x":3}`，取得 `result={"square":9}`。新草稿需重新验证，旧修订在发布切换或下架前保持生效。个人库不要求把每项程序对外发布为独立 Service。
+
 ## 持续程序
 
 在 Windows 上运行 `python -B tests/continuous_worker.py -v`。脚本编译并启动 Rust 和 Go 两个 worker，以标准输入输出验证程序和虚拟设备。首次需先执行 `cargo fetch --locked`。它用 [Lua 示例](tests/continuous_worker.py)读取 16 × 8 灰度图，每步只提议一个方向。走到目标后必须在下一帧看见重叠才结束。停止、撤权、意图切换、过期和释放回执丢失均有独立断言。真实 OIS 和 OIC 另见 [同机与跨机联验](../../internal/integration)。

@@ -47,8 +47,8 @@ type execution struct {
 	release                              *executionRelease
 }
 type executionRelease struct {
-	steps     int64
-	confirmed bool
+	Steps     int64 `json:"steps"`
+	Confirmed bool  `json:"confirmed"`
 }
 type executionReport struct {
 	LocalCalls  int64 `json:"local_calls"`
@@ -56,8 +56,9 @@ type executionReport struct {
 	Errors      int64 `json:"errors"`
 }
 type executionCall struct {
-	op                 string
-	generation, intent int64
+	Operation  string `json:"operation"`
+	Generation int64  `json:"generation"`
+	Intent     int64  `json:"intent"`
 }
 type executionKey struct{}
 
@@ -100,8 +101,8 @@ func (s *Server) validateExecutionPolicies() error {
 	return nil
 }
 
-func (s *Server) executionRouteLocked(ctl Source, p ExecutionPolicy, bearer string, secure bool) (protocol.ExecutionRoute, *connection, *protocol.Error) {
-	svc, identity, err := s.accessedServiceLocked(p.Service, bearer, secure, false)
+func (s *Server) executionRouteLocked(ctl Source, p ExecutionPolicy, bearer string, secure bool, digest string) (protocol.ExecutionRoute, *connection, *protocol.Error) {
+	svc, identity, err := s.accessedServiceForGrantLocked(p.Service, bearer, secure, false, digest)
 	deny := func(msg string) (protocol.ExecutionRoute, *connection, *protocol.Error) {
 		return protocol.ExecutionRoute{}, nil, protocol.Err("FORBIDDEN", msg)
 	}
@@ -134,9 +135,9 @@ func (s *Server) executionRouteLocked(ctl Source, p ExecutionPolicy, bearer stri
 	route.Local = device.Channel == ctl.Channel
 	route.ReleaseActions = p.ReleaseActions
 	route.DeviceWorkers = s.sourceAppLocked(device).WorkerIDs
-	peer := s.live[device.Channel]
+	peer := s.registeredLocked(device.Channel)
 	if peer == nil || len(route.DeviceWorkers) == 0 {
-		return deny("target must be a connected process Host on this OIS")
+		return deny("target must be a connected process Host")
 	}
 	return route, peer, nil
 }
@@ -144,9 +145,20 @@ func executionInt(x any) int64 { n, _ := strconv.ParseInt(fmt.Sprint(x), 10, 64)
 
 func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer string, secure bool, src Source, frame *protocol.Frame) *protocol.Error {
 	deny := func(msg string) *protocol.Error { return protocol.Err("FORBIDDEN", msg) }
+	paired, _ := ctx.Value(relayGrantKey{}).(string)
+	principal := secretDigest(bearer)
+	if paired != "" {
+		principal = paired
+	}
 	if call, ok := ctx.Value(executionKey{}).(executionCall); ok {
-		x := s.executions[call.op]
-		if x == nil || x.grant.IntentRevision != call.intent || x.grant.ControllerGeneration != call.generation ||
+		x := s.executions[call.Operation]
+		if s.native != nil {
+			x = s.deviceExecutionLocked(ctx, call, principal, src)
+		}
+		if x != nil && x.grant.IntentRevision > call.Intent {
+			return protocol.Err("INTENT_SUPERSEDED", "discarded before device dispatch")
+		}
+		if x == nil || x.principal != principal || x.grant.IntentRevision != call.Intent || x.grant.ControllerGeneration != call.Generation ||
 			svc != x.grant.Service || x.route.Targets[name] != src || !s.executionMemberLocked(x, name) {
 			return deny("operation or device binding changed")
 		}
@@ -161,10 +173,9 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 		return nil
 	}
 	op, _ := frame.Input["operation_id"].(string)
-	if op == "" || len(op) > 128 || strings.TrimSpace(op) != op || strings.ContainsAny(op, "/\x00") || bearer == "" || s.state.Services[svc].Access.CredentialEnv == "" {
+	if op == "" || len(op) > 128 || strings.TrimSpace(op) != op || strings.ContainsAny(op, "/\x00") || (bearer == "" && paired == "") || s.state.Services[svc].Access.CredentialEnv == "" {
 		return deny("authenticated controller and operation ID required")
 	}
-	principal := secretDigest(bearer)
 	x := s.executions[op]
 	if x != nil && (x.controller != svc || x.principal != principal || x.route.Controller.Channel != src.Channel || x.route.Controller.App != src.App || x.origin != s.live[src.Channel]) {
 		return deny("operation belongs to a different principal or binding")
@@ -196,7 +207,7 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 			p.Actions = append(slices.Clone(p.ObservationActions), p.ReleaseActions...)
 			p.Buttons, p.Keys, p.MaxMove = nil, nil, 0
 		}
-		route, peer, e := s.executionRouteLocked(src, p, bearer, secure)
+		route, peer, e := s.executionRouteLocked(src, p, bearer, secure, paired)
 		if e != nil {
 			return e
 		}
@@ -210,6 +221,9 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 		}
 		x = &execution{controller: svc, principal: principal, credentialEnv: s.state.Services[svc].Access.CredentialEnv, origin: s.live[src.Channel], device: peer, grant: grant, route: route, startHash: hash}
 		x.releaseUntil = time.UnixMilli(grant.ExpiresAtMS).Add(2 * time.Second)
+		if s.native != nil && !s.admitExecutionLocked(ctx, op, x) {
+			return deny("operation already consumed or ownership unavailable")
+		}
 		s.executions[op] = x
 		go s.watchExecution(op, x)
 	case p.Stop:
@@ -217,6 +231,9 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 			// A stop racing the initial admission fences this operation ID.
 			if len(s.executions) < 4096 {
 				x = &execution{controller: svc, principal: principal, origin: s.live[src.Channel], route: protocol.ExecutionRoute{Controller: src}, stopped: "stopped before admission"}
+				if s.native != nil {
+					s.admitExecutionLocked(ctx, op, x)
+				}
 				s.executions[op] = x
 				s.expireExecution(op, x)
 			}
@@ -235,6 +252,9 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 			requestID, _ := frame.Input["request_id"].(string)
 			if executionInt(frame.Input["expected_intent_revision"]) != x.grant.IntentRevision || executionInt(frame.Input["intent_revision"]) != x.grant.IntentRevision+1 || strings.TrimSpace(requestID) == "" {
 				return deny("stale intent revision")
+			}
+			if s.native != nil && !s.advanceExecutionLocked(ctx, x) {
+				return deny("operation changed or stopped")
 			}
 			x.grant.IntentRevision++
 			x.updateHash = hash
@@ -268,7 +288,10 @@ func (s *Server) executionMemberLocked(x *execution, member string) bool {
 			return false
 		}
 	}
-	if s.closed || s.draining || s.live[x.origin.channel] != x.origin || s.live[x.device.channel] != x.device {
+	if s.closed || s.draining || !s.currentPeerLocked(x.origin) || !s.currentPeerLocked(x.device) {
+		return false
+	}
+	if s.native != nil && !s.liveGrantLocked(x, member) {
 		return false
 	}
 	b, d := s.executionTokenLocked(x)
@@ -342,12 +365,15 @@ func (s *Server) fenceExecutionLocked(op string, x *execution, reason string) {
 		return
 	}
 	x.stopped = reason
+	if s.native != nil {
+		s.stopSharedExecution(op, x.grant.ControllerGeneration, reason)
+	}
 	x.releaseUntil = time.Now().Add(2 * time.Second)
 	generation := x.grant.ControllerGeneration
 	s.expireExecution(op, x)
 	// Never hold the state lock while writing to a potentially congested peer.
 	for _, peer := range []*connection{x.origin, x.device} {
-		if peer != nil {
+		if peer != nil && peer.ws != nil {
 			go func() {
 				if peer.send(protocol.Frame{Type: "revoke", OperationID: op, ControllerGeneration: generation}) != nil {
 					peer.close()
@@ -360,39 +386,55 @@ func (s *Server) fenceExecutionLocked(op string, x *execution, reason string) {
 	}
 }
 
-func (s *Server) authorizedExecution(r *http.Request) (string, *execution) {
+func (s *Server) authorizedExecution(r *http.Request) (string, *execution, executionReport) {
 	op := r.PathValue("operation")
 	x := s.executions[op]
+	report := s.executionReports[op]
+	if s.native != nil {
+		x, report = s.sharedExecutionLocked(r.Context(), op)
+	}
 	if x == nil || x.principal != secretDigest(token(r)) {
-		return op, nil
+		return op, nil, executionReport{}
 	}
 	if _, _, e := s.accessedServiceLocked(x.controller, token(r), r.TLS != nil, false); e != nil {
-		return op, nil
+		return op, nil, executionReport{}
 	}
-	return op, x
+	return op, x, report
 }
 func (s *Server) executionStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	op, x := s.authorizedExecution(r)
+	op, x, report := s.authorizedExecution(r)
 	if x == nil {
 		s.mu.RUnlock()
 		http.NotFound(w, r)
 		return
 	}
-	doc := map[string]any{"operation_id": op, "active": s.executionValidLocked(x), "stopped": x.stopped, "grant": x.grant, "local": x.route.Local, "report": s.executionReports[op]}
+	doc := map[string]any{"operation_id": op, "active": s.executionValidLocked(x), "stopped": x.stopped, "grant": x.grant, "local": x.route.Local, "report": report}
 	if x.release != nil {
-		doc["fenced"], doc["release_confirmed"], doc["device_steps"] = true, x.release.confirmed, x.release.steps
+		doc["fenced"], doc["release_confirmed"], doc["device_steps"] = true, x.release.Confirmed, x.release.Steps
 	}
 	s.mu.RUnlock()
 	writeJSON(w, 200, doc)
 }
 func (s *Server) executionRevoke(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	op, x := s.authorizedExecution(r)
+	op, x, _ := s.authorizedExecution(r)
 	s.mu.RUnlock()
 	if x == nil {
 		http.NotFound(w, r)
 		return
+	}
+	if s.native != nil {
+		if !s.stopSharedExecution(op, x.grant.ControllerGeneration, "operator revoked") {
+			w.WriteHeader(503)
+			return
+		}
+		s.mu.RLock()
+		local := s.executions[op]
+		if local != nil && local.grant.ControllerGeneration == x.grant.ControllerGeneration {
+			x = local
+		}
+		s.mu.RUnlock()
 	}
 	s.stopExecution(op, x, "operator revoked")
 	writeJSON(w, 202, map[string]any{"operation_id": op, "revoked": true})
@@ -422,12 +464,16 @@ func (c *connection) executionRequest(ctx context.Context, f protocol.Frame) out
 			}) || err != nil || !known || steps < 0 || steps > x.grant.MaxSteps {
 			return deny()
 		}
-		if x.release != nil && (x.release.steps != steps || x.release.confirmed && !confirmed) {
+		if x.release != nil && (x.release.Steps != steps || x.release.Confirmed && !confirmed) {
 			return deny()
 		}
-		x.release = &executionRelease{steps: steps, confirmed: confirmed}
+		x.release = &executionRelease{Steps: steps, Confirmed: confirmed}
+		saved := s.native == nil || s.saveExecutionObservationLocked(x, executionReport{}, true)
 		s.fenceExecutionLocked(f.OperationID, x, "device fenced")
 		s.mu.Unlock()
+		if !saved {
+			return outcome{err: protocol.Err("CALL_RESULT_UNKNOWN", "release receipt storage unconfirmed")}
+		}
 		return outcome{result: json.RawMessage("true")}
 	}
 	if x.origin != c || f.App != x.route.Controller.App || !slices.Contains(x.route.ControllerWorkers, f.WorkerID) {
@@ -437,12 +483,20 @@ func (c *connection) executionRequest(ctx context.Context, f protocol.Frame) out
 		next := executionReport{LocalCalls: executionInt(f.Payload["local_calls"]), RemoteCalls: executionInt(f.Payload["remote_calls"]), Errors: executionInt(f.Payload["errors"])}
 		old := s.executionReports[f.OperationID]
 		if next.LocalCalls >= old.LocalCalls && next.RemoteCalls >= old.RemoteCalls && next.Errors >= old.Errors {
+			if s.native != nil && !s.saveExecutionObservationLocked(x, next, false) {
+				s.mu.Unlock()
+				return outcome{err: protocol.Err("CALL_RESULT_UNKNOWN", "progress storage unconfirmed")}
+			}
 			s.executionReports[f.OperationID] = next
 		}
 		s.mu.Unlock()
 		return outcome{result: json.RawMessage("true")}
 	}
 	src, ok := x.route.Targets[f.Action]
+	if executionInt(f.Input["intent_revision"]) < x.grant.IntentRevision {
+		s.mu.Unlock()
+		return outcome{err: protocol.Err("INTENT_SUPERSEDED", "discarded before device dispatch")}
+	}
 	if !ok || x.route.Local || f.Target != "service" || f.Service != x.grant.Service || f.ExpectedSource != nil && *f.ExpectedSource != src || !s.executionMemberLocked(x, f.Action) {
 		return deny()
 	}

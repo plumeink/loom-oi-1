@@ -294,6 +294,9 @@ func (h *Host) executionRequest(ctx context.Context, p *connection, w *worker, f
 		return deny()
 	}
 	target, ok := r.Targets[f.Action]
+	if integer(f.Input["intent_revision"]) < g.IntentRevision {
+		return workerError(f.CallID, "INTENT_SUPERSEDED", "discarded before device dispatch")
+	}
 	if !ok || f.Target != "service" || f.ParentCallID != "" || f.Service != g.Service || !slices.Contains(g.Actions, f.Action) ||
 		f.ExpectedSource != nil && *f.ExpectedSource != target || f.ExpectedRevision != "" || f.Input["operation_id"] != g.OperationID ||
 		f.Input["surface_id"] != g.SurfaceID || integer(f.Input["intent_revision"]) != g.IntentRevision || integer(f.Input["controller_generation"]) != g.ControllerGeneration {

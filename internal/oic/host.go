@@ -632,18 +632,32 @@ func (h *Host) invoke(ctx context.Context, f protocol.Frame, formats []string) p
 		h.mu.Unlock()
 		return workerError(f.CallID, "APP_UNAVAILABLE", "App is not ready")
 	}
-	if a.delegatedBy != "" {
+	var guard *worker
+	f.Context.Scope = nil
+	if a.delegatedBy != "" || (a.spec.definition.Service != nil && len(a.publications) > 0 && !slices.Contains(a.spec.definition.Service.Actions, f.Action)) {
 		manager := h.apps[a.delegatedBy]
+		if a.delegatedBy == "" {
+			manager = a
+		}
 		var pub protocol.Publication
 		if manager != nil && statusOf(manager).Ready {
 			pub = manager.publications[f.Context.VMCPID]
 		}
-		if pub.ID == "" || pub.Revision != f.Context.BindingRevision || !slices.ContainsFunc(pub.Members, func(m protocol.PublishedMember) bool { return m.App == f.App && m.Action == f.Action }) {
+		index := slices.IndexFunc(pub.Members, func(m protocol.PublishedMember) bool { return m.App == f.App && m.Action == f.Action })
+		if pub.ID == "" || pub.Revision != f.Context.BindingRevision || index < 0 {
 			h.mu.Unlock()
 			return workerError(f.CallID, "BINDING_CHANGED", "this instance requires its current managed publication")
 		}
 		f.Context.AccessIdentity = "managed:" + hashValue([]string{pub.ID, pub.Revision}) + ":" + f.Context.AccessIdentity
-		f.Context.BindingRevision = ""
+		if member := pub.Members[index]; member.ScopeProtocol != "" {
+			guard = manager.workers["root"]
+			if guard == nil || !guard.handlers["acquire_scope"] || !guard.handlers["release_scope"] || !h.actionReadyLocked(member) {
+				h.mu.Unlock()
+				return workerError(f.CallID, "BINDING_CHANGED", "managed scope unavailable")
+			}
+		} else if a.delegatedBy != "" {
+			f.Context.BindingRevision = ""
+		}
 	}
 	old := h.calls[f.CallID]
 	if old != nil && (old.fingerprint != fingerprint || old.app != a || old.origin != nil && (origin(ctx) == nil || origin(ctx).profile.key() != old.origin.profile.key()) || old.origin == nil && origin(ctx) != nil) {
@@ -726,7 +740,12 @@ func (h *Host) invoke(ctx context.Context, f protocol.Frame, formats []string) p
 	} else if !acceptWorkspace(a.workspace, f.Context) {
 		r.result = workerError(f.CallID, "WORKSPACE_MISMATCH", "workspace binding no longer matches the loaded App")
 	} else {
-		r.result = w.call(callCtx, protocol.Frame{Type: "invoke", CallID: f.CallID, Handler: action.Handler, Input: bound, Context: f.Context})
+		request := protocol.Frame{Type: "invoke", CallID: f.CallID, Handler: action.Handler, Input: bound, Context: f.Context}
+		if guard != nil {
+			r.result = scopedCall(callCtx, guard, w, request, f.App, f.Action)
+		} else {
+			r.result = w.call(callCtx, request)
+		}
 		if r.result.Type == "result" {
 			if err := protocol.ValidateResult(action.ResultFormat, r.result); err != nil {
 				var pe *protocol.Error

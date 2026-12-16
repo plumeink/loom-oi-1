@@ -117,7 +117,7 @@ func serve(input io.Reader, output, diagnostics io.Writer) error {
 				return err
 			}
 			send(fs.Object{"type": "ready", "protocol": 1, "handlers": contract.Handlers,
-				"result_formats": []string{"json", "content.v1"}, "config": fs.Object{"workspace_role": "files"}})
+				"result_formats": []string{"json", "content.v1"}, "config": fs.Object{"workspace_role": "files", "scope_protocol": "loom.directory.v1"}})
 			continue
 		}
 		if id == "" || len(id) > 4096 {
@@ -132,7 +132,7 @@ func serve(input io.Reader, output, diagnostics io.Writer) error {
 			callsMu.Unlock()
 			continue
 		}
-		if kind != "invoke" {
+		if kind != "invoke" && kind != "validate_scope" {
 			reject(id, "INVALID_ARGUMENT", "expected invoke or cancel")
 			continue
 		}
@@ -147,6 +147,14 @@ func serve(input io.Reader, output, diagnostics io.Writer) error {
 		vmcp, _ := scope["vmcp_id"].(string)
 		if identity == "" || vmcp == "" || args == nil {
 			reject(id, "INVALID_ARGUMENT", "trusted context and input object required", handler)
+			continue
+		}
+		if kind == "validate_scope" {
+			if e := svc.ValidateScope(handler, args); e != nil {
+				reject(id, e.Code, e.Message, handler)
+			} else {
+				send(fs.Object{"type": "result", "call_id": id, "result": fs.Object{"valid": true}})
+			}
 			continue
 		}
 		signature, _ := json.Marshal([]any{handler, args, scope})
@@ -167,13 +175,21 @@ func serve(input io.Reader, output, diagnostics io.Writer) error {
 		calls[id] = pending{string(signature), cancel}
 		callsMu.Unlock()
 		q := fs.Request{ID: id, Handler: handler, Identity: identity, VMCP: vmcp, Input: args}
+		execution, scoped := scope["scope"]
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer cancel()
 			defer func() { callsMu.Lock(); delete(calls, q.ID); callsMu.Unlock() }()
 			started := time.Now()
-			result, e := svc.Call(ctx, q)
+			var result fs.Object
+			var e *fs.Failure
+			if scoped {
+				handle, _ := execution.(map[string]any)
+				result, e = svc.ScopedCall(ctx, q, handle)
+			} else {
+				result, e = svc.Call(ctx, q)
+			}
 			frame := fs.Object{"type": "result", "call_id": q.ID, "result": result}
 			if e != nil {
 				frame = fs.Object{"type": "error", "call_id": q.ID, "error": e}

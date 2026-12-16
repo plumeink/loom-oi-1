@@ -3,6 +3,7 @@ package filesystem
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -178,6 +179,58 @@ func (s *Service) FrameLimit() int { return s.limits["max_result_frame_bytes"] }
 type Request struct {
 	ID, Handler, Identity, VMCP string
 	Input                       Object
+}
+
+func (s *Service) ValidateScope(handler string, input Object) *Failure {
+	schema := s.schemas[handler]
+	if schema == nil || handler == "config" || schema.Validate(input) != nil {
+		return fail("INVALID_ARGUMENT", "invalid scoped file operation")
+	}
+	if (handler == "write_file" || handler == "edit_file") && s.readonly {
+		return fail("READ_ONLY", "this instance is read-only")
+	}
+	path := str(input, "path", ".")
+	if !filepath.IsLocal(path) {
+		return fail("PATH_OUTSIDE_ROOT", "use a relative path inside this directory")
+	}
+	_, e := s.path(path)
+	return e
+}
+
+// ScopedCall never changes the worker's root or the process working directory.
+// The owner keeps the specific binding pinned until the handle closes.
+func (s *Service) ScopedCall(ctx context.Context, q Request, scope Object) (Object, *Failure) {
+	dir, token := str(scope, "directory", ""), str(scope, "binding", "")
+	deny := fail("DIRECTORY_CHANGED", "request a fresh workspace binding")
+	if len(dir) != 36 || !strings.HasPrefix(dir, "dir_") || len(token) != 64 || !strings.HasPrefix(q.Identity, "managed:") {
+		return nil, deny
+	}
+	if _, err := hex.DecodeString(dir[4:]); err != nil {
+		return nil, deny
+	}
+	if _, err := hex.DecodeString(token); err != nil {
+		return nil, deny
+	}
+	if path := str(q.Input, "path", "."); !filepath.IsLocal(path) {
+		return nil, fail("PATH_OUTSIDE_ROOT", "use a relative path inside this directory")
+	}
+	info, err := s.Root.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, deny
+	}
+	root, err := s.Root.OpenRoot(dir)
+	if err != nil {
+		return nil, deny
+	}
+	defer root.Close()
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, deny
+	}
+	effective := *s
+	effective.Root = root
+	q.Identity += ":" + token
+	return effective.Call(ctx, q)
 }
 
 func (s *Service) Call(ctx context.Context, q Request) (result Object, failure *Failure) {

@@ -13,13 +13,16 @@ impl Drop for Worker {
 }
 impl Worker {
     fn start(state: &TempDir) -> Result<Self> {
+        Self::with_config(json!({"state_dir":state.path()}))
+    }
+    fn with_config(config: Value) -> Result<Self> {
         let mut p = Command::new(env!("CARGO_BIN_EXE_loom-code-mode"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
         let r = BufReader::new(p.stdout.take().unwrap());
         let mut w = Worker(p, r);
-        w.send(json!({"type":"start","protocol":1,"config":{"state_dir":state.path()}}))?;
+        w.send(json!({"type":"start","protocol":1,"config":config}))?;
         assert_eq!(w.read()?["type"], "ready");
         Ok(w)
     }
@@ -39,6 +42,81 @@ impl Worker {
     fn ack(&mut self, f: &Value, result: Value) -> Result<()> {
         self.send(json!({"type":"result","call_id":f["call_id"],"result":result}))
     }
+}
+
+#[test]
+fn personal_programs_require_a_working_revision_and_no_dependencies() -> Result<()> {
+    let state = tempfile::tempdir()?;
+    let mut w = Worker::with_config(json!({"state_dir":state.path(),"pure_library":true}))?;
+    let code = "return {square=(input.x*input.x)/1}";
+    let draft = json!({"id":"square","code":code,"description":"multiply"});
+    for (key, name, args) in [
+        ("temp", "execute", json!({"code":code})),
+        ("device", "start_program", json!({})),
+        (
+            "external",
+            "save_program",
+            json!({"id":"square","code":code,"description":"x","dependencies":{"local":{}}}),
+        ),
+    ] {
+        assert_eq!(w.ask(key, name, args)?["type"], "error");
+    }
+    let rev = w.ask("save", "save_program", draft)?["result"]["revision"].clone();
+    assert!(rev.is_string());
+    let pin = json!({"id":"square","revision":rev});
+    let input = json!({"id":"square","revision":rev,"input":{"x":3}});
+    assert_eq!(
+        w.ask("missing", "test_program", input.clone())?["type"],
+        "error"
+    );
+    assert_eq!(
+        w.ask("oops", "publish_program", pin.clone())?["type"],
+        "error"
+    );
+    let check = json!({"id":"square","revision":rev,"input":{"x":2},"expected":{"square":4}});
+    assert_eq!(
+        w.ask("pass", "test_program", check)?["result"]["passed"],
+        true
+    );
+    let reg = w.ask("reg", "publish_program", pin)?;
+    w.ack(&reg, json!({"registered":true,"published":false}))?;
+    let activation = w.read()?;
+    assert_eq!(activation["result"]["active"], true);
+    assert_eq!(activation["result"]["scope"], "personal");
+    assert_eq!(
+        w.ask("run", "run_program", input.clone())?["result"]["result"]["square"],
+        9.0
+    );
+    w.send(
+        json!({"type":"invoke","handler":"run_program","call_id":"other","input":input,
+        "context":{"access_identity":"somebody-else"}}),
+    )?;
+    assert_eq!(w.read()?["type"], "error");
+    w.send(
+        json!({"type":"invoke","handler":"square","call_id":"other-direct","input":{"x":3},
+        "context":{"access_identity":"somebody-else","action_revision":rev}}),
+    )?;
+    assert_eq!(w.read()?["type"], "error");
+    for (program, code) in [
+        ("limited", "while true do end"),
+        ("no_child", "return tools.call('read',input)"),
+        ("no_file", "return {file=io.open('x')}"),
+        ("no_loader", "return require('loader')"),
+        ("typed", "return 3"),
+    ] {
+        let draft = json!({"id":program,"code":code,"description":"x"});
+        let saved = w.ask(&format!("save-{program}"), "save_program", draft)?;
+        let revision = &saved["result"]["revision"];
+        assert!(revision.is_string());
+        let args = json!({"id":program,"revision":revision,"input":{},"expected":{}});
+        assert_eq!(w.ask(program, "test_program", args)?["type"], "error");
+        let pin = json!({"id":program,"revision":revision});
+        assert_eq!(
+            w.ask(&format!("publish-{program}"), "publish_program", pin)?["type"],
+            "error"
+        );
+    }
+    Ok(())
 }
 fn draft(code: &str) -> Value {
     json!({"id":"pair","code":code,"description":"test","schema":{"input":{"type":"object"},"output":{}}})

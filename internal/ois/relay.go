@@ -16,15 +16,16 @@ import (
 // crosses the ownership boundary. Never write the bearer into a job.
 type relayGrantKey struct{}
 type relayScope struct {
-	Origin      *appOrigin `json:"origin,omitempty"`
-	Delegated   bool       `json:"delegated,omitempty"`
-	MCP         *mcpWork   `json:"mcp,omitempty"`
-	Paired      bool       `json:"paired"`
-	Secure      bool       `json:"secure"`
-	MCPIdentity string     `json:"mcp_identity,omitempty"`
-	Environment string     `json:"environment"`
-	Access      Access     `json:"access"`
-	Host        string     `json:"host"`
+	Execution   *executionCall `json:"execution,omitempty"`
+	Origin      *appOrigin     `json:"origin,omitempty"`
+	Delegated   bool           `json:"delegated,omitempty"`
+	MCP         *mcpWork       `json:"mcp,omitempty"`
+	Paired      bool           `json:"paired"`
+	Secure      bool           `json:"secure"`
+	MCPIdentity string         `json:"mcp_identity,omitempty"`
+	Environment string         `json:"environment"`
+	Access      Access         `json:"access"`
+	Host        string         `json:"host"`
 }
 
 func (s *Server) relay(ctx context.Context, req execRequest, scope relayScope, bearer string) (string, outcome) {
@@ -40,7 +41,15 @@ func (s *Server) relay(ctx context.Context, req execRequest, scope relayScope, b
 		s.mu.RUnlock()
 		return reject("UNAVAILABLE", "cannot reserve a delivery")
 	}
-	key, err := s.queueLocal(ctx, tx, localJob{Relay: &scope, Request: req}, secretDigest(bearer), id)
+	principal := secretDigest(bearer)
+	if digest, _ := ctx.Value(relayGrantKey{}).(string); digest != "" {
+		principal = digest
+		scope.Paired = true
+	}
+	if call, ok := ctx.Value(executionKey{}).(executionCall); ok {
+		scope.Execution = &call
+	}
+	key, err := s.queueLocal(ctx, tx, localJob{Relay: &scope, Request: req}, principal, id)
 	s.mu.RUnlock()
 	if err != nil {
 		tx.Rollback()
@@ -49,15 +58,21 @@ func (s *Server) relay(ctx context.Context, req execRequest, scope relayScope, b
 	if err = tx.Commit(); err != nil {
 		return reject("CALL_RESULT_UNKNOWN", "request commit unconfirmed")
 	}
+	if scope.Execution != nil {
+		return s.awaitRelayInterval(ctx, key, id, 4*time.Millisecond)
+	}
 	return s.awaitRelay(ctx, key, id)
 }
 
 func (s *Server) awaitRelay(ctx context.Context, key, id string) (string, outcome) {
+	return s.awaitRelayInterval(ctx, key, id, 20*time.Millisecond)
+}
+func (s *Server) awaitRelayInterval(ctx context.Context, key, id string, interval time.Duration) (string, outcome) {
 	store := s.native.store
 	for ctx.Err() == nil {
 		receipt, err := store.LocalResponse(ctx, key)
 		if errors.Is(err, sql.ErrNoRows) {
-			pause(ctx, 20*time.Millisecond)
+			pause(ctx, interval)
 			continue
 		}
 		if err != nil {
@@ -113,6 +128,9 @@ func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob)
 	ctx = context.WithValue(ctx, nativeCommandKey{}, w)
 	if scope.Delegated {
 		ctx = context.WithValue(ctx, localMemberKey{}, true)
+	}
+	if scope.Execution != nil {
+		ctx = context.WithValue(ctx, executionKey{}, *scope.Execution)
 	}
 	if scope.MCP != nil {
 		tracked, stop := s.watchMCP(ctx, *scope.MCP)

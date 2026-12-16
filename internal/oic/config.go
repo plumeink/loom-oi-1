@@ -55,10 +55,11 @@ type AppDefinition struct {
 // WorkspacePackage opts an installed App into Host-managed instances.
 // Only the listed actions are exported. The Host owns the root setting.
 type WorkspacePackage struct {
-	RootField string   `yaml:"root_field" json:"root_field"`
-	Role      string   `yaml:"role" json:"role,omitempty"`
-	Version   string   `yaml:"version" json:"version,omitempty"`
-	Actions   []string `yaml:"actions" json:"actions"`
+	ScopeProtocol string   `yaml:"scope_protocol,omitempty" json:"scope_protocol,omitempty"`
+	RootField     string   `yaml:"root_field" json:"root_field"`
+	Role          string   `yaml:"role" json:"role,omitempty"`
+	Version       string   `yaml:"version" json:"version,omitempty"`
+	Actions       []string `yaml:"actions" json:"actions"`
 }
 
 type EventDefinition struct {

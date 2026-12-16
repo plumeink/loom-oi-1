@@ -302,7 +302,13 @@ func (h *Host) updatePublication(ctx context.Context, a *loadedApp, app, owner s
 		names := map[string]bool{}
 		for _, m := range pub.Members {
 			child := h.device.Instances[m.App]
-			if !projectID.MatchString(m.Name) || names[m.Name] || child.Owner != owner || !allowed(child.Package) || !h.actionReadyLocked(m) {
+			// A manager may contribute its own execution-only actions, never
+			// a member of its administrative Service.
+			owned := child.Owner == owner && allowed(child.Package)
+			if m.App == app {
+				owned = m.ScopeProtocol == "" && a.spec.definition.Service != nil && !slices.Contains(a.spec.definition.Service.Actions, m.Action)
+			}
+			if !projectID.MatchString(m.Name) || names[m.Name] || !owned || !h.actionReadyLocked(m) {
 				h.mu.Unlock()
 				return workerError(f.CallID, "ACCESS_DENIED", "publication requires distinct local members owned by the caller")
 			}
@@ -326,6 +332,12 @@ func (h *Host) actionReadyLocked(m protocol.PublishedMember) bool {
 	child := h.apps[m.App]
 	if child == nil || child.instanceID != m.App || !statusOf(child).Ready {
 		return false
+	}
+	if m.ScopeProtocol != "" {
+		w := child.workers[child.spec.actionRuntime[m.Action]]
+		if w == nil || w.scopeProtocol != m.ScopeProtocol {
+			return false
+		}
 	}
 	_, ok := child.spec.definition.Actions[m.Action]
 	return ok || child.dynamic[m.Action].Name != ""
