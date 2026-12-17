@@ -1,9 +1,12 @@
 """Protocol v2 event subscriber on the v1 JSON Lines transport."""
 
 import json
+import sqlite3
 import sys
 import threading
 import uuid
+from contextlib import closing
+from pathlib import Path
 from queue import Empty, Full, Queue
 
 from rule_engine import ACTIONS, FAILURES, Rules, check, public_error
@@ -12,6 +15,17 @@ from rule_engine import ACTIONS, FAILURES, Rules, check, public_error
 def run():
     first = json.loads(sys.stdin.readline())
     check(first["type"] == "start" and first["protocol"] == 1)
+    # One executor owns this ledger, including while there is no RPC in flight.
+    # A process exit releases the OS lock. Never transfer by copying a live DB.
+    path = Path(first["config"]["db"])
+    check(path.is_absolute())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(str(path) + ".owner", timeout=0)) as lease:
+        lease.execute("BEGIN EXCLUSIVE")
+        serve(first)
+
+
+def serve(first):
     requests = Queue(maxsize=128)
     stop = threading.Event()
     send_lock = threading.Lock()

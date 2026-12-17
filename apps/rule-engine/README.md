@@ -4,19 +4,21 @@
 
 ## 本地验收
 
-在 loom-oi 根目录执行下列 PowerShell 命令。Go 联验用临时数据库和进程内 Redis 测试服务器。[测试助手](integration/life.py)在本机启动独立的 Chat 和 One。OIS、OIC、官方 Chat 适配器、Code Mode、规则引擎和受信收件适配器均为实际程序。模拟的是两位用户发出的聊天请求。无需接通外部模型或其他真实账号。
+在 loom-oi 根目录执行下列 PowerShell 命令。Go 联验用临时数据库和进程内 Redis 测试服务器。[测试助手](integration/life.py)启动本机 Chat、One、RA 和脚本模型。OIS、OIC、官方 Chat 适配器、Code Mode、规则引擎和受信收件适配器均为实际程序。无需接通外部模型或真实账号。Python 的推理用例另需同级 loom-oi-apps 及 model-use 的 jsonschema 依赖，缺少时会标明跳过。
 
 ```powershell
 python -B -m unittest discover -s apps/rule-engine/tests -v
 cargo build --locked --manifest-path apps/code-mode/Cargo.toml
 cargo build --locked --manifest-path ../loom-one/Cargo.toml
+cargo build --locked --manifest-path ../loom-remote-agent/Cargo.toml --bin loom-harness
 $env:LOOM_TEST_CODE_MODE = (Resolve-Path apps/code-mode/target/debug/loom-code-mode.exe).Path
 $env:LOOM_TEST_ONE = (Resolve-Path ../loom-one/target/debug/loom-one.exe).Path
+$env:LOOM_TEST_RA = (Resolve-Path ../loom-remote-agent/target/debug/loom-harness.exe).Path
 $env:LOOM_TEST_CHAT_ROOT = (Resolve-Path ../loom-chat).Path
 go test ./apps/rule-engine/integration -count=1 -v
 ```
 
-[集成测试](integration/worker_test.go)保存并发布 Lua 程序，预演普通回复，订阅指定来源，Hansion 先发无关消息，再引用原问题并重试一次。验收核对事件位置、原消息、决定键和 One 的持久化收件回执。同号重试只得到原回执，未经授权的用途被拒绝。另有乱序、补读重叠、重启、撤销、共享订阅、证据缺失和交付结果未知的独立测试。
+[集成测试](integration/worker_test.go)保存并发布 Lua 程序，先等没有新消息时的一次到期复查，再让 Hansion 发无关消息、引用原问题并重试一次。本机代理故意丢掉两次 One 已收件的响应，规则引擎按原决定号回查。验收核对两个私人回合的完成状态、决定键、实际 RA 运行号、One 的 time.query 工具调用号和主对话零消息。同号重试只得到原回执，未经授权的用途被拒绝。
 
 ## 配置
 
@@ -45,11 +47,21 @@ app_config:
 
 1. 用 `list_rules` 查重。按[规则示例](../../docs/spec/reference/rule-engine.md#actions)写入，`handler.revision` 用真实发布回执替换。也可用 `{"builtin":"reply","revision":"1"}`，在 `params.required_terms` 给出需要同时出现的词。先用 `preview_rule` 在样本上检查。调用 `apply_rule` 保存配置，`get_rule.state=active` 表示订阅、当前目录及历史核对已成功建立。变更使用新请求号并带读到的整数修订。暂停时提交完整配置并设 `enabled=false`。删除用 `remove_rule`。
 2. 接收 `message_id`、`scope_id`、`position` 定位字段。事件落盘后确认，乱序时等待前序位置。每隔约三秒按 `get_message` 和 `read_history` 从提问位置补读，缺少权限、材料不可读或历史断档时报告缺口。处理前核对来源、作者的完整 ActorRef 及被回复的消息。缺少正文时进入等待，`params.wait_ms` 默认五分钟，允许一秒到一天。到期只报告证据不足。
-3. 已获准的 Lua 接收 `input.event` 和 `input.params`，仅返回 `effect` 和 `reason`。规则可允许 `ignore`、`wait`、`observe` 和 `call_agent`。引擎自行生成决定键，按目的、接收视图、消息和固定目标去重。只向配置的目标发送 `occasion_key` 及携带原消息定位和目的引用的 `content`。用 `list_decisions` 查询证据、版本和回执。收到 `delivery_id` 才记作已交付，丢失回执后保持 `unknown`，不会自动补发。
-4. 本版本仅支持 `reuse` 预演、字段判断和纯 Lua。未接入付费推理、跨 Host 的决定接管和 RA 交付结果对账。
+3. 已获准的 Lua 接收 `input.event` 和 `input.params`，仅返回 `effect` 和 `reason`。规则可允许 `ignore`、`wait`、`observe` 和 `call_agent`。可选 `params.mention` 使用完整 ActorRef 匹配 Chat 的 mentions。引擎按目的、接收视图、消息和固定目标去重。只向配置目标发送 `occasion_key` 和带有原消息定位、目的及可选复查时刻的 `content`。
+4. 可选 `params.review_due_ms` 是 UTC 毫秒时间戳。即使未收到事件，到了该时刻也要先从原问题补到可见页尾。有断档、待处理输入或待核材料时不据此提醒。未核实答复时，允许唤醒的规则只请求一次私人复查。One 在实际交给 RA 前再次查历史。此后若确认迟到的答复，沿同一目的保留独立证据和回执。
+   同一条规则换问题、作者、指定收件人、来源、目的或目标服务时，按新条件重新检查历史。旧决定和回执留在原修订下，不再充当新问题的答复。只调整复查时间时保留已核实的来信，撤销不再需要的旧复查。多条规则共用一次复查时，最后一条规则停止后才撤销。
+5. 用 `list_decisions` 查看证据、修订、`status`、`receipt` 及 `reconciliation`。交付回执丢失时按原键查询。只有受信入口明确返回 `absent`、从未确认收件且授权和材料仍有效，才允许同键再试，总计至多四次。目标绑定改变时停止派发。暂停或移除最后一个使用该决定的规则会持久登记撤销，原入口确认后方可标为已撤销。看 `pending_confirmation` 可识别仍待核对的工作。
+
+## 核证和重算
+
+普通字段和纯 Lua 不需要模型。仅当已有判断返回 `observe` 且显式配置 `spec.signal` 时才考虑受限推理。示例使用 `signal={"service":"signals","action":"evaluate_signal","model_ref":"small","revision":"r1"}` 和 `budget.max_model_calls_per_event=1`。在应用配置 `signals` 列表为该项追加固定的 `channel`、`app=model-use`、与规则一致的 `source` 及 `purpose_ref`、判断问题 `question`、授权编号 `grant_id`、截止时间 `expires_ms`、总次数 `max_live_calls` 与 `max_preview_calls`。两个上限独立，未配置时为零。由管理员为原提供方配置与 `rule_engine.material(msg)` 一致的文本材料引用、读取期限和使用范围。该函数按完整来源、消息、作者、回复关系和正文版本生成引用。引擎不把任意消息正文直接交给模型。必须同时获准调用同一提供方的 `evaluate_signal` 和 `get_operation`。
+
+先持久预留一次调用，模型答复只能为 yes、no 或证据不足。核验模型、修订和证据索引，超时或重启只按原 `request_id` 查原操作。结果不明保留待核。正式用量可从 `list_decisions.inference` 查回。预演默认 `reuse`。需重算时由管理员明确配置 `allow_recompute=true`，调用 `preview_rule` 时提供 `mode=recompute` 和独立的 `request_id`。重算按现有权限重读原材料，不产生交付决定。
 
 ## 接入 One
 
 将 [one-attention](attention/app.yaml) 部署到 One 所在的受信主机，仅把 `one.call_agent` 的独立消费凭据 `RULE_ATTENTION` 配给规则实例。禁止将此入口直接给模型或通用工具。将独立的 `ONE_ATTENTION_TOKEN` 写入本机受保护的 `attention.token` 文件，至少 32 个随机 ASCII 字符，且与 OIS 凭据、Chat 凭据分开。端口设为 One 当前的监听端口。One 另需为本次目的配置 `ONE_ATTENTION_JSON`，如 `{"v7":{"receiver":"alice","scope":"scope-api"}}`，以及 `ONE_CHAT_URL`、`ONE_CHAT_TOKEN` 和对应的 `ONE_ISSUER`。
 
-适配器仅调用同机 `POST /internal/attention`。One 按注册用途限制范围，以配置的接收人回查原消息。持久收件回执只证明 One 已接收本次决定，后续 RA 执行须另行核对。
+同一受限 Service 发布 `call_agent`、`get_attention` 和 `revoke_attention`，分别调用同机 `POST /internal/attention`、`/internal/attention/status` 和 `/internal/attention/revoke`。使用到期复查时在 One 的对应目的下增加 `question`（原提问消息 ID）和 `author`（预期答复者的完整 issuer 与 subject）。`delivery_id` 只确认收件。`receipt.state=completed` 表示 RA 已处理，`receipt.ra` 提供运行、投递和事件编号。工具结果只给出受信回执引用。混合输入不将整轮工具归因于某一条决定。外发、对方收到和履约仍需相应的独立证据。
+
+Worker 在整个生命周期独占与数据库同目录的 .owner 文件。换进程时先停原实例，保留同一账本、逻辑管理身份及受信 Service 绑定。新进程从持久游标、待办和原决定继续。并发占用和身份变更会被拒绝。此互斥只覆盖同一可锁定文件，不能防止独立复制的两个站同时写入。跨站切换须由部署侧先隔离旧执行者，当前联验不证明跨机故障自动接手。旧版没有派发记录的决定不推断新增重试或撤销权。

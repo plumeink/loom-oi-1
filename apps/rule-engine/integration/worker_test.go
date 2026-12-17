@@ -26,11 +26,12 @@ type obj = map[string]any
 func TestHansion(t *testing.T) {
 	binary := os.Getenv("LOOM_TEST_CODE_MODE")
 	one, chatRoot := os.Getenv("LOOM_TEST_ONE"), os.Getenv("LOOM_TEST_CHAT_ROOT")
-	if binary == "" || one == "" || chatRoot == "" {
-		t.Skip("set LOOM_TEST_CODE_MODE, LOOM_TEST_ONE and LOOM_TEST_CHAT_ROOT to absolute paths")
+	ra := os.Getenv("LOOM_TEST_RA")
+	if binary == "" || one == "" || chatRoot == "" || ra == "" {
+		t.Skip("set LOOM_TEST_CODE_MODE, LOOM_TEST_ONE, LOOM_TEST_RA and LOOM_TEST_CHAT_ROOT to absolute paths")
 	}
 	root := t.TempDir()
-	life := exec.Command("python", "-B", "-X", "utf8", "life.py", root, chatRoot, one)
+	life := exec.Command("python", "-B", "-X", "utf8", "life.py", root, chatRoot, one, ra)
 	out, err := life.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +88,7 @@ func TestHansion(t *testing.T) {
 	}
 	chat := svc("loom-chat", "get_message", "read_history")
 	chat["access"] = obj{"credential_env": "CHAT_READ"}
-	target := svc("one-attention", "call_agent")
+	target := svc("one-attention", "call_agent", "get_attention", "revoke_attention")
 	target["access"] = obj{"credential_env": "RULE_ATTENTION"}
 	chat["events"] = []obj{{"name": "message_received", "source": obj{"channel": "host", "app": "loom-chat", "event": "message_received"}}}
 	config := obj{"version": 1, "server": obj{"listen": "127.0.0.1:0", "request_timeout_ms": 8000},
@@ -181,7 +182,7 @@ func TestHansion(t *testing.T) {
 	call("author", "publish_program", obj{"id": "api-reply-check", "revision": revision})
 	author := obj{"issuer": "chat.local", "subject": "hansion"}
 	spec := obj{"rule_id": "reply", "purpose_ref": "v7", "source": source, "enabled": true,
-		"params":  obj{"author": author, "reply_to": question["message_id"]},
+		"params":  obj{"author": author, "reply_to": question["message_id"], "review_due_ms": time.Now().UnixMilli() - 1},
 		"handler": obj{"service": "checks", "action": "api-reply-check", "revision": revision},
 		"target":  obj{"service": "one", "action": "call_agent"}, "effects": []string{"observe", "ignore", "wait", "call_agent"}}
 	call("rules", "apply_rule", obj{"spec": spec, "request_id": "once"})
@@ -195,19 +196,37 @@ func TestHansion(t *testing.T) {
 	if preview["items"].([]any)[0].(obj)["effect"] != "observe" {
 		t.Fatal(preview)
 	}
+	// No new chat event. A checked tail should trigger one private review.
+	deadline := time.Now().Add(28 * time.Second)
+	for {
+		result := call("rules", "list_decisions", obj{"rule_id": "reply"})
+		items := result["items"].([]any)
+		if len(items) == 1 {
+			prior := items[0].(obj)
+			ack, _ := prior["receipt"].(obj)
+			if ack["state"] == "completed" && prior["evidence"].(obj)["message_id"] == question["message_id"] {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("review: %v %v", result, call("rules", "get_rule", obj{"rule_id": "reply"}))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	if _, err := next.Write([]byte("send\n")); err != nil {
 		t.Fatal(err)
 	}
 	answer := receive()
 	var delivered obj
-	deadline := time.Now().Add(10 * time.Second)
+	deadline = time.Now().Add(28 * time.Second)
 	for {
 		result := call("rules", "list_decisions", obj{"rule_id": "reply"})
 		items := result["items"].([]any)
 		state = call("rules", "get_rule", obj{"rule_id": "reply"})
 		for _, raw := range items {
 			item := raw.(obj)
-			if item["status"] == "delivered" && item["evidence"].(obj)["message_id"] == answer["message_id"] {
+			ack, _ := item["receipt"].(obj)
+			if item["status"] == "delivered" && ack["state"] == "completed" && item["evidence"].(obj)["message_id"] == answer["message_id"] {
 				delivered = item
 			}
 		}
@@ -226,6 +245,11 @@ func TestHansion(t *testing.T) {
 	receipt := receive()
 	if delivered["decision_id"] != receipt["decision_id"] || delivered["receipt"].(obj)["delivery_id"] != receipt["delivery_id"] {
 		t.Fatal("receipt mismatch")
+	}
+	ack := delivered["receipt"].(obj)
+	tools := ack["tools"].([]any)
+	if ack["ra"].(obj)["run_id"] != receipt["run_id"] || len(tools) != 1 || tools[0].(obj)["call_id"] != receipt["call_id"] || tools[0].(obj)["tool"] != "time.query" {
+		t.Fatalf("RA or host receipt mismatch: %v", ack)
 	}
 	if res := call("rules", "list_rules", obj{}); len(res["items"].([]any)) != 1 {
 		t.Fatal(res)

@@ -1,6 +1,6 @@
 # 规则引擎 OIApp
 
-**运行范围。** [规则引擎](../../../apps/rule-engine/README.md)是 OIC 托管的普通 v2 应用。六项 Action、持续订阅、历史补读、内置字段判断、固定修订的纯 Lua 判断与交付去重已有[本地联验](../../../apps/rule-engine/integration/worker_test.go)。联验从独立 Chat 服务经官方适配器进入 OIC，最终由 One 再查消息并返回持久回执。下文涉及付费推理、跨 Host 接手和 RA 收件对账的部分仍为目标契约。只需把事件参数转给已有 Action 时，可直接使用 [OIS 订阅绑定](../architecture/host-events.md#action-binding)。
+**运行范围。** [规则引擎](../../../apps/rule-engine/README.md)是 OIC 托管的普通 v2 应用。[本地联验](../../../apps/rule-engine/integration/worker_test.go)覆盖从独立 Chat 服务经官方适配器、OIC、Lua 到 One、RA 和私人工具回执。包括无事件复查、迟到补读和撤销。受限推理支持已登记文本材料与独立的重算预算，使用本机脚本供应端验证。真实付费模型、跨 Host 独立站点执行权转移和完整多媒体取证仍为目标契约。只需把事件参数转给已有 Action 时，可直接使用 [OIS 订阅绑定](../architecture/host-events.md#action-binding)。
 
 [协作目标](../../goal-shaping/current/host-events/design.md#rule-engine) · [Chat 来源](https://github.com/wyw-ai/loom-chat/blob/main/docs/spec/reference/actions.md#actions) · [验收](../goals/host-events.md#hansion-reply)
 
@@ -15,7 +15,7 @@
 | `list_rules(query?, source?, state?, cursor?)` | 按名称、来源或状态查已有规则。返回 ID、目的、配置修订、实际状态和上次处理概况。先查再改，避免重复建规则。 |
 | `get_rule(rule_id)` | 取当前配置、实际生效修订、来源与方法绑定、可用预算、订阅起点与连续进度、等待、缺口和最近错误。可以区分“已保存”“正在接收”“暂停”和“缺少授权或依赖”。 |
 | `apply_rule(spec, expected_revision?, request_id)` | 提交完整配置。首次按 `spec.rule_id` 创建，已有规则须带读到的修订。改变 `enabled` 暂停或恢复。返回新修订、实际状态和覆盖边界。 |
-| `preview_rule(rule, samples, mode?)` | 传候选配置或 `{rule_id, revision}` 以及有限的获准历史引用或模拟输入。逐样本返回是否会进入、拟用版本、证据、缺口、拟议意图及成本。默认复用已有结果，显式重算须另核权限和预算。 |
+| `preview_rule(rule, samples, mode?, request_id?)` | 传候选配置或 `{rule_id, revision}` 以及有限的获准历史引用或模拟输入。逐样本返回拟用版本、证据、拟议意图及成本。默认复用已有结果，显式重算须提供独立请求号，另核权限和预算。 |
 | `list_decisions(rule_id?, event_ref?, cursor?, limit?)` | 按规则或原事件追查判断。返回可见的来源与证据引用、规则和程序修订、执行引用、理由、等待或投递状态、决定键和实际回执。保留期外或只保留汇总的区间明确说明。 |
 | `remove_rule(rule_id, expected_revision, request_id)` | 撤销该规则，返回停止位置、已释放的资源和待核对的在途请求。按保留期留存判断依据和回执。重复请求能查回原结果。 |
 

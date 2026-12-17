@@ -11,3 +11,19 @@ actions:
         occasion_key: {type: string, minLength: 64, maxLength: 64}
         content: {type: string, maxLength: 4096}
       additionalProperties: false
+  get_attention:
+    description: Read the durable notice, verified RA processing state and limited host receipt references
+    input_schema:
+      type: object
+      required: [occasion_key]
+      properties:
+        occasion_key: {type: string, minLength: 64, maxLength: 64}
+      additionalProperties: false
+  revoke_attention:
+    description: Fence further admission and request cancellation of an unshared active run
+    input_schema:
+      type: object
+      required: [occasion_key]
+      properties:
+        occasion_key: {type: string, minLength: 64, maxLength: 64}
+      additionalProperties: false

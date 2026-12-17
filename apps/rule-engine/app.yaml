@@ -39,6 +39,7 @@ actions:
         rule: {type: object}
         samples: {type: array, items: {type: object}}
         mode: {type: string}
+        request_id: {type: string}
       additionalProperties: false
   list_decisions:
     description: Inspect decisions and delivery receipts

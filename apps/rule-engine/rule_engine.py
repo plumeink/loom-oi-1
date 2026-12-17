@@ -39,12 +39,46 @@ def key(*args):
     return hashlib.sha256(dump(args).encode()).hexdigest()
 
 
+def now_ms():
+    return int(time.time() * 1000)
+
+
 def select(row, *keys):
     return {name: row[name] for name in keys}
 
 
 def source_ref(s):
     return key(s["service"], s["event"])
+
+
+REVIEW = {"builtin": "review", "revision": "1"}
+
+
+def question_scope(spec):
+    p = spec["params"]
+    return (
+        spec["source"],
+        spec["purpose_ref"],
+        p["reply_to"],
+        p["author"],
+        p.get("mention"),
+        spec.get("target"),
+    )
+
+
+def addressed(spec, msg):
+    params = spec["params"]
+    return (
+        msg.get("scope_id") == spec["source"]["scope_id"]
+        and msg.get("author") == params["author"]
+        and msg.get("reply_to_message_id") == params["reply_to"]
+        and ("mention" not in params or params["mention"] in msg.get("mentions", []))
+    )
+
+
+def material(msg):
+    """Only a registered, revision-specific material can be resolved by model-use."""
+    return "chat_" + key(select(msg, "scope_id", "message_id", "author", "reply_to_message_id", "content"))
 
 
 def public_error(exc):
@@ -76,6 +110,17 @@ class Rules:
             self.db.execute("UPDATE streams SET subscription=NULL")
             self.db.execute("UPDATE rules SET state='saved' WHERE state IN ('active','blocked')")
             self.db.execute("UPDATE decisions SET status='unknown' WHERE status='sending'")
+            # Existing ledgers can prove an answer only in the current
+            # revision. Never infer a reply from a previous timer receipt.
+            if not self.one("SELECT 1 FROM migrations WHERE name='answers'"):
+                self.db.execute(
+                    """INSERT OR IGNORE INTO answers SELECT d.rule,d.revision,d.id
+                    FROM rules r JOIN decisions d ON d.rule=r.id AND d.revision=r.rev
+                    WHERE r.removed=0 AND d.effect IN ('call_agent','observe','wait')
+                    AND d.status<>'retired' AND d.handler<>?""",
+                    (dump(REVIEW),),
+                )
+                self.db.execute("INSERT INTO migrations VALUES('answers')")
         self.listening = {}
         self.registrations = {}
         self.next_check = 0.0
@@ -109,13 +154,25 @@ class Rules:
         text(params["reply_to"])
         delay = params.get("wait_ms", 300000)
         check(type(delay) is int and 1000 <= delay <= 86400000)
+        if "review_due_ms" in params:
+            due = params["review_due_ms"]
+            check(type(due) is int and 0 < due <= 9007199254740991)
         check(isinstance(spec["effects"], list) and set(spec["effects"]) <= EFFECTS)
         check({"ignore", "observe", "wait"} <= set(spec["effects"]))
-        check(spec.get("budget", {}).get("max_model_calls_per_event", 0) in (0, 1))
+        limit = spec.get("budget", {}).get("max_model_calls_per_event", 0)
+        check(type(limit) is int and limit in (0, 1))
+        if "signal" in spec:
+            check(limit == 1, "model budget required")
+            self.signal_binding(spec)
+        if "mention" in params:
+            check(set(params["mention"]) == {"issuer", "subject"})
+            for value in params["mention"].values():
+                text(value)
         self.bound("sources", spec["source"])
         if spec["handler"] != {"builtin": "reply", "revision": "1"}:
             self.bound("handlers", spec["handler"])
         if "call_agent" in spec["effects"]:
+            check(spec["target"]["action"] == "call_agent")
             self.bound("targets", spec["target"])
 
     def call(self, operator, method, args):
@@ -139,6 +196,7 @@ class Rules:
         jobs = self.one("SELECT count(*) FROM jobs WHERE rule=?", row["id"])[0]
         waits = self.one("SELECT count(*) FROM decisions WHERE rule=? AND status='waiting'", row["id"])[0]
         missing = self.one("SELECT count(*) FROM inbox WHERE source=? AND contiguous=0", row["source"])[0]
+        coverage = self.one("SELECT * FROM coverage WHERE rule=? AND revision=?", row["id"], row["rev"])
         return {
             "rule_id": row["id"],
             "revision": row["rev"],
@@ -146,13 +204,28 @@ class Rules:
             "effective_revision": row["rev"] if row["state"] == "active" else None,
             "state": row["state"],
             "history_position": row["history"],
+            "history_checked_at_ms": coverage["checked_ms"] if coverage else None,
+            "history_at_tail": bool(coverage and coverage["complete"] and not row["gap"]),
+            "pending_confirmation": self.pending_confirmation(row["id"]),
             "gap": row["gap"],
             "subscription": dict(stream) if stream and row["state"] == "active" else None,
             "waiting": waits,
             "pending": jobs,
             "non_contiguous": missing,
-            "model_calls": 0,
+            "model_calls": self.one("SELECT count(*) FROM inference WHERE rule=? AND mode='live'", row["id"])[
+                0
+            ],
+            "preview_model_calls": self.one(
+                "SELECT count(*) FROM inference WHERE rule=? AND mode='preview'", row["id"]
+            )[0],
         }
+
+    def pending_confirmation(self, rid):
+        return self.one(
+            """SELECT count(*) FROM decisions d LEFT JOIN dispatch p ON p.decision=d.id
+            WHERE d.rule=? AND (d.status='unknown' OR p.due IS NOT NULL)""",
+            rid,
+        )[0]
 
     def write(self, method, a):
         request = text(a["request_id"])
@@ -176,6 +249,7 @@ class Rules:
             else:
                 check(not remove and a.get("expected_revision") is None, "stale or missing rule")
             rev = old["rev"] + 1 if old else 1
+            keep = keep_timer = False
             if remove:
                 self.db.execute("UPDATE rules SET state='removed',rev=?,removed=1 WHERE id=?", (rev, rid))
                 state = "removed"
@@ -190,9 +264,9 @@ class Rules:
                 src = source_ref(spec["source"])
                 if old:
                     prior = json.loads(old["spec"])
-                    keep = (
-                        prior["source"] == spec["source"]
-                        and prior["params"]["reply_to"] == spec["params"]["reply_to"]
+                    keep = question_scope(prior) == question_scope(spec)
+                    keep_timer = keep and prior["params"].get("review_due_ms") == spec["params"].get(
+                        "review_due_ms"
                     )
                     self.db.execute(
                         "UPDATE rules SET rev=?,spec=?,source=?,state=?,history=?,gap=NULL WHERE id=?",
@@ -208,14 +282,29 @@ class Rules:
             self.db.execute("DELETE FROM jobs WHERE rule=? AND revision<>?", (rid, rev))
             self.db.execute("UPDATE decisions SET status='retired' WHERE rule=? AND status='waiting'", (rid,))
             self.db.execute("DELETE FROM waits WHERE rule=?", (rid,))
+            if keep:
+                self.db.execute("UPDATE answers SET revision=? WHERE rule=?", (rev, rid))
+            else:
+                self.db.execute("DELETE FROM answers WHERE rule=?", (rid,))
+            # Deadline edits withdraw the old timer, not a real answer that
+            # is still being processed. A different question drops both.
+            if keep and state == "saved":
+                if not keep_timer:
+                    self.db.execute(
+                        "DELETE FROM interests WHERE rule=? AND decision IN (SELECT id FROM decisions WHERE handler=?)",
+                        (rid, dump(REVIEW)),
+                    )
+                self.db.execute("UPDATE interests SET revision=? WHERE rule=?", (rev, rid))
+            else:
+                self.db.execute("DELETE FROM interests WHERE rule=?", (rid,))
+            self.db.execute("""UPDATE dispatch SET withdraw=1,due=0 WHERE due IS NOT NULL AND withdraw=0
+                AND NOT EXISTS(SELECT 1 FROM interests i WHERE i.decision=dispatch.decision)""")
             result = {
                 "rule_id": rid,
                 "revision": rev,
                 "state": state,
-                "history_position": old["history"] if old else None,
-                "pending_confirmation": self.one(
-                    "SELECT count(*) FROM decisions WHERE rule=? AND status='unknown'", rid
-                )[0],
+                "history_position": old["history"] if old and (keep or remove) else None,
+                "pending_confirmation": self.pending_confirmation(rid),
             }
             self.db.execute(
                 "INSERT INTO receipts VALUES(?,?,?,?)", (method, request, signature, dump(result))
@@ -258,8 +347,9 @@ class Rules:
             rows = rows[offset:]
         else:
             q = self.db.execute(
-                """SELECT * FROM decisions WHERE rule=COALESCE(?,rule)
-                                   AND event=COALESCE(?,event) ORDER BY updated DESC,id LIMIT ? OFFSET ?""",
+                """SELECT d.*,p.attempts,p.withdraw,p.last_error,p.due FROM decisions d
+                   LEFT JOIN dispatch p ON p.decision=d.id WHERE rule=COALESCE(?,rule)
+                   AND event=COALESCE(?,event) ORDER BY updated DESC,id LIMIT ? OFFSET ?""",
                 (a.get("rule_id"), a.get("event_ref"), limit + 1, offset),
             )
             for r in q:
@@ -273,8 +363,17 @@ class Rules:
                         "handler": json.loads(r["handler"]),
                         "effect": r["effect"],
                         "reason": r["reason"],
+                        "inference": self.inference_receipt(r["id"], "live"),
                         "status": r["status"],
                         "receipt": json.loads(r["receipt"]) if r["receipt"] else None,
+                        "reconciliation": {
+                            "attempts": r["attempts"],
+                            "withdrawing": bool(r["withdraw"]),
+                            "pending": r["due"] is not None,
+                            "error": r["last_error"],
+                        }
+                        if r["attempts"] is not None
+                        else None,
                         "updated_at_ms": r["updated"],
                     }
                 )
@@ -298,7 +397,14 @@ class Rules:
 
     def verify(self, spec, catalog):
         self.validate(spec)
-        for role, field in (("sources", "source"), ("handlers", "handler"), ("targets", "target")):
+        for role, field in (
+            ("sources", "source"),
+            ("handlers", "handler"),
+            ("targets", "target"),
+            ("signals", "signal"),
+        ):
+            if field == "signal" and "signal" not in spec:
+                continue
             if field == "handler" and "builtin" in spec[field]:
                 continue
             if field == "target" and "call_agent" not in spec["effects"]:
@@ -317,8 +423,14 @@ class Rules:
                     "source changed",
                 )
                 names = ("get_message", "read_history")
+            elif field == "signal":
+                names = ("evaluate_signal", "get_operation")
             else:
-                names = (binding["action"],)
+                names = (
+                    (binding["action"], "get_attention", "revoke_attention")
+                    if field == "target"
+                    else (binding["action"],)
+                )
             for name in names:
                 item = next((x for x in service["actions"] if x["name"] == name), None)
                 check(item and item["source"] == dict(base, action=name), "action changed")
@@ -330,6 +442,7 @@ class Rules:
         return {s["id"]: s for s in response["services"]}
 
     def tick(self):
+        self.recover()
         if time.monotonic() >= self.next_check:
             self.next_check = time.monotonic() + 3
             self.reconcile()
@@ -382,8 +495,10 @@ class Rules:
                             (src, cursor, cursor, sub),
                         )
                     self.listening[src] = sub
-                self.history(r, spec)
+                question = self.history(r, spec)
                 self.check_waits(r)
+                if question:
+                    self.review(r, spec, question)
                 state, gap = "active", None
             except FAILURES as exc:
                 state, gap = "blocked", public_error(exc)
@@ -417,22 +532,84 @@ class Rules:
         binding = self.bound("sources", spec["source"])
         scope = binding["scope_id"]
         after = r["history"]
-        if after is None:
+        prior = self.one("SELECT question FROM coverage WHERE rule=? AND revision=?", r["id"], r["rev"])
+        if after is None or not prior:
             mid = spec["params"]["reply_to"]
             start = self.request(binding, "get_message", {"message_id": mid})
             check(start["scope_id"] == scope and start["message_id"] == mid, "original question unavailable")
-            after = start["position"]
+            question = select(start, "scope_id", "message_id", "position")
+            if after is None:
+                after = start["position"]
+        else:
+            question = json.loads(prior["question"])
         check(type(after) is int and after > 0)
         page = self.request(binding, "read_history", {"scope_id": scope, "after": after, "limit": 25})
-        check(len(page["messages"]) <= 25)
+        check(len(page["messages"]) <= 25 and type(page["has_more"]) is bool)
+        check(not page["has_more"] or page["messages"], "history gap")
         with self.db:
             for msg in page["messages"]:
-                check(msg["scope_id"] == scope and msg["position"] > after, "history order changed")
+                check(msg["scope_id"] == scope and msg["position"] == after + 1, "history gap")
                 after += 1
                 self.enqueue(r, "history-" + key(scope, msg["message_id"]), msg)
             self.db.execute("UPDATE rules SET history=? WHERE id=? AND rev=?", (after, r["id"], r["rev"]))
+            self.db.execute(
+                "INSERT OR REPLACE INTO coverage VALUES(?,?,?,?,?)",
+                (r["id"], r["rev"], now_ms(), int(not page["has_more"]), dump(question)),
+            )
         if page.get("has_more"):
             self.next_check = min(self.next_check, time.monotonic() + 0.2)
+            return None
+        return question
+
+    def review(self, row, spec, question):
+        due = spec["params"].get("review_due_ms")
+        if not due or now_ms() < due:
+            return
+        rid = row["id"]
+        if self.one("SELECT 1 FROM jobs WHERE rule=?", rid) or self.one(
+            "SELECT 1 FROM waits WHERE rule=?", rid
+        ):
+            return
+        if self.one("SELECT 1 FROM answers WHERE rule=? AND revision=?", rid, row["rev"]):
+            return
+        # This is an observation at a specific checked boundary, never a
+        # claim that silence proves intent. One re-reads history on admission.
+        decision = key("review", spec["source"], question, spec["purpose_ref"], due, spec.get("target"))
+        if self.one("SELECT 1 FROM decisions WHERE id=?", decision):
+            if "call_agent" in spec["effects"]:
+                with self.db:
+                    self.db.execute(
+                        """INSERT OR IGNORE INTO interests SELECT decision,?,? FROM dispatch
+                            WHERE decision=? AND withdraw=0 AND due IS NOT NULL""",
+                        (rid, row["rev"], decision),
+                    )
+            return
+        wake = "call_agent" in spec["effects"]
+        with self.db:
+            self.db.execute(
+                "INSERT INTO decisions VALUES(?,?,?,?,?,?,?,?,?,?,NULL,?)",
+                (
+                    decision,
+                    rid,
+                    row["rev"],
+                    "review-" + decision,
+                    dump(question),
+                    key(question, spec),
+                    dump(REVIEW),
+                    "call_agent" if wake else "observe",
+                    "history checked through current tail, reply not confirmed",
+                    "sending" if wake else "recorded",
+                    now_ms(),
+                ),
+            )
+            if wake:
+                target = self.bound("targets", spec["target"])
+                content = dump(
+                    {"message": question, "purpose_ref": spec["purpose_ref"], "review_due_ms": due}
+                )
+                self.stage(decision, target, content, rid, row["rev"])
+        if wake:
+            self.send(decision, target, content)
 
     def enqueue(self, r, event, msg):
         loc = select(msg, "message_id", "scope_id", "position")
@@ -491,6 +668,8 @@ class Rules:
             return "ignore", "outside the intended author or scope"
         if msg.get("reply_to_message_id") != params["reply_to"]:
             return "ignore", "not a reply to the tracked question"
+        if "mention" in params and params["mention"] not in msg.get("mentions", []):
+            return "ignore", "recipient not mentioned"
         if msg.get("pending") or not isinstance(msg.get("content"), str) or not msg["content"].strip():
             return "wait", "message content not yet readable"
         if "builtin" in spec["handler"]:
@@ -515,6 +694,108 @@ class Rules:
         check(output["effect"] in spec["effects"], "effect not allowed")
         return output["effect"], text(output["reason"], 300)
 
+    def signal_binding(self, spec):
+        signal = spec["signal"]
+        binding = self.bound("signals", signal)
+        check(
+            signal["action"] == "evaluate_signal"
+            and binding["app"] == "model-use"
+            and binding["purpose_ref"] == spec["purpose_ref"]
+            and binding["source"] == spec["source"]
+            and text(signal["revision"]) == binding["revision"]
+            and text(signal["model_ref"]) == binding["model_ref"]
+            and type(binding["expires_ms"]) is int
+            and binding["expires_ms"] > now_ms(),
+            "signal scope or revision unavailable",
+        )
+        text(binding["grant_id"])
+        text(binding["question"], 1024)
+        return binding
+
+    def inference_receipt(self, decision, mode):
+        row = self.one(
+            "SELECT request,state,usage,created_ms FROM inference WHERE decision=? AND mode=?", decision, mode
+        )
+        if row:
+            return {
+                "request_id": row["request"],
+                "status": row["state"],
+                "usage": json.loads(row["usage"] or "null"),
+                "created_at_ms": row["created_ms"],
+            }
+
+    def infer(self, spec, msg, decision, mode):
+        """Reserve before issuing. Outstanding requests can only be queried,
+        including when a process dies before the provider can acknowledge.
+        """
+        binding = self.signal_binding(spec)
+        grant = binding["grant_id"]
+        limit = binding.get("max_" + mode + "_calls", 0)
+        check(type(limit) is int and limit > 0, "model mode denied")
+        request = key("inference", self.identity, mode, decision)
+        args = {
+            "request_id": request,
+            "model_ref": binding["model_ref"],
+            "question": binding["question"],
+            "choices": ["yes", "no"],
+            "evidence": [material(msg)],
+        }
+        signature = key(args, spec)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            prior = self.one("SELECT * FROM inference WHERE request=?", request)
+            if prior:
+                check(
+                    prior["signature"] == signature and prior["binding"] == dump(binding),
+                    "inference scope changed",
+                )
+            else:
+                held = self.one("SELECT count(*) FROM inference WHERE grant_id=? AND mode=?", grant, mode)[0]
+                check(held < limit, "inference budget exhausted")
+                self.db.execute(
+                    "INSERT INTO inference VALUES(?,?,?,?,?,?,?,'unconfirmed',NULL,?)",
+                    (request, decision, spec["rule_id"], mode, grant, dump(binding), signature, now_ms()),
+                )
+        try:
+            if prior:
+                answer = self.request(binding, "get_operation", {"request_id": request})
+            else:
+                answer = self.request(binding, "evaluate_signal", args)
+            check(
+                answer["request_id"] == request
+                and answer["model_ref"] == binding["model_ref"]
+                and answer["revision"] == binding["revision"]
+                and answer["attempts"] == 1
+                and answer["status"] in ("completed", "invalid_output", "pending", "unconfirmed"),
+                "wrong operation",
+            )
+            usage = answer.get("usage")
+            check(
+                usage is None
+                or (
+                    type(usage) is dict
+                    and len(usage) <= 16
+                    and all(type(v) is int and v >= 0 for v in usage.values())
+                )
+            )
+            self.signal_binding(spec)
+            with self.db:
+                self.db.execute(
+                    "UPDATE inference SET state=?,usage=? WHERE request=?",
+                    (answer["status"], dump(usage), request),
+                )
+            if answer["status"] == "completed":
+                result = answer["result"]
+                if result["answer"] is None:
+                    return "wait", "signal evidence insufficient"
+                check(result["answer"] in ("yes", "no") and result["evidence"] == [0], "unsupported signal")
+                if result["answer"] == "yes" and "call_agent" in spec["effects"]:
+                    return "call_agent", "registered evidence supported the signal"
+                return "observe", "signal did not authorize a wake"
+        except FAILURES:
+            pass
+        return "wait", "inference result not confirmed"
+
     def preview(self, a):
         rule = a["rule"]
         if "revision" in rule:
@@ -522,11 +803,25 @@ class Rules:
             check(row["rev"] == rule["revision"], "revision unavailable")
             rule = json.loads(row["spec"])
         self.validate(rule)
-        check(a.get("mode", "reuse") == "reuse", "paid recomputation not available")
+        mode = a.get("mode", "reuse")
+        check(mode in ("reuse", "recompute"))
+        if mode == "recompute":
+            check(self.config.get("allow_recompute") is True, "recomputation denied")
+            request = text(a["request_id"])
+            with self.db:
+                prior = self.one(
+                    "SELECT signature FROM receipts WHERE action='preview_rule' AND request_id=?", request
+                )
+                check(not prior or prior[0] == key(a), "request conflict")
+                self.db.execute(
+                    "INSERT OR IGNORE INTO receipts VALUES('preview_rule',?,?,'{}')", (request, key(a))
+                )
         check(type(a["samples"]) is list and 0 < len(a["samples"]) <= 32)
         self.verify(rule, self.catalog())
         items = []
-        for sample in a["samples"]:
+        for idx, sample in enumerate(a["samples"]):
+            receipt = None
+            calls = 0
             if set(sample) == {"mock"}:
                 msg = sample["mock"]
                 effect, reason = self.judge(rule, msg)
@@ -542,8 +837,30 @@ class Rules:
                     prior and active["rev"] == prior["revision"] and json.loads(active["spec"]) == rule,
                     "no reusable decision",
                 )
-                effect, reason = prior["effect"], prior["reason"]
-            items.append({"effect": effect, "reason": reason, "handler": rule["handler"], "model_calls": 0})
+                loc = json.loads(prior["evidence"])
+                binding = self.bound("sources", rule["source"])
+                msg = self.request(binding, "get_message", {"message_id": loc["message_id"]})
+                check(select(msg, *loc) == loc, "prior evidence changed")
+                if mode == "reuse":
+                    check(key(msg, rule) == prior["signature"], "prior evidence changed")
+                    effect, reason = prior["effect"], prior["reason"]
+                else:
+                    effect, reason = self.judge(rule, msg)
+            if mode == "recompute" and effect == "observe" and "signal" in rule:
+                ref = key("preview", request, idx)
+                calls = int(not self.inference_receipt(ref, "preview"))
+                effect, reason = self.infer(rule, msg, ref, "preview")
+                receipt = self.inference_receipt(ref, "preview")
+            items.append(
+                {
+                    "effect": effect,
+                    "reason": reason,
+                    "handler": rule["handler"],
+                    "model_calls": calls,
+                    "inference": receipt,
+                    "evidence": {k: msg.get(k) for k in ("scope_id", "message_id", "position")},
+                }
+            )
         return {"preview": True, "items": items}
 
     def handle(self, job):
@@ -557,26 +874,41 @@ class Rules:
             select(spec["target"], "service", "action") if "call_agent" in spec["effects"] else None,
         )
         old = self.one("SELECT * FROM decisions WHERE id=?", decision)
-        if old and old["status"] in ("sending", "unknown", "delivered", "expired"):
-            with self.db:
-                self.db.execute(
-                    "DELETE FROM jobs WHERE rule=? AND revision=? AND event=?",
-                    (job["rule"], job["revision"], job["event"]),
-                )
-            return
         try:
             binding = self.bound("sources", source)
             msg = self.request(binding, "get_message", {"message_id": loc["message_id"]})
             check(select(msg, *loc) == loc, "message reference changed")
+            if old and old["status"] in ("sending", "unknown", "delivered", "expired", "withdrawn"):
+                # A delayed notification for an old question can carry the
+                # same purpose and message key. Re-check the actual reply.
+                with self.db:
+                    if addressed(spec, msg):
+                        self.remember_answer(job, decision)
+                        if old["effect"] == "call_agent":
+                            self.db.execute(
+                                """INSERT OR IGNORE INTO interests SELECT decision,?,? FROM dispatch
+                                   WHERE decision=? AND withdraw=0 AND due IS NOT NULL""",
+                                (job["rule"], job["revision"], decision),
+                            )
+                    self.db.execute(
+                        "DELETE FROM jobs WHERE rule=? AND revision=? AND event=?",
+                        (job["rule"], job["revision"], job["event"]),
+                    )
+                return
             signature = key(msg, spec)
             if old and old["signature"] == signature and old["status"] == "recorded":
                 with self.db:
+                    if old["effect"] == "observe" and addressed(spec, msg):
+                        self.remember_answer(job, decision)
                     self.db.execute(
                         "DELETE FROM jobs WHERE rule=? AND revision=? AND event=?",
                         (job["rule"], job["revision"], job["event"]),
                     )
                 return
             effect, reason = self.judge(spec, msg)
+            if effect == "observe" and "signal" in spec:
+                self.verify(spec, self.catalog())
+                effect, reason = self.infer(spec, msg, decision, "live")
             status = {"wait": "waiting", "call_agent": "sending"}.get(effect, "recorded")
             if status == "sending":
                 self.verify(spec, self.catalog())
@@ -611,6 +943,8 @@ class Rules:
                     int(time.time() * 1000),
                 ),
             )
+            if effect in ("call_agent", "observe", "wait"):
+                self.remember_answer(job, decision)
             if status == "waiting":
                 now = int(time.time() * 1000)
                 self.db.execute(
@@ -627,8 +961,28 @@ class Rules:
                 )
             else:
                 self.db.execute("DELETE FROM waits WHERE decision=?", (decision,))
+            if status == "sending":
+                content = dump({"message": loc, "purpose_ref": spec["purpose_ref"]})
+                self.stage(decision, target, content, job["rule"], job["revision"])
         if status != "sending":
             return
+        self.send(decision, target, content)
+
+    def remember_answer(self, job, decision):
+        self.db.execute(
+            "INSERT OR REPLACE INTO answers VALUES(?,?,?)", (job["rule"], job["revision"], decision)
+        )
+
+    def stage(self, decision, target, content, rule, rev):
+        self.db.execute(
+            "INSERT INTO dispatch(decision,binding,content,due) VALUES(?,?,?,0)",
+            (decision, dump(target), content),
+        )
+        self.db.execute("INSERT OR IGNORE INTO interests VALUES(?,?,?)", (decision, rule, rev))
+
+    def send(self, decision, target, content):
+        with self.db:
+            self.db.execute("UPDATE dispatch SET attempts=attempts+1 WHERE decision=?", (decision,))
         try:
             # The proposal never chooses service, target, occasion or evidence.
             receipt = self.request(
@@ -636,7 +990,7 @@ class Rules:
                 target["action"],
                 {
                     "occasion_key": decision,
-                    "content": dump({"message": loc, "purpose_ref": spec["purpose_ref"]}),
+                    "content": content,
                 },
                 call_id="wake_" + decision,
             )
@@ -649,3 +1003,89 @@ class Rules:
                 "UPDATE decisions SET status=?,receipt=?,updated=? WHERE id=?",
                 (final, ack, int(time.time() * 1000), decision),
             )
+            self.db.execute("UPDATE dispatch SET due=? WHERE decision=?", (now_ms() + 500, decision))
+
+    def recover(self):
+        """Read the same bound receiver first, including after an operator pause.
+        Missing replies, changed bindings and previously acknowledged work are
+        never permission to issue a new logical delivery.
+        """
+        row = self.one(
+            """SELECT p.*,d.receipt,d.signature,d.rule,d.revision FROM dispatch p
+            JOIN decisions d ON p.decision=d.id WHERE p.due<=?
+            ORDER BY p.withdraw DESC,p.due,p.decision LIMIT 1""",
+            now_ms(),
+        )
+        if not row:
+            return
+        decision = row["decision"]
+        due = now_ms() + 2000
+        try:
+            binding = json.loads(row["binding"])
+            check(self.bound("targets", binding) == binding, "attention binding changed")
+            prior = json.loads(row["receipt"] or "{}")
+            action = "revoke_attention" if row["withdraw"] else "get_attention"
+            receipt = self.request(binding, action, {"occasion_key": decision})
+            check(receipt["occasion_key"] == decision, "wrong occasion receipt")
+            if row["withdraw"]:
+                check(receipt.get("revoked") is True, "withdrawal not confirmed")
+            state = receipt["state"]
+            if state == "absent":
+                check(not prior and not row["withdraw"] and row["attempts"] < 4, "delivery unresolved")
+                active = self.load(row["rule"])
+                check(active["state"] == "active" and active["rev"] == row["revision"], "rule inactive")
+                spec = json.loads(active["spec"])
+                self.verify(spec, self.catalog())
+                content = json.loads(row["content"])
+                loc = content["message"]
+                msg = self.request(
+                    self.bound("sources", spec["source"]), "get_message", {"message_id": loc["message_id"]}
+                )
+                check(
+                    select(msg, *loc) == loc
+                    and key(loc if "review_due_ms" in content else msg, spec) == row["signature"],
+                    "evidence changed",
+                )
+                self.send(decision, binding, row["content"])
+                return
+            check(
+                state
+                in (
+                    "received",
+                    "queued",
+                    "dispatching",
+                    "retrying",
+                    "running",
+                    "completed",
+                    "failed",
+                    "withdrawn",
+                    "unconfirmed",
+                    "cancelled",
+                ),
+                "invalid execution receipt",
+            )
+            if state != "withdrawn" or prior:
+                delivery = text(receipt["delivery_id"], 256)
+                check(prior.get("delivery_id", delivery) == delivery, "notice receipt changed")
+            if state == "completed":
+                run = receipt["ra"]
+                check(
+                    run["status"] == "completed"
+                    and all(text(run[k], 256) for k in ("event_id", "delivery_id", "run_id")),
+                    "missing RA result",
+                )
+            if state in ("completed", "failed", "withdrawn", "cancelled"):
+                due = None
+            status = "withdrawn" if state in ("withdrawn", "cancelled") else "delivered"
+            with self.db:
+                self.db.execute(
+                    "UPDATE decisions SET status=?,receipt=?,updated=? WHERE id=?",
+                    (status, dump(receipt), now_ms(), decision),
+                )
+                self.db.execute("UPDATE dispatch SET due=?,last_error=NULL WHERE decision=?", (due, decision))
+        except FAILURES as exc:
+            with self.db:
+                self.db.execute(
+                    "UPDATE dispatch SET due=?,last_error=? WHERE decision=?",
+                    (now_ms() + 3000, public_error(exc), decision),
+                )

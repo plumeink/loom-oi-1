@@ -1,10 +1,16 @@
+import importlib.util
+import json
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rule_engine import Rules
+from rule_engine import Rules, material
 
 SCOPE = {"service": "chat", "event": "message_received", "view_id": "jev", "scope_id": "api"}
 AUTHOR = {"issuer": "chat.local", "subject": "hansion"}
@@ -45,6 +51,8 @@ class Trial(unittest.TestCase):
         self.subscribed = []
         self.denied = False
         self.lost = False
+        self.calls = []
+        self.signal = None
         self.rules = Rules(self.config, self.rpc)
         self.addCleanup(lambda: self.rules.db.close())
 
@@ -68,7 +76,8 @@ class Trial(unittest.TestCase):
             return {
                 "services": [
                     dict(row("chat", ["get_message", "read_history"]), events=events),
-                    row("one", ["call_agent"]),
+                    row("one", ["call_agent", "get_attention", "revoke_attention"]),
+                    row("model-use", ["evaluate_signal", "get_operation"]),
                 ]
             }
         if f["type"] == "subscribe":
@@ -79,12 +88,29 @@ class Trial(unittest.TestCase):
             self.subscribed.append(None)
             return {}
         if f["action"] == "get_message":
+            if f["input"]["message_id"] == "v8":
+                return dict(QUESTION, message_id="v8", position=17)
             return QUESTION if f["input"]["message_id"] == "v7" else self.body
         if f["action"] == "read_history":
             return {
                 "messages": [m for m in self.history if m["position"] > f["input"]["after"]],
                 "has_more": False,
             }
+        if f["action"] in ("get_attention", "revoke_attention"):
+            revoke = f["action"] == "revoke_attention"
+            result = getattr(self, "result", "received")
+            self.calls.append((f["action"], f["input"]["occasion_key"]))
+            if result == "absent":
+                return dict(f["input"], state=result)
+            return dict(
+                f["input"],
+                delivery_id="delivered",
+                revoked=revoke,
+                ra=getattr(self, "ra", {}),
+                state="withdrawn" if revoke else result,
+            )
+        if f["service"] == "model-use":
+            return self.signal(f)
         self.assertEqual(f["action"], "call_agent")
         self.assertEqual(set(f["input"]), {"content", "occasion_key"})
         self.wakes.append(f["input"]["occasion_key"])
@@ -102,6 +128,19 @@ class Trial(unittest.TestCase):
 
     def state(self):
         return self.call("get_rule", rule_id="follow")
+
+    def decisions(self):
+        return self.call("list_decisions", rule_id="follow")["items"]
+
+    def restart(self):
+        self.rules.db.close()
+        self.rules = Rules(self.config, self.rpc)
+        self.rules.tick()
+
+    def poll(self):
+        with self.rules.db:
+            self.rules.db.execute("UPDATE dispatch SET due=1 WHERE due IS NOT NULL")
+        self.rules.tick()
 
     def accept(self, prev, cursor, event):
         self.rules.accept(
@@ -149,6 +188,40 @@ class Trial(unittest.TestCase):
         self.assertEqual(self.state()["state"], "blocked")
         self.call("remove_rule", rule_id="follow", request_id="remove", expected_revision=3)
         self.assertFalse(self.call("list_rules")["items"])
+
+    def test_worker_handoff_fences_second_process_and_requires_same_owner(self):
+        program = Path(__file__).resolve().parents[1] / "worker.py"
+
+        def start(operator):
+            proc = subprocess.Popen(
+                [sys.executable, "-B", "-X", "utf8", str(program)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf8",
+            )
+            self.addCleanup(proc.__exit__, None, None, None)
+            self.addCleanup(proc.kill)
+            init = {"type": "start", "protocol": 1, "config": dict(self.config, operator=operator)}
+            proc.stdin.write(json.dumps(init) + "\n")
+            proc.stdin.flush()
+            return proc
+
+        first = start("test")
+        self.assertEqual(json.loads(first.stdout.readline())["type"], "ready")
+        duplicate = start("test")
+        self.assertNotEqual(duplicate.wait(5), 0)
+        self.assertIn("locked", duplicate.stderr.read())
+        first.kill()
+        first.wait(5)
+        impostor = start("unrelated")
+        self.assertNotEqual(impostor.wait(5), 0)
+        self.assertIn("state owner changed", impostor.stderr.read())
+        second = start("test")
+        self.assertEqual(json.loads(second.stdout.readline())["type"], "ready")
+        second.communicate('{"type":"stop"}\n', timeout=5)
+        self.assertEqual(second.returncode, 0)
 
     def test_out_of_order_restart_and_history_overlap(self):
         self.apply()
@@ -206,6 +279,313 @@ class Trial(unittest.TestCase):
         self.rules.tick()
         self.assertEqual(self.subscribed, ["zero"])
         self.assertEqual(self.call("get_rule", rule_id="copy")["state"], "active")
+        self.poll()
+        self.assertEqual(self.calls[-1], ("get_attention", self.wakes[0]))
+        self.call("remove_rule", rule_id="copy", expected_revision=1, request_id="retire-copy")
+        self.poll()
+        self.assertEqual(self.calls[-1], ("revoke_attention", self.wakes[0]))
+        self.assertEqual(self.decisions()[0]["status"], "withdrawn")
+
+    def test_unknown_recovered_after_restart_and_bad_completion_not_counted(self):
+        self.lost = True
+        self.apply()
+        self.accept("zero", "first", "e1")
+        self.rules.tick()
+        self.restart()
+        self.poll()
+        self.assertEqual(self.decisions()[0]["receipt"]["delivery_id"], "delivered")
+        self.result = "completed"
+        self.poll()
+        self.assertTrue(self.decisions()[0]["reconciliation"]["pending"])
+        self.assertEqual(self.decisions()[0]["receipt"]["state"], "received")
+        self.ra = {"run_id": "run", "delivery_id": "ra-notice", "event_id": "event", "status": "completed"}
+        self.poll()
+        self.assertEqual(self.decisions()[0]["receipt"]["ra"], self.ra)
+        self.assertFalse(self.decisions()[0]["reconciliation"]["pending"])
+        self.assertEqual(len(self.wakes), 1)
+
+    def test_confirmed_absence_retries_same_key_once_receipt_prevents_replay(self):
+        self.lost = True
+        self.apply()
+        self.accept("zero", "first", "e1")
+        self.rules.tick()
+        self.lost = False
+        self.result = "absent"
+        self.poll()
+        self.poll()
+        self.assertEqual(self.wakes, [self.wakes[0]] * 2)
+        self.assertEqual(self.decisions()[0]["reconciliation"]["error"], "delivery unresolved")
+
+    def test_binding_change_never_replays_or_queries_a_different_target(self):
+        self.lost = True
+        self.apply()
+        self.accept("zero", "first", "e1")
+        self.rules.tick()
+        self.config["targets"][0]["channel"] = "another"
+        self.poll()
+        self.assertFalse(self.calls)
+        self.assertEqual(len(self.wakes), 1)
+        self.assertEqual(self.decisions()[0]["reconciliation"]["error"], "attention binding changed")
+
+    def test_history_gap_fences_due_review_and_late_history_wins(self):
+        self.history = [dict(MSG, position=18)]
+        spec = dict(SPEC, params=dict(SPEC["params"], review_due_ms=1))
+        self.call("apply_rule", request_id="due", spec=spec)
+        self.rules.tick()
+        self.assertEqual(self.state()["gap"], "history gap")
+        self.assertFalse(self.wakes)
+        self.history = [MSG]
+        self.restart()
+        self.rules.next_check = 0
+        self.rules.tick()
+        self.assertTrue(self.state()["history_at_tail"])
+        self.assertEqual(len(self.wakes), 1)
+        self.assertEqual(self.decisions()[0]["evidence"]["message_id"], "answer")
+
+    def test_no_event_review_once_and_separate_interest_survives_pause(self):
+        spec = dict(SPEC, params=dict(SPEC["params"], review_due_ms=1))
+        self.call("apply_rule", request_id="due", spec=spec)
+        self.call("apply_rule", request_id="other", spec=dict(spec, rule_id="other", purpose_ref="other"))
+        self.rules.tick()
+        self.restart()
+        self.assertEqual(len(set(self.wakes)), 2)
+        self.assertEqual(len(self.wakes), 2)
+        self.call("apply_rule", spec=dict(spec, enabled=False), request_id="pause", expected_revision=1)
+        self.poll()
+        self.assertEqual(self.decisions()[0]["status"], "withdrawn")
+        self.assertEqual(self.call("list_decisions", rule_id="other")["items"][0]["status"], "delivered")
+
+    def test_same_id_switches_question_despite_old_receipt_and_delayed_duplicate(self):
+        self.apply()
+        self.accept("zero", "first", "e1")
+        self.rules.tick()
+        self.result = "completed"
+        self.ra = dict(run_id="old", delivery_id="notice", event_id="event", status="completed")
+        self.poll()
+        original = self.decisions()[0]
+        self.assertEqual(original["receipt"]["ra"]["run_id"], "old")
+        spec = dict(SPEC, params=dict(SPEC["params"], reply_to="v8", review_due_ms=1))
+        changed = self.call("apply_rule", request_id="switch", expected_revision=1, spec=spec)
+        self.assertIsNone(changed["history_position"])
+        self.accept("first", "second", "e2")
+        self.restart()
+        self.rules.next_check = 0
+        self.rules.tick()
+        self.restart()
+        self.assertEqual(len(set(self.wakes)), 2)
+        self.assertEqual(len(self.wakes), 2)
+        rows = {d["revision"]: d for d in self.decisions()}
+        self.assertEqual(rows[1]["receipt"], original["receipt"])
+        self.assertEqual(rows[2]["evidence"]["message_id"], "v8")
+
+    def test_deadline_change_replaces_timer_but_preserves_real_reply(self):
+        due = dict(SPEC, params=dict(SPEC["params"], review_due_ms=1))
+        self.call("apply_rule", request_id="due", spec=due)
+        self.rules.tick()
+        (old,) = self.wakes
+        later = dict(SPEC, params=dict(SPEC["params"], review_due_ms=2))
+        self.call("apply_rule", request_id="change", expected_revision=1, spec=later)
+        self.restart()
+        self.assertIn(("revoke_attention", old), self.calls)
+        self.assertEqual(len(set(self.wakes)), 2)
+        self.history = [MSG]
+        self.restart()
+        self.assertEqual(len(self.wakes), 3)
+        answer = self.wakes[-1]
+        self.call(
+            "apply_rule",
+            request_id="again",
+            expected_revision=2,
+            spec=dict(SPEC, params=dict(SPEC["params"], review_due_ms=3)),
+        )
+        self.restart()
+        self.poll()
+        self.restart()
+        self.assertEqual(len(self.wakes), 3)
+        self.assertNotIn(("revoke_attention", answer), self.calls)
+        self.assertIn(("get_attention", answer), self.calls)
+
+    def test_legacy_receipts_migrate_only_current_replies_once(self):
+        self.apply()
+        self.accept("zero", "first", "e1")
+        self.rules.tick()
+        due = dict(SPEC, rule_id="other", params=dict(SPEC["params"], reply_to="v8", review_due_ms=1))
+        self.call("apply_rule", request_id="second", spec=due)
+        self.restart()
+        self.assertEqual(len(self.wakes), 2)
+        # Recreate the pre-upgrade schema only in this temporary test ledger.
+        self.rules.db.executescript("DROP TABLE answers; DROP TABLE migrations;")
+        self.restart()
+        rows = self.rules.db.execute("SELECT rule, revision FROM answers").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [("follow", 1)])
+        self.call("apply_rule", request_id="switch", expected_revision=1, spec=dict(due, rule_id="follow"))
+        self.restart()
+        self.assertIsNone(self.rules.one("SELECT 1 FROM answers"))
+        self.assertEqual(len(self.wakes), 2)
+
+    def test_switch_back_rechecks_previously_observed_response_after_restart(self):
+        self.history = [MSG]
+        observed = dict(SPEC, params=dict(SPEC["params"], required_terms=["another term"], review_due_ms=1))
+        self.call("apply_rule", request_id="one", spec=observed)
+        self.restart()
+        self.assertEqual(self.decisions()[0]["effect"], "observe")
+        other = dict(SPEC, params=dict(SPEC["params"], reply_to="v8"))
+        self.call("apply_rule", request_id="two", expected_revision=1, spec=other)
+        self.restart()
+        self.call("apply_rule", request_id="back", expected_revision=2, spec=observed)
+        self.restart()
+        self.restart()
+        self.assertEqual(len(self.decisions()), 1)
+        self.assertFalse(self.wakes)
+
+    def test_shared_timer_withdraws_only_when_last_rule_stops(self):
+        due = dict(SPEC, params=dict(SPEC["params"], review_due_ms=1))
+        self.call("apply_rule", request_id="one", spec=due)
+        self.call("apply_rule", request_id="two", spec=dict(due, rule_id="two"))
+        self.rules.tick()
+        (timer,) = self.wakes
+        self.call("remove_rule", rule_id="follow", request_id="first-stop", expected_revision=1)
+        self.restart()
+        self.poll()
+        self.assertNotIn(("revoke_attention", timer), self.calls)
+        self.call("remove_rule", rule_id="two", request_id="second-stop", expected_revision=1)
+        self.restart()
+        self.assertIn(("revoke_attention", timer), self.calls)
+        self.assertEqual(self.wakes, [timer])
+
+    def test_full_mention_required_and_recompute_needs_explicit_grant(self):
+        who = {"issuer": "chat.local", "subject": "jev"}
+        rule = dict(SPEC, params=dict(SPEC["params"], mention=who))
+        samples = [
+            {"mock": dict(MSG, mentions=[dict(who, issuer="other")], content="@jev " + MSG["content"])},
+            {"mock": dict(MSG, mentions=[who])},
+        ]
+        args = {"rule": rule, "samples": samples, "mode": "recompute", "request_id": "trial"}
+        with self.assertRaises(ValueError):
+            self.call("preview_rule", **args)
+        self.config["allow_recompute"] = True
+        preview = self.call("preview_rule", **args)
+        self.assertEqual([item["effect"] for item in preview["items"]], ["ignore", "call_agent"])
+        with self.assertRaises(ValueError):
+            self.call("preview_rule", **dict(args, samples=[samples[0]]))
+        self.assertFalse(self.wakes or self.decisions())
+
+    def test_model_use_lost_receipt_replay_and_separate_preview_budget(self):
+        path = Path(__file__).resolve().parents[4] / "loom-oi-apps/apps/model-use/worker.py"
+        if not path.is_file() or not importlib.util.find_spec("jsonschema"):
+            self.skipTest("requires sibling model-use and its jsonschema dependency")
+        module_spec = importlib.util.spec_from_file_location("fixture_model_use", path)
+        worker = importlib.util.module_from_spec(module_spec)
+        module_spec.loader.exec_module(worker)
+        provider_calls = []
+
+        class Provider(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                provider_calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                answer = json.dumps({"answer": "yes", "evidence": [0], "uncertainty": "low"})
+                body = json.dumps(
+                    {"choices": [{"message": {"content": answer}}], "usage": {"total_tokens": 42}}
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.body = dict(MSG, content="与上次一致。")
+        signal = {"service": "model-use", "action": "evaluate_signal", "revision": "v1", "model_ref": "m"}
+        self.config.update(
+            allow_recompute=True,
+            signals=[
+                dict(
+                    signal,
+                    app="model-use",
+                    channel="c",
+                    grant_id="local-v7",
+                    max_live_calls=1,
+                    max_preview_calls=1,
+                    question="回答与原问题一致吗",
+                    source=SCOPE,
+                    purpose_ref=SPEC["purpose_ref"],
+                    expires_ms=int(time.time() * 1000) + 60000,
+                )
+            ],
+        )
+        rule = dict(SPEC, signal=signal, budget={"max_model_calls_per_event": 1})
+        grant = {
+            "service": "model-use",
+            "identity": "test",
+            "routes": ["m"],
+            "actions": ["evaluate_signal", "get_operation"],
+            "materials": {
+                material(self.body): {
+                    "text": self.body["content"],
+                    "expires": time.time() + 60,
+                    "actions": ["evaluate_signal"],
+                }
+            },
+        }
+        config = {
+            "db": str(Path(self.config["db"]).with_name("model.db")),
+            "grants": [grant],
+            "routes": {
+                "m": {
+                    "model": "fixture",
+                    "revision": "v1",
+                    "location": "local",
+                    "actions": ["evaluate_signal"],
+                    "max_chars": 4096,
+                    "base_url": f"http://127.0.0.1:{server.server_port}",
+                }
+            },
+        }
+        operations = []
+
+        def infer(f):
+            operations.append(f["action"])
+            result = worker.execute(
+                config,
+                {
+                    "context": {"vmcp_id": "model-use", "access_identity": "test"},
+                    "handler": f["action"],
+                    "input": f["input"],
+                },
+            )
+            if len(operations) == 1:
+                raise TimeoutError()
+            return result
+
+        self.signal = infer
+        self.call("apply_rule", request_id="install", spec=rule)
+        self.rules.tick()
+        self.accept("zero", "first", "e1")
+        self.rules.tick()
+        self.assertEqual(self.state()["waiting"], 1)
+        with self.rules.db:
+            self.rules.db.execute("UPDATE waits SET retry_ms=1")
+        self.restart()
+        self.assertEqual(len(self.wakes), 1)
+        self.assertEqual(operations, ["evaluate_signal", "get_operation"])
+        self.assertEqual(self.decisions()[0]["inference"]["usage"]["total_tokens"], 42)
+        samples = [{"event_ref": "e1"}]
+        reuse = self.call("preview_rule", rule=rule, samples=samples)
+        self.assertEqual(reuse["items"][0]["model_calls"], 0)
+        self.assertEqual(len(provider_calls), 1)
+        preview = {"rule": rule, "samples": samples, "mode": "recompute", "request_id": "preview"}
+        self.assertEqual(self.call("preview_rule", **preview)["items"][0]["model_calls"], 1)
+        self.assertEqual(self.call("preview_rule", **preview)["items"][0]["model_calls"], 0)
+        with self.assertRaises(ValueError):
+            self.call("preview_rule", **dict(preview, request_id="another"))
+        self.assertEqual(self.state()["model_calls"], 1)
+        self.assertEqual(self.state()["preview_model_calls"], 1)
+        self.assertEqual(len(self.wakes), 1)
+        self.assertEqual(len(provider_calls), 2)
 
 
 if __name__ == "__main__":
