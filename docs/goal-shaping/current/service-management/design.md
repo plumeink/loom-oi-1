@@ -24,6 +24,10 @@
 
 [目标与范围](../../../spec/goals/ra-workspaces.md) · [管理 Action、实例与执行契约](../../../spec/reference/ra-workspaces.md) · [MAC-WS-01](../../../spec/goals/ra-workspaces.md#mac-ws-01)
 
+从[执行 Service 的元数据](../../../spec/reference/ra-workspaces.md#environment)即可辨认工作区及其当前绑定。列出可查入口无需读取项目材料。One 根据过去的经历和当前事项决定是否进一步了解，RA 根据会话选择收窄入口，OI 对每一次实际操作复核调用权限和来源。
+
+**收到邀请时不要求人手动关联资料。** 在已经获准的个人工作区内，One 可查询少量相关目录和题名，再由当前 Session 核实原件。两份同名资料允许来自不同项目。换话题、重建生活 Matter 的主 Session 或撤回权限时，已有引用只供定位，实际访问按本次来源和许可复核。见[目录发现与资料归属](../../../spec/reference/ra-workspaces.md#matter-view)。
+
 ### 同一个 Workspace 支持共享和按身份分配目录
 
 **已确认的合并目标，待实现。** 官方 `workspace` 统一维护工作区定义和目录绑定。开发项目可以共享，日常办公可以每段对话独立，也可以让同一 Agent 或用户在不同会话中延续自己的文件。管理员选择目录策略和所需应用，使用者仍按原方式选择一个或多个工作区。每个工作区仍只有一份聚合执行 Service。

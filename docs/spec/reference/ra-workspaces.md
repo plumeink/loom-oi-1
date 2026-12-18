@@ -95,6 +95,26 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 - 创建中、停止中、停用、无可用成员或发布失败时，管理目录仍可查看该工作区和原因，执行入口不可被新选。部分可用时仅发布可验证的可用成员。删除完成后撤下执行 Service，不能把旧 ID 转给新项目。
 - Host 离线或管理 App 失联时，OIS 和 RA 保留有权查看的上次状态及时间，标为离线或过期。不能将查询失败解释成空清单，也不能把离线管理操作报告为成功。失去执行登记时停止派发。重连后核对实际登记并恢复原身份。消费目录读取失败时不覆盖最后一次完整目录，原授权已撤回时不得继续按缓存调用。
 
+<a id="environment"></a>
+
+## 从环境入口到实际材料
+
+官方 Workspace 用已存在的托管执行 Service 发布工作区。OIS 提供受信的 Host、Service 和可见成员。管理实例仅将 `capabilities`、`workspace_id`、`manager_service`、`alias`、`name`、`binding_revision`、`directory_policy` 以及按主体分配时的 `subject_kind` 放入发布元数据。物理路径只参与计算绑定摘要，个人身份、文件名、正文和 WebDAV 配置均留在 Host。RA 用工作区 ID 作为 `workspace_ref`，通过绑定修订区分执行来源。相同的绑定可以对应不同时间的内容。
+
+调用方先在授权目录里找可用成员。仅查询发布信息不会触发任何项目 Action。若需要进一步核对，`directory_info` 查询目录状态且不分配目录，`list_directory`、`find_files` 和 `list_skills` 在对应成员获授时分别用于发现候选。它们是独立调用，按目录策略处理。读取文件、检索正文或加载 Skill 需调用相应成员，单独核验。查询结果不完整时不能认定某份材料不存在。
+
+记忆中的关联只影响调用方要核对的问题。工作区不会因邀请内容、过去的经历或同名文件自动绑定到某个 Matter，OIS 不接收或解释 One 的偏好。
+
+<a id="matter-view"></a>
+
+### 当前事项与目录发现
+
+**已有操作。** [Filesystem 契约](../../../apps/filesystem/app.yaml)的 `list_directory` 读取授权根内一层元数据。调用方可以按相对路径、页大小和游标缩小查询。保留实际来源和覆盖范围，截断、超时或目录变化均不能证明文件不存在。题名可能含敏感信息，接收端应先核实可见范围，再选择哪些题名交给模型。进一步读取正文或按内容搜索另走对应 Action。
+
+**One 的接入。** 在已经配置的个人工作区内，One 用受限的目录查询为当前话题或个人回顾提供候选。本人获准的会话可以使用 One 的 `status(scope=environment, query=…)` 定向查找题名。这个工具由 One 组织查询，OI 只接收实际的目录操作。它不要求为每个 Matter 新建工作区，不会自动选择其他 Host 上的同名资源，也没有从 OIS 建立跨文件、记忆和场景的全文索引。
+
+**跨 Session 要求。** 交接时保留待查问题、资料来源和允许复核的引用。RA 与 One 根据新 Session、受众和有效修订重新准备当前上下文。主 Session 关注整段生活的职责不会增加工具权限，也无需审批其他会话的日常读操作。绑定修订只能证明执行来源，正文是否更新需另查原件。对已过期的候选重新发现，禁止借旧引用切换到范围更大的 Service。[环境入口验收](../goals/ra-workspaces.md#environment)
+
 <a id="ra-selection"></a>
 
 ## RA 选择、去重和 Run

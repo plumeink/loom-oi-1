@@ -323,13 +323,7 @@ func (m *manager) Reconcile(ctx context.Context, d workspace.Definition) error {
 		}
 		members = append(members, protocol.PublishedMember{Name: name, App: m.name, Action: name})
 	}
-	data, _ := json.Marshal([]any{d.Generation, path, members})
-	revision := fmt.Sprintf("%x", sha256.Sum256(data))
-	metadata := map[string]any{"capabilities": []string{"loom.workspace.v1"}, "workspace_id": d.ID, "manager_service": m.name, "alias": d.Alias, "name": d.Name, "binding_revision": revision}
-	metadata["directory_policy"] = d.Policy
-	if d.Private() {
-		metadata["subject_kind"] = d.Policy.SubjectKind
-	}
+	revision, metadata := m.publicationMetadata(d, path, members)
 	input := map[string]any{"id": service, "name": d.Name, "revision": revision, "members": members, "metadata": metadata}
 	if err := m.host("apply_publication", input, nil); err != nil {
 		return err
@@ -337,6 +331,26 @@ func (m *manager) Reconcile(ctx context.Context, d workspace.Definition) error {
 	m.revisions[d.ID] = revision
 	m.generations[d.ID] = d.Generation
 	return nil
+}
+
+// Discovery is a projection of the binding, never an inspection of the
+// selected directory. The host path participates only in the revision.
+func (m *manager) publicationMetadata(d workspace.Definition, path string, members []protocol.PublishedMember) (string, map[string]any) {
+	data, _ := json.Marshal([]any{d.Generation, path, members})
+	revision := fmt.Sprintf("%x", sha256.Sum256(data))
+	metadata := map[string]any{
+		"capabilities":     []string{"loom.workspace.v1"},
+		"workspace_id":     d.ID,
+		"manager_service":  m.name,
+		"alias":            d.Alias,
+		"name":             d.Name,
+		"binding_revision": revision,
+		"directory_policy": d.Policy,
+	}
+	if d.Private() {
+		metadata["subject_kind"] = d.Policy.SubjectKind
+	}
+	return revision, metadata
 }
 
 func (m *manager) start() error {
