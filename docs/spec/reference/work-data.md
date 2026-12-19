@@ -34,6 +34,14 @@
 
 **工程和交付件怎样衔接。** 搜索文件或正文须检查 `status.complete`。`read_file` 返回 `revision=null` 时不能发起条件覆盖。`edit_file` 的每段旧文本都要在同一修订中唯一命中且互不重叠。音频由创作工具导出，上传方用指向同一文件的本机路径。遇到 `COMMIT_UNCONFIRMED` 时取错误详情的 `store_path` 做 `lookup_file`，核对完整 `expected_file_ref`。不匹配时停止。目标 Host 的 `get_file` 校验字节数和摘要后才会提交，`ALREADY_EXISTS` 时保留原文件。若消费身份不匹配，应由有权者安排交付，不能通过改填引用取得跨身份读取权。
 
+<a id="spontaneous"></a>
+
+### 个人回顾中的只读查询（联调目标）
+
+沿用 `memory-use` 的 `search_memory`，由提供方发布[无主题取材契约](https://github.com/wyw-ai/memory-use/blob/main/docs/spec/reference/integration.md#spontaneous)。OIS 沿 Service 的有效可见范围把调用交给已绑定的实例，OIC 按原契约转发。不要在中间层加人物、主题、通配查询或默认工作区。只有当提供方契约已包含该模式，且本次受信身份、用途与范围允许时，才可调用 `focus.mode="spontaneous"`。模型传入的参数不能自行证明权限。
+
+命中、空结果、未发布该模式、撤权和调用不可用分别保留依据。只读回忆不产生待办，不触发联系人订阅。展开文件、试听、邀请和发送各用原服务的有效权限、当前版本与操作回执。One 主对话走 One 宿主。无新素材、未连接场景或本次记忆查询失败时，[One 的个人窗口](https://github.com/wyw-ai/loom-one/blob/main/docs/spec/architecture/context.md#private-initiative)仍可运行。保持现有 Action 数量，无需提供独立的主动联系 App。
+
 <a id="sql-use"></a>
 
 ## sql-use · Agent 自己组织工作表
