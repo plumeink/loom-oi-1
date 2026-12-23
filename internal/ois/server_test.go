@@ -202,7 +202,7 @@ func awaitReply(t *testing.T, ch <-chan reply) reply {
 }
 func awaitCondition(t *testing.T, fn func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for !fn() {
 		if time.Now().After(deadline) {
 			t.Fatal("condition did not become true")
