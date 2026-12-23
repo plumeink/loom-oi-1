@@ -95,7 +95,7 @@ instances:
 	h.config.AppConfig = nil
 	p := mustLocal(t, h, "upgrade_app", review)
 	changes := p["delegation_changes"].(obj)["host"].(obj)
-	if !validDigest(str(p, "delegation_approval")) || fmt.Sprint(p["requires_stop"]) != "[host]" ||
+	if !validDigest(str(p, "delegation_approval")) || fmt.Sprint(p["requires_stop"]) != "[host]" || len(p["instances"].([]any)) != 1 ||
 		changes["added_config"].(obj)["file_read_only"] != true || changes["added_settings"].(obj)["files"].(obj)["read_only"] != true ||
 		strings.Contains(fmt.Sprint(p), "edited") || hashValue(h.device) != before {
 		t.Fatal(p)

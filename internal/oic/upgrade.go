@@ -221,9 +221,14 @@ func (h *Host) previewUpgrade(plan installPlan) (map[string]any, error) {
 	result := h.installResult("", plan, false)
 	delete(result, "plan_id")
 	result["dry_run"] = true
-	result["instances"] = instances
 	stops := slices.AppendSeq([]string{}, maps.Keys(stopRequired))
 	slices.Sort(stops)
+	for _, name := range stops {
+		if !slices.ContainsFunc(instances, func(v map[string]any) bool { return v["name"] == name }) {
+			instances = append(instances, h.instanceView(h.device.Instances[name]))
+		}
+	}
+	result["instances"] = instances
 	result["requires_stop"] = stops
 	result["service_compatible"] = true
 	result["config_check"] = "host_validated"
@@ -300,8 +305,9 @@ func (h *Host) extendDelegation(i *deviceInstance, old, proposed deviceInstance,
 			if _, configured := h.config.AppConfig[pkg][key]; configured || key == "oic_instance" || key == after.Fields[pkg] || !slices.Contains(after.Packages, pkg) {
 				return fmt.Errorf("cannot add delegated setting %s.%s", pkg, key)
 			}
+			owner := delegatedOwner(*i)
 			for _, child := range h.device.Instances {
-				if child.Owner == delegatedOwner(*i) && child.Package == pkg {
+				if child.Owner == owner && child.Package == pkg {
 					if _, set := child.Config[key]; set {
 						return fmt.Errorf("cannot override %s setting %s", child.Name, key)
 					}
