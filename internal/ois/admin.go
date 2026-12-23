@@ -154,6 +154,9 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		// its published services. Compare the operational fields only.
 		old.Description = ch.Description
 		changed := !reflect.DeepEqual(old, ch)
+		if changed || r.Method == http.MethodDelete {
+			delete(next.DeviceEnrollments, id)
+		}
 		if exists && s.registeredLocked(id) != nil && changed && r.Method == http.MethodPut && (len(ch.ManagementActions) > 0 || len(old.ManagementActions) > 0 || len(old.PublishServices) > 0 || len(ch.PublishServices) > 0 || len(ch.ManagedApps) > 0 || len(old.ManagedApps) > 0) {
 			fail("CHANNEL_CONNECTED", "stop the connected OIC before changing publication grants")
 			return

@@ -61,7 +61,7 @@ try {
     $marker = Join-Path $client 'workspace-installed'
     if ($Workspace -and -not (Test-Path -LiteralPath $marker)) {
         $bundle = Join-Path $PSScriptRoot 'workspace-bundle/bundle.yaml'
-        & $oic --config $clientConfig install $bundle --set "root=$([IO.Path]::GetFullPath($Workspace))" --set name=local
+        & $oic --config $clientConfig install $bundle --set "root=$([IO.Path]::GetFullPath($Workspace))" --set name=local --set 'apps=filesystem,shell,skills'
         if ($LASTEXITCODE -ne 0) { throw 'Workspace installation failed' }
         [IO.File]::WriteAllText($marker,'installed',$utf8)
     }

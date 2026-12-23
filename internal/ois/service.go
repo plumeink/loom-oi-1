@@ -160,6 +160,9 @@ func (s *Server) accessedServiceForGrantLocked(id, bearer string, secure, mcp bo
 	if svc.Access.CredentialEnv == pairedOnly {
 		return Service{}, "", protocol.Err("UNAUTHENTICATED", "requires an approved Service pairing")
 	}
+	if p := s.state.Published[id]; p.EnrollmentSubject != "" && !s.state.DeviceEnrollments[p.Channel].enabled(s.cfg.DeviceInvites) {
+		return Service{}, "", protocol.Err("UNAUTHENTICATED", "device enrollment policy is no longer active")
+	}
 	if s.isManagerLocked(id) {
 		if !s.managementCredential(bearer) {
 			return Service{}, "", protocol.Err("UNAUTHENTICATED", "workspace management credentials required")

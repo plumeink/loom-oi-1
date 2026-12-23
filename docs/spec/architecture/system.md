@@ -2,6 +2,11 @@
 
 OI 通过 Service 发布有固定来源的 Action 和 Event。单机可独立运行，多副本按逻辑部署共享持久状态。下面用一次 Shell 调用展示执行边界，双向通信、事件与多副本见[完整链路](host-events.md)。[概念模型](../concepts/model.md) · [验收范围](../README.md)
 
+<a id="device-join"></a>
+## 消费方与设备独立接入
+
+OIS 管理 Host 身份、通道、发布、消费授权及路由。OIC 在本机核对邀请，安装经确认的 Bundle，托管服务并持久保存连接。Workspace 管理 App 创建聚合服务。消费方可自带安装入口、产品界面和自身的身份映射，OIS 不负责消费产品的 Agent 或会话配置。邀请只关联受托签发者、本次 Host 和特定服务的消费上限。关闭此扩展不影响独立的 [CLI 配对与安装](../reference/cli.md#target)。
+
 ## 调用链与进程边界
 
 以下是 HTTP 和 MCP 调用单个终端成员的路径。

@@ -6,7 +6,9 @@ Workspace 管理 Host 上的项目定义、实例选择、修订和重试回执�
 
 ## 安装和启动
 
-在仓库根目录构建本机或目标平台的包。Linux 示例在输出目录中还包含 Dockerfile 和 [容器配置](../../scripts/workspace/oic.yaml)。macOS 使用 `--os darwin --arch arm64` 或 `--arch amd64`，Windows 使用 `--os windows --arch amd64`，并在受控机安装 PowerShell 7。跨平台复制到 Unix 时需保留可执行位。
+设备已有邀请时，可从独立发行目录执行 `oic --config <配置路径> join --invite <邀请文件> --bundle ./workspace-bundle/bundle.yaml`。普通配对和手动安装仍可直接使用。默认只启用 Filesystem 读取，追加 `--set apps=filesystem,shell,skills` 可选择终端与项目技能，确认允许文件写入再追加 `--set read_only=false`。Shell 拥有进程账户权限。
+
+在仓库根目录构建本机或目标平台的包。Linux 示例在输出目录中还包含 Dockerfile 和 [容器配置](../../scripts/workspace/oic.yaml)。macOS 使用 `--os darwin --arch arm64` 或 `--arch amd64`，Windows 使用 `--os windows --arch amd64`，仅在允许终端时需要 PowerShell 7。跨平台复制到 Unix 时需保留可执行位。
 
 ```sh
 python scripts/build-workspace.py --os linux --arch amd64 --out ./dist/oi

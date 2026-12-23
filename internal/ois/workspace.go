@@ -75,7 +75,7 @@ func (s *Server) workspaceEnabledLocked() bool {
 
 func (s *Server) hasWorkspaceAppsLocked() bool {
 	for ch, c := range s.directoryLocked() {
-		if !c.registered {
+		if _, enrolled := s.state.DeviceEnrollments[ch]; enrolled || !c.registered {
 			continue
 		}
 		for _, app := range s.snapshots[ch].Apps {
@@ -85,6 +85,16 @@ func (s *Server) hasWorkspaceAppsLocked() bool {
 		}
 	}
 	return false
+}
+
+// Invited channels may publish only through their named App. Legacy
+// workspace roles would implicitly add independent publication rights.
+func (s *Server) workspaceChannelLocked(ch string, conn *connection) bool {
+	if _, enrolled := s.state.DeviceEnrollments[ch]; enrolled {
+		return false
+	}
+	binding := s.state.Channels[ch]
+	return conn.registered && (binding.CredentialEnv != "" || s.state.HostTokens[ch] != "") && binding.ExpectedHostID == conn.hostID
 }
 
 func hostAlias(host string) string {
@@ -138,8 +148,7 @@ func (s *Server) workspaceCandidatesLocked() map[string][]*workspaceCandidate {
 	hosts := map[string][]*workspaceCandidate{}
 	for _, ch := range keys(s.directoryLocked()) {
 		conn := s.registeredLocked(ch)
-		binding := s.state.Channels[ch]
-		if !conn.registered || (binding.CredentialEnv == "" && s.state.HostTokens[ch] == "") || binding.ExpectedHostID != conn.hostID {
+		if !s.workspaceChannelLocked(ch, conn) {
 			continue
 		}
 		grouped := map[string]*workspaceCandidate{}

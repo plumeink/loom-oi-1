@@ -6,6 +6,7 @@
 
 | 阅读目的 | 入口 | 内容 |
 | --- | --- | --- |
+| OI 独立运行与受托设备邀请 | [验收](goals/packages.md#device-join) · [授权与交付](reference/packages.md#device-join) · [接入命令](reference/cli.md#device-join) | 可选的邀请权限与普通配对独立，消费方不参与本机实例的托管 |
 | 本人没有搜索词时能否沿记忆想起旧事 | [只读取材](reference/work-data.md#spontaneous) · [授权对照](goals/work-data.md#spontaneous) | 沿用现有查询成员，区分回忆、取原件和对外表达的授权 |
 | RA 的临时调查可以调用哪些工具 | [受限调查的目标和验收](reference/ois-access.md#context-scope) | 按真实委托限制读取、返回和失效后的再次调用。派生与接回由 RA 管理 |
 | 让 Agent 管工作表、共写文稿和找回交付件 | [协作目标](../goal-shaping/current/work-data/design.md) · [五个 App 的 Action](reference/work-data.md#actions) · [配乐联验](goals/work-data.md#music) | `sql-use` 与 `obsidian` 的目标设计，以及和 Filesystem、File Store、memory-use 的分工。维护方另见[原件到期与恢复](reference/oiapps/file-store.md#retention) |

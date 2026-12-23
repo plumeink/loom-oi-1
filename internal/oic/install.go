@@ -276,6 +276,40 @@ func expandInputs(in any, vars map[string]any) (any, error) {
 	}
 }
 
+// CLI --set carries strings. Normalise these and native JSON/YAML values
+// before expanding a variable into a config or a local delegation.
+func bundleInput(kind string, value any) (any, bool) {
+	text, isText := value.(string)
+	switch kind {
+	case "string":
+		return value, isText
+	case "directory":
+		return value, isText && filepath.IsAbs(text)
+	case "boolean":
+		if isText {
+			return text == "true", text == "true" || text == "false"
+		}
+		_, ok := value.(bool)
+		return value, ok
+	case "string_list":
+		var list []string
+		if isText {
+			list = strings.Split(text, ",")
+		} else if parseObject(value, &list) != nil {
+			return nil, false
+		}
+		seen := map[string]bool{}
+		for _, item := range list {
+			if item == "" || seen[item] {
+				return nil, false
+			}
+			seen[item] = true
+		}
+		return list, len(list) > 0
+	}
+	return nil, false
+}
+
 func (p *installPlan) parseBundle(ctx context.Context, h *Host, manifest string) error {
 	data, e := os.ReadFile(filepath.Join(h.artifactPath(p.Tree), manifest))
 	if e != nil {
@@ -314,8 +348,9 @@ func (p *installPlan) parseBundle(ctx context.Context, h *Host, manifest string)
 			return fmt.Errorf("required bundle input %s", k)
 		}
 		if v != nil {
-			text, ok := v.(string)
-			if !ok || (decl.Type != "string" && decl.Type != "directory") || (decl.Type == "directory" && !filepath.IsAbs(text)) {
+			var valid bool
+			v, valid = bundleInput(decl.Type, v)
+			if !valid {
 				return fmt.Errorf("invalid input %s", k)
 			}
 		}
@@ -352,6 +387,9 @@ func (p *installPlan) parseBundle(ctx context.Context, h *Host, manifest string)
 			for _, pkg := range grant.Packages {
 				if pkg == item.Package || !projectID.MatchString(grant.Fields[pkg]) || !slices.ContainsFunc(p.Packages, func(child devicePackage) bool { return child.Name == pkg }) {
 					return errors.New("instance delegation requires another bundled package and its directory field")
+				}
+				if _, ok := grant.Settings[pkg][grant.Fields[pkg]]; ok {
+					return errors.New("delegated settings cannot replace the directory field")
 				}
 			}
 			for _, root := range grant.Roots {

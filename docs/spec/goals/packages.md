@@ -2,6 +2,13 @@
 
 **交付目标与验收。** 已有[设备管理集成测试](../../../internal/integration/device_management_test.go)，当前命令见 [CLI](../reference/cli.md)。Windows 与 RA 联验须另行核对。这里定义脚本、Compose、内置管理入口和托管发布完成后的行为。[部署规则](../architecture/system.md#deployment) · [安装时序](../architecture/system.md#distribution) · [管理契约](../reference/packages.md)
 
+<a id="device-join"></a>
+## 独立使用与受托邀请
+
+OI 必须能脱离 Remote Agent、One 和模型服务完成独立启动、OIC 配对、Bundle 安装、Service 发布与消费。普通安装无需配置邀请签发方，无需为某个消费产品创建特殊账户。停掉消费方后，OIC 仍按本机配置恢复工作区，其他获授权客户端仍能使用各自的服务。
+
+可选的邀请机制允许管理员把有限的接入能力委托给一个消费方。用户在自己的设备上执行一条安装命令，确认目录、文件权限、终端、Skills 和自动连接。消费方只获得本次明确授权的执行服务。检验过期、重复兑换、同机其他项目、设备管理、成员变化、重启恢复、拒绝终端和只读文件等边界。独立部署和联合部署分别验收。
+
 ## 最少需要人做什么
 
 - OI 可以独立安装、升级、恢复与卸载。新设备安装 OIC、输入 OIS 地址，核对身份和管理范围。无需预装其他 App、填写 Registry 或配置 Redis。事后仍可撤销远程权限或使用本机 CLI 修复。

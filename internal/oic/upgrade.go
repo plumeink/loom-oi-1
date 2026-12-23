@@ -206,7 +206,7 @@ func (h *Host) canReplace(plan installPlan, old, next devicePackage, stopRequire
 		if err := h.validateSettings(x.Owner, x.Package, x.Config); err != nil {
 			return fmt.Errorf("instance %s: %w", ref, err)
 		}
-		settings, _ := h.instanceSettings(x)
+		settings, _, _ := h.instanceSettings(x)
 		for _, rt := range spec.runtimes {
 			if _, err := protocol.MarshalFrame(workerStartFrame(rt, settings), true); err != nil {
 				return fmt.Errorf("instance %s has invalid startup configuration: %w", ref, err)

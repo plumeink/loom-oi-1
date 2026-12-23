@@ -2,6 +2,31 @@
 
 **安装、授权与失败边界。** 当前实现见[设备管理接口](../../../internal/oic/management.go)、[安装器](../../../internal/oic/install.go)和 [CLI](cli.md)。[架构与时序](../architecture/system.md#distribution) · [联验](../goals/packages.md)
 
+<a id="device-join"></a>
+## 受托设备邀请
+
+独立部署默认不配置 `device_invites`。显式启用时，`issuer_env` 指向专用签发凭据，`consumer_env` 指向预先指定的消费凭据，`managed_app` 与 `capability` 限定可发布的管理实例与可消费的聚合服务。签发者不能自选消费凭据、管理 Action 或通配范围。
+
+`POST /api/v1/host/invitations` 使用签发凭据，正文只接受 `subject` 这一不透明标记。返回实例、Host、配对标识、短期兑换信息和到期时间。安装方补充设备可访问的 `url`。本机确认后走标准 Host 兑换与通道，发布首个符合限定的聚合服务时绑定来源与成员。目录中的 `metadata.enrollment_subject` 由 OIS 标注，App 自报无效。管理服务和将来新增的工作区不自动分享。
+
+在 OIS 根配置中可选加入以下策略。两个环境变量分别保存独立签发凭据与既有消费凭据。仅向受托签发方提供前者。关闭此功能时，标准配对、Bundle 安装、发布和消费仍可单独使用。
+
+```yaml
+device_invites:
+  issuer_env: OI_JOIN
+  consumer_env: OI_ACCESS
+  managed_app: workspace-manager
+  capability: loom.workspace.v1
+```
+
+发布者可从 OI 仓库根目录构建供 Windows x64 设备使用的独立客户端包。
+
+```sh
+python scripts/build-workspace.py --os windows --arch amd64 --device-archive --out oic-windows-amd64.zip
+```
+
+接入包不包含邀请和服务器配置。同一制品可供多台设备使用，每台设备单独申请邀请、确认目录并生成自己的身份。命令见 [OIC 接入](cli.md)。
+
 ## 一套宿主管理能力，两个入口
 
 | 模块 | 职责 |
@@ -46,39 +71,12 @@
 | 目标 Host | 在项目目录之外持久保存来源、清单版本和摘要、已解析的包版本、初始化实例标识及操作结果。正式安装后持有可用的包内容，不要求原始交付目录一直存在 |
 | 运行中的应用 | 持久保存项目定义及后续变更。运行时不从 Bundle 回读业务状态 |
 
-示例交付目录包含 `bundle.yaml` 和 `apps/{workspace,filesystem,shell,skills}/` 下各自的清单与运行文件。发布版按目标平台提供所需产物。下例对应[官方清单](../../../scripts/workspace/bundle.yaml)。`delegation` 约束管理实例可使用的包、路径字段、实际根目录与发布权。
+[官方 Workspace 清单](../../../scripts/workspace/bundle.yaml)与 `apps/{workspace,filesystem,shell,skills}/` 同包交付。默认仅启用只读文件。应用列表使用 `string_list`，命令行以逗号分隔。布尔输入 `read_only` 和 `require_all_apps` 分别控制文件权限及是否等全部选中应用就绪后才首次发布。`delegation.settings` 固定子实例设置，写入权在文件应用中执行，工作区的聚合成员也按同一范围过滤。终端权限另行确认。
 
-```yaml
-version: 1
-bundle: {code: workspace, name: Loom Workspace, version: "1.0.0"}
-inputs:
-  root: {type: directory, title: 工作区目录, required: true}
-  name: {type: string, title: 工作区名称, default: "${host.name}"}
-packages:
-  - path: ./apps/workspace/app.yaml
-  - path: ./apps/filesystem/app.yaml
-  - path: ./apps/shell/app.yaml
-  - path: ./apps/skills/app.yaml
-instances:
-  - id: workspace-manager
-    package: workspace
-    autostart: true
-    delegation:
-      packages: [filesystem, shell, skills]
-      directory_fields: {filesystem: root, shell: default_cwd, skills: workspace}
-      roots: ["${inputs.root}"]
-      publish: true
-    config:
-      environments: {projects: "${inputs.root}"}
-      available_apps: [filesystem, shell, skills]
-      default_workspace:
-        name: "${inputs.name}"
-        environment: projects
-        apps: [filesystem, shell, skills]
-```
+下例显式授予文件写入和当前账户的终端能力，并读取项目内的 Skills。直接使用 OI 时，无需安装 RA 或启用邀请签发。
 
 ```powershell
-oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-windows
+oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-windows --set apps=filesystem,shell,skills --set read_only=false
 ```
 
 - 安装器读取通用字段，按清单位置解析包路径，收集并校验输入，展示实例、配置及申请范围。变量仅引用声明输入和获准的宿主信息。禁止执行自定义安装脚本。交互时只追问缺失的必要参数和确认事项。非交互模式缺参数或缺权限就返回可处理的错误。

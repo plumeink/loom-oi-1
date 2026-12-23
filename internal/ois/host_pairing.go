@@ -11,6 +11,7 @@ import (
 )
 
 type hostPairing struct {
+	Invitation  *deviceEnrollment `json:"invitation,omitempty"`
 	HostID      string
 	Name        string
 	Code        string
@@ -25,6 +26,7 @@ type hostPairing struct {
 
 func (s *Server) registerHostPairingRoutes() {
 	s.hostPairings = map[string]*hostPairing{}
+	s.mux.HandleFunc("POST /api/v1/host/invitations", s.inviteDevice)
 	s.mux.HandleFunc("POST /api/v1/host/pairings", s.startHostPairing)
 	s.mux.HandleFunc("GET /host/pair/{id}", s.hostForm)
 	s.mux.HandleFunc("POST /api/v1/host/pairings/{id}/approve", s.approveHost)
@@ -38,6 +40,30 @@ func (s *Server) activeHost(id string) *hostPairing {
 	}
 	return p
 }
+
+// Both approval flows share the same bounded pool and exchange endpoint.
+func (s *Server) reserveHostLocked(w http.ResponseWriter, p *hostPairing) (string, string) {
+	for id := range s.hostPairings {
+		if s.activeHost(id) == nil {
+			delete(s.hostPairings, id)
+		}
+	}
+	if len(s.hostPairings) >= 128 {
+		writeError(w, 429, "", protocol.Err("CAPACITY_EXCEEDED", "too many pending devices"))
+		return "", ""
+	}
+	id, poll := protocol.ID("host_"), protocol.ID("device_")
+	p.PollHash = secretDigest(poll)
+	p.Expires = time.Now().UTC().Add(pairingLifetime)
+	s.hostPairings[id] = p
+	if err := s.savePairingLocked(); err != nil {
+		delete(s.hostPairings, id)
+		writeError(w, 503, "", protocol.Err("UNAVAILABLE", "cannot reserve host pairing"))
+		return "", ""
+	}
+	return id, poll
+}
+
 func (s *Server) startHostPairing(w http.ResponseWriter, r *http.Request) {
 	if !s.pairingTransport(w, r) {
 		return
@@ -52,30 +78,17 @@ func (s *Server) startHostPairing(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id := range s.hostPairings {
-		if s.activeHost(id) == nil {
-			delete(s.hostPairings, id)
-		}
-	}
-	if len(s.hostPairings) >= 128 {
-		writeError(w, 429, "", protocol.Err("CAPACITY_EXCEEDED", "too many pending devices"))
-		return
-	}
 	if !s.cfg.Admin.configured() {
 		if _, err := s.localPairingKey(); err != nil {
 			writeError(w, 500, "", protocol.Err("INTERNAL_ERROR", "approval key unavailable"))
 			return
 		}
 	}
-	id := protocol.ID("host_")
-	poll := protocol.ID("device_")
 	raw := strings.ToUpper(protocol.ID("")[:10])
 	code := raw[:5] + "-" + raw[5:]
-	p := &hostPairing{HostID: req.HostID, Name: req.Name, PollHash: secretDigest(poll), Code: code, Expires: time.Now().UTC().Add(pairingLifetime)}
-	s.hostPairings[id] = p
-	if err := s.savePairingLocked(); err != nil {
-		delete(s.hostPairings, id)
-		writeError(w, 503, "", protocol.Err("UNAVAILABLE", "cannot reserve host pairing"))
+	p := &hostPairing{HostID: req.HostID, Name: req.Name, Code: code}
+	id, poll := s.reserveHostLocked(w, p)
+	if id == "" {
 		return
 	}
 	uri := s.cfg.Server.PublicURL
@@ -107,7 +120,7 @@ func (s *Server) hostForm(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	p := s.activeHost(r.PathValue("id"))
-	if p == nil {
+	if p == nil || p.Invitation != nil {
 		pairingGone(w)
 		return
 	}
@@ -199,7 +212,8 @@ func (s *Server) exchangeHost(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.activeHost(r.PathValue("id"))
+	pairID := r.PathValue("id")
+	p := s.activeHost(pairID)
 	if p == nil || p.Rejected || subtle.ConstantTimeCompare([]byte(secretDigest(req.Poll)), []byte(p.PollHash)) != 1 {
 		pairingGone(w)
 		return
@@ -210,6 +224,15 @@ func (s *Server) exchangeHost(w http.ResponseWriter, r *http.Request) {
 	}
 	id := p.HostID
 	token := "oi_host_" + secretDigest(s.state.InstanceID+"/"+id+"/"+req.Poll)
+	if p.Invitation != nil {
+		if !p.Invitation.enabled(s.cfg.DeviceInvites) {
+			pairingGone(w)
+			return
+		}
+		// The invitation is single-use. Even its issuer cannot derive the
+		// permanent channel credential from a copy of the poll secret.
+		token = protocol.ID("oi_host_")
+	}
 	if s.state.HostTokens[id] != secretDigest(token) {
 		for chID, ch := range s.state.Channels {
 			if chID == id || ch.ExpectedHostID == id {
@@ -220,7 +243,17 @@ func (s *Server) exchangeHost(w http.ResponseWriter, r *http.Request) {
 		next := cloneState(s.state)
 		next.Channels[id] = Channel{Description: p.Name, ExpectedHostID: id, ManagementActions: p.Actions, PublishServices: p.Services, ManagedApps: p.ManagedApps}
 		next.HostTokens[id] = secretDigest(token)
+		if p.Invitation != nil {
+			if next.DeviceEnrollments == nil {
+				next.DeviceEnrollments = map[string]deviceEnrollment{}
+			}
+			next.DeviceEnrollments[id] = *p.Invitation
+			delete(s.hostPairings, pairID)
+		}
 		if err := s.saveLocked(next); err != nil {
+			if p.Invitation != nil {
+				s.hostPairings[pairID] = p
+			}
 			writeError(w, 500, "", protocol.Err("INTERNAL_ERROR", "cannot persist channel"))
 			return
 		}

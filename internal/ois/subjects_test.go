@@ -12,7 +12,7 @@ import (
 )
 
 func TestWorkspaceInvocation(t *testing.T) {
-	const actor = `{"issuer":"deployment","subject":"ra.dQ.cmVhZGVy"}`
+	const actor = `{"issuer":"deployment","subject":"actor1.dQ.cmVhZGVy"}`
 	read := func(inv, session string) (*nativeSubject, bool) {
 		e := wire.Envelope{Kind: "command", Payload: json.RawMessage(`{"invocation":` + inv + `,"arguments":{"caller":"untrusted"}}`)}
 		return workspaceCaller(e, json.RawMessage(session))
@@ -20,14 +20,15 @@ func TestWorkspaceInvocation(t *testing.T) {
 	valid := `{"caller":` + actor + `}`
 	x, ok := read(valid, `"s1"`)
 	if !ok || *x != (nativeSubject{"deployment", "u", "reader", "s1"}) {
-		t.Fatal("RA fixture", x)
+		t.Fatal("direct caller", x)
 	}
 	for _, inv := range []string{
+		`{"caller":{"issuer":"deployment","subject":"ra.dQ.cmVhZGVy"}}`,
 		"null", "{}", `{"caller":` + actor + `,"on_behalf_of":` + actor + `}`,
 		`{"caller":` + actor + `,"initiator":` + actor + `}`,
-		`{"caller":{"issuer":"deployment","subject":"ra.dQ==.cmVhZGVy"}}`,
-		`{"caller":{"issuer":"deployment","subject":"ra.dQ._w"}}`,
-		`{"caller":{"issuer":"deployment","subject":"ra.dQ.cmVhZGVy.other"}}`,
+		`{"caller":{"issuer":"deployment","subject":"actor1.dQ==.cmVhZGVy"}}`,
+		`{"caller":{"issuer":"deployment","subject":"actor1.dQ._w"}}`,
+		`{"caller":{"issuer":"deployment","subject":"actor1.dQ.cmVhZGVy.other"}}`,
 	} {
 		if _, ok := read(inv, `"s1"`); ok {
 			t.Fatal("unexpected identity", inv)

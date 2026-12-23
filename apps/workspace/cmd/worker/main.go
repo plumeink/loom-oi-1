@@ -20,16 +20,18 @@ import (
 )
 
 type manager struct {
-	read        *bufio.Scanner
-	write       *json.Encoder
-	waiting     []protocol.Frame
-	name        string
-	config      workspace.Config
-	app         *workspace.App
-	setupErr    error
-	revisions   map[string]string
-	generations map[string]string
-	failures    map[string]string
+	read               *bufio.Scanner
+	write              *json.Encoder
+	waiting            []protocol.Frame
+	name               string
+	filesystemReadOnly bool
+	requireAllApps     bool
+	config             workspace.Config
+	app                *workspace.App
+	setupErr           error
+	revisions          map[string]string
+	generations        map[string]string
+	failures           map[string]string
 }
 
 var handlers = []string{"list_workspaces", "get_workspace", "list_available_apps", "create_workspace", "update_workspace", "start_workspace", "stop_workspace", "delete_workspace"}
@@ -101,6 +103,15 @@ func (m *manager) Packages() ([]workspace.Package, map[string]string) {
 			continue
 		}
 		binding := entry.Contracts.Workspace
+		if entry.Name == "filesystem" && m.filesystemReadOnly {
+			binding.Actions = slices.DeleteFunc(binding.Actions, func(action string) bool {
+				switch action {
+				case "list_directory", "find_files", "search_content", "read_file", "view_image":
+					return false
+				}
+				return true
+			})
+		}
 		if binding.RootField == "" || len(binding.Actions) == 0 || slices.ContainsFunc(binding.Actions, func(k string) bool { return !slices.Contains(entry.Actions, k) }) {
 			failures[entry.Name] = "missing or invalid workspace declaration"
 			continue
@@ -314,7 +325,11 @@ func (m *manager) Reconcile(ctx context.Context, d workspace.Definition) error {
 			members = append(members, member)
 		}
 	}
-	if len(members) == 0 {
+	// A consumer can be bound to the first publication. Avoid permanently
+	// binding a subset when one of the locally selected workers failed.
+	if len(members) == 0 || m.requireAllApps && slices.ContainsFunc(d.Apps, func(code string) bool {
+		return m.failures[d.InstanceIDs[code]] != ""
+	}) {
 		return nil
 	}
 	for _, name := range directoryHandlers {
@@ -363,16 +378,20 @@ func (m *manager) start() error {
 			Name  string
 			State string `json:"state_dir"`
 		} `json:"oic_instance"`
-		Environments map[string]string                  `json:"environments"`
-		Available    []string                           `json:"available_apps"`
-		Profiles     map[string]workspace.WebDAVProfile `json:"webdav_profiles"`
-		Default      *workspace.Selection               `json:"default_workspace"`
+		Environments       map[string]string                  `json:"environments"`
+		Available          []string                           `json:"available_apps"`
+		FilesystemReadOnly bool                               `json:"filesystem_read_only"`
+		RequireAllApps     bool                               `json:"require_all_apps"`
+		Profiles           map[string]workspace.WebDAVProfile `json:"webdav_profiles"`
+		Default            *workspace.Selection               `json:"default_workspace"`
 	}
 	data, _ := json.Marshal(f.Config)
 	if json.Unmarshal(data, &params) != nil || !filepath.IsAbs(params.Host.State) || params.Host.Name == "" {
 		return errors.New("missing local instance delegation")
 	}
 	m.name = params.Host.Name
+	m.filesystemReadOnly = params.FilesystemReadOnly
+	m.requireAllApps = params.RequireAllApps
 	m.config = workspace.Config{Default: params.Default, Environments: params.Environments, Packages: map[string]string{}, Profiles: params.Profiles}
 	for _, dir := range params.Environments {
 		if !filepath.IsAbs(dir) || os.MkdirAll(dir, 0700) != nil {

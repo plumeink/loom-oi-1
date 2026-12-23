@@ -125,21 +125,53 @@ type deviceGrant struct {
 	Actions  []string `json:"management_actions"`
 }
 
-func Pair(ctx context.Context, config, raw string, options PairOptions) (bool, error) {
-	var invitation struct {
-		devicePair
-		HostID string `json:"host_id"`
-		URL    string `json:"url"`
+type HostInvitation struct {
+	devicePair
+	HostID     string `json:"host_id"`
+	URL        string `json:"url"`
+	InstanceID string `json:"instance_id"`
+}
+
+func ReadInvitation(path string) (*HostInvitation, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
 	}
+	defer f.Close()
+	var invite HostInvitation
+	data, err := io.ReadAll(io.LimitReader(f, 65537))
+	if err != nil || len(data) > 65536 || json.Unmarshal(data, &invite) != nil || invite.Poll == "" || !projectID.MatchString(invite.ID) || !projectID.MatchString(invite.HostID) || !invite.Expires.After(time.Now()) {
+		return nil, errors.New("invalid or expired invitation")
+	}
+	invite.URL = strings.TrimRight(invite.URL, "/")
+	if err := validEndpoint(invite.URL); err != nil {
+		return nil, err
+	}
+	return &invite, nil
+}
+
+func Pair(ctx context.Context, config, raw string, options PairOptions) (bool, error) {
+	var invitation *HostInvitation
 	if options.Invite != "" {
-		f, e := os.Open(options.Invite)
+		var e error
+		invitation, e = ReadInvitation(options.Invite)
 		if e != nil {
 			return false, e
 		}
-		defer f.Close()
-		data, e := io.ReadAll(io.LimitReader(f, 65537))
-		if e != nil || len(data) > 65536 || json.Unmarshal(data, &invitation) != nil || invitation.Poll == "" || !projectID.MatchString(invitation.ID) || !projectID.MatchString(invitation.HostID) || !invitation.Expires.After(time.Now()) {
-			return false, errors.New("invalid or expired invitation")
+	}
+	return pair(ctx, config, raw, options, invitation, false)
+}
+
+// Join uses the invitation that was displayed before confirmation. The new
+// workspace must not be exposed to other connections or a remote OIC manager.
+func (invite *HostInvitation) Join(ctx context.Context, config, name, caFile string) (bool, error) {
+	return pair(ctx, config, "", PairOptions{Name: name, CAFile: caFile, NonInteractive: true}, invite, true)
+}
+
+func pair(ctx context.Context, config, raw string, options PairOptions, invitation *HostInvitation, workspaceOnly bool) (bool, error) {
+	if invitation != nil {
+		if !invitation.Expires.After(time.Now()) {
+			return false, errors.New("invitation expired")
 		}
 		if raw != "" || (options.HostID != "" && options.HostID != invitation.HostID) {
 			return false, errors.New("invitation already specifies the Host and OIS")
@@ -161,12 +193,20 @@ func Pair(ctx context.Context, config, raw string, options PairOptions) (bool, e
 	if options.HostID != "" && options.HostID != c.Host.ID {
 		return false, errors.New("cannot replace an existing Host identity")
 	}
+	if workspaceOnly && (c.Host.Name != options.Name || len(c.Connections) > 0 ||
+		!c.LocalOnly && c.OIS.URL != address || len(c.Management.Actions) > 0 ||
+		c.WorkspaceManager != nil || len(c.AppConfig) > 0 || c.StateDir != filepath.Join(filepath.Dir(path), ".oic")) {
+		return false, errors.New("join requires a dedicated OIC configuration or a retry with the same host, name and OIS")
+	}
 	selected := options.Connection
 	if selected != "" && !projectID.MatchString(selected) {
 		return false, errors.New("invalid connection name")
 	}
 	for name, p := range c.profiles() {
 		if strings.TrimRight(p.URL, "/") == address {
+			if invitation != nil && invitation.InstanceID != "" && p.InstanceID != invitation.InstanceID {
+				return false, errors.New("invitation does not match the configured OIS identity")
+			}
 			if selected != "" && selected != name {
 				return false, errors.New("OIS already configured under " + name)
 			}
@@ -207,6 +247,9 @@ func Pair(ctx context.Context, config, raw string, options PairOptions) (bool, e
 	if err != nil {
 		return false, err
 	}
+	if invitation != nil && invitation.InstanceID != "" && expected != invitation.InstanceID {
+		return false, errors.New("invitation does not match the discovered OIS identity")
+	}
 	for _, p := range c.profiles() {
 		if p.InstanceID == expected {
 			return false, errors.New("OIS deployment already connected under " + p.Name)
@@ -223,7 +266,7 @@ func Pair(ctx context.Context, config, raw string, options PairOptions) (bool, e
 	endpoint := address + "/api/v1/host/pairings"
 	var p devicePair
 	pending := filepath.Join(c.StateDir, "pairing-"+hashValue([]string{address, expected, c.Host.ID})+".json")
-	if options.Invite != "" {
+	if invitation != nil {
 		p = invitation.devicePair
 	} else {
 		data, e := os.ReadFile(pending)
@@ -251,12 +294,12 @@ func Pair(ctx context.Context, config, raw string, options PairOptions) (bool, e
 			}
 		}
 	}
-	if options.Progress != nil && options.Invite == "" {
+	if options.Progress != nil && invitation == nil {
 		if e := json.NewEncoder(options.Progress).Encode(map[string]string{"host_id": c.Host.ID, "pairing_id": p.ID, "verification_uri": p.URI, "code": p.Code}); e != nil {
 			return false, e
 		}
 	}
-	if options.Browse != nil && !options.NonInteractive && options.Invite == "" && p.URI == address+"/host/pair/"+url.PathEscape(p.ID) {
+	if options.Browse != nil && !options.NonInteractive && invitation == nil && p.URI == address+"/host/pair/"+url.PathEscape(p.ID) {
 		options.Browse(p.URI)
 	}
 	var grant deviceGrant
@@ -289,6 +332,9 @@ func Pair(ctx context.Context, config, raw string, options PairOptions) (bool, e
 	if grant.Instance != expected {
 		return false, errors.New("OIS identity changed")
 	}
+	if workspaceOnly && len(grant.Actions) > 0 {
+		return false, errors.New("workspace invitation must not include OIC management actions")
+	}
 	allowed := managementActions()
 	for _, name := range grant.Actions {
 		if _, ok := allowed[name]; !ok {
@@ -316,7 +362,7 @@ func Pair(ctx context.Context, config, raw string, options PairOptions) (bool, e
 	if err := writeConnection(path, c); err != nil {
 		return false, err
 	}
-	if options.Invite == "" {
+	if invitation == nil {
 		_ = os.Remove(pending)
 	}
 	return true, nil

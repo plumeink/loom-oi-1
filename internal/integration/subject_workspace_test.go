@@ -23,8 +23,7 @@ func TestSubjectWorkspaceBundle(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "projects")
 	type obj = map[string]any
 	d := pairConfiguredDevice(t, map[string]obj{
-		"filesystem": {"read_only": false},
-		"workspace":  {"webdav_profiles": obj{"office": obj{"read_only": true}}},
+		"workspace": {"webdav_profiles": obj{"office": obj{"read_only": true}}},
 	})
 	manage := func(action string, in obj) obj {
 		t.Helper()
@@ -34,7 +33,7 @@ func TestSubjectWorkspaceBundle(t *testing.T) {
 		}
 		return result.(obj)
 	}
-	plan := manage("plan_install", obj{"source": bundle, "inputs": obj{"name": "dev", "root": root}})
+	plan := manage("plan_install", obj{"source": bundle, "inputs": obj{"name": "dev", "root": root, "read_only": "false"}})
 	manage("install_app", obj{"plan_id": plan["plan_id"]})
 	const manager = "workspace-manager"
 	d.waitFor(manager)

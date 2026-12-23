@@ -32,7 +32,7 @@ type nativeSubject struct {
 }
 type subjectKey struct{}
 
-// Decode only the signed, direct RA assertion. The subsequent grant check binds
+// Decode the versioned direct caller assertion of any approved Core peer. The subsequent grant check binds
 // issuer, peer, owner, actions and expiry. Session is a resource scope, not a caller.
 func workspaceCaller(e wire.Envelope, rawSession json.RawMessage) (*nativeSubject, bool) {
 	inv, err := e.RequireInvocation()
@@ -43,7 +43,7 @@ func workspaceCaller(e wire.Envelope, rawSession json.RawMessage) (*nativeSubjec
 		return nil, false
 	}
 	fields := strings.Split(inv.Caller.Subject, ".")
-	if len(fields) != 3 || fields[0] != "ra" {
+	if len(fields) != 3 || fields[0] != "actor1" {
 		return nil, false
 	}
 	for i := 1; i <= 2; i++ {

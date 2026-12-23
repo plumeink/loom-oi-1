@@ -2,6 +2,7 @@ package ois
 
 import (
 	"crypto/subtle"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 const pairedOnly = "@pairing"
 
 type hostPublication struct {
+	EnrollmentSubject string `json:"enrollment_subject,omitempty"`
 	// DeclaredID is present only when an authorized manager's local name
 	// differs from its deployment-wide Service ID.
 	DeclaredID string         `json:"declared_id,omitempty"`
@@ -48,14 +50,26 @@ func managedServiceID(st persisted, cfg Channel, seen map[string]bool, name stri
 		!(name == pub.App && !pub.Aggregate || pub.Aggregate && strings.HasPrefix(name, pub.App+"-")) {
 		return name
 	}
+	if b := st.DeviceEnrollments[pub.Channel].Binding; b != nil && pub.Aggregate && b.DeclaredID == name {
+		return b.Service
+	}
 	for id, previous := range st.Published {
 		if previous.sameSource(pub) && previous.localID(id) == name {
 			return id
 		}
 	}
 	free := func(id string) bool {
-		_, exists := st.Services[id]
-		return !exists && !seen[id]
+		if _, exists := st.Services[id]; exists || seen[id] {
+			return false
+		}
+		// A temporary withdrawal must not let a second device take the
+		// enrolled Service's public name while the first one is stopped.
+		for _, enrollment := range st.DeviceEnrollments {
+			if b := enrollment.Binding; b != nil && b.Service == id {
+				return false
+			}
+		}
+		return true
 	}
 	if free(name) {
 		return name
@@ -82,7 +96,14 @@ func (p hostPublication) describe(row map[string]any) {
 	if p.Management {
 		row["metadata"] = map[string]any{"capabilities": []string{"loom.oic.v1"}}
 	} else if p.Metadata != nil {
-		row["metadata"] = p.Metadata
+		// The reserved field may also occur in a pre-upgrade catalog.
+		// Only the server's independent enrollment record can supply it.
+		metadata := maps.Clone(p.Metadata)
+		maps.DeleteFunc(metadata, func(k string, _ any) bool { return strings.EqualFold(k, "enrollment_subject") })
+		if p.EnrollmentSubject != "" {
+			metadata["enrollment_subject"] = p.EnrollmentSubject
+		}
+		row["metadata"] = metadata
 	}
 }
 func (s *Server) hostMatchesLocked(id, t string) bool {
@@ -164,6 +185,9 @@ func publicationFor(channel string, cfg Channel, app protocol.AppInfo) (string, 
 func publicationMetadata(m map[string]any, managed bool) map[string]any {
 	var safe map[string]any
 	for k, v := range m {
+		if strings.EqualFold(k, "enrollment_subject") {
+			continue
+		}
 		if k == "capabilities" {
 			if !managed {
 				continue
@@ -246,7 +270,8 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 		return next
 	}
 	seen := map[string]bool{}
-	consider := func(declared string, p hostPublication, svc Service) string {
+	enrollment, invited := s.state.DeviceEnrollments[channel]
+	consider := func(declared string, p hostPublication, svc Service, app protocol.AppInfo, members []protocol.PublishedMember) string {
 		if declared == "" {
 			return ""
 		}
@@ -258,10 +283,18 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 			p.DeclaredID = declared
 		}
 		prev, managed := s.state.Published[name]
-		if old, exists := s.state.Services[name]; exists {
-			if !managed || !prev.sameSource(p) || prev.localID(name) != declared {
-				return ""
+		old, exists := s.state.Services[name]
+		if exists && (!managed || !prev.sameSource(p) || prev.localID(name) != declared) {
+			return ""
+		}
+		if invited && enrollment.enabled(s.cfg.DeviceInvites) && enrollment.authorize(name, app, p, members) {
+			if s.state.DeviceEnrollments[channel].Binding == nil {
+				edit().DeviceEnrollments[channel] = enrollment
 			}
+			p.EnrollmentSubject = enrollment.Subject
+			svc.Access.CredentialEnv = enrollment.Policy.ConsumerEnv
+		}
+		if exists {
 			seen[name] = true
 			if reflect.DeepEqual(old, svc) && reflect.DeepEqual(prev, p) {
 				return name
@@ -296,13 +329,14 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 		}
 	}
 	for _, a := range apps {
-		manager := consider(publicationFor(channel, cfg, a))
+		id, pub, svc := publicationFor(channel, cfg, a)
+		manager := consider(id, pub, svc, a, nil)
 		for _, p := range a.Publications {
 			id, pub, svc := aggregatePublication(channel, cfg, a, p, index)
 			if manager != "" && manager != a.App && pub.Metadata["manager_service"] == a.App {
 				pub.Metadata["manager_service"] = manager
 			}
-			consider(id, pub, svc)
+			consider(id, pub, svc, a, p.Members)
 		}
 	}
 	for id, p := range s.state.Published {

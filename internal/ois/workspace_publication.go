@@ -146,8 +146,7 @@ func (s *Server) projectServicesLocked(profiles map[string][]workspaceProfile) (
 	channels := map[string][]string{}
 	for _, ch := range keys(s.directoryLocked()) {
 		conn := s.registeredLocked(ch)
-		binding := s.state.Channels[ch]
-		if !conn.registered || (binding.CredentialEnv == "" && s.state.HostTokens[ch] == "") || binding.ExpectedHostID != conn.hostID {
+		if !s.workspaceChannelLocked(ch, conn) {
 			continue
 		}
 		for _, app := range s.snapshots[ch].Apps {

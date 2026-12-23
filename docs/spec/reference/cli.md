@@ -6,6 +6,11 @@
 
 <a id="current"></a>
 
+<a id="device-join"></a>
+## 交互式设备接入
+
+`oic --config <配置路径> join --invite <临时邀请文件> --bundle <工作区 Bundle 清单>` 将本机确认、配对、安装、可选登录自启串联。目录、名称、写入、终端、Skills 和登录自启均由设备本人决定。文件读取为基础能力。终端拥有运行账户的系统权限，工作目录不能作为沙箱。保留 `connect` 和 `install` 作为独立操作，独立 OI 无需接入消费产品。
+
 ## 命令与参数
 
 从空目录启动 `ois start` 会为缺失的默认文件 `ois.yaml` 执行[初始化](../../../internal/ois/bootstrap.go)。新配置监听 `127.0.0.1:25100`，生成本机管理员凭据并启用本地 Core。也可用 `ois init` 预先创建并检查配置。手写文件省略监听地址时仍采用 `:25100`。首次使用 `oic start` 可以只初始化本机，接入已有 OIS 用 `oic connect`。设备配对与[消费授权](ois-api.md)分别管理。

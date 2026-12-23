@@ -1,16 +1,16 @@
 # Workspace 目录分配、归档与访问
 
-官方 `workspace` 1.1 Bundle 在[管理清单](../../../apps/workspace/app.yaml)中声明目录设置和执行动作。下面说明现有实现以及需要部署方另行验证的目标。项目、实例和 Service 继续遵循[工作区管理与执行契约](ra-workspaces.md)。
+官方 `workspace` 1.2 Bundle 在[管理清单](../../../apps/workspace/app.yaml)中声明目录设置和执行动作。下面说明现有实现以及需要部署方另行验证的目标。项目、实例和 Service 继续遵循[工作区管理与执行契约](ra-workspaces.md)。
 
-### 受信 RA 的调用身份
+### 受信消费方的调用身份
 
-按主体分配目录时，RA 将运行者放进 Core 命令的 `payload.invocation.caller`，另用 `payload.session_id` 标识当前会话。issuer 为 RA 的持久部署 ID。subject 的格式为 `ra.<owner>.<agent>`，两段均为原始 UTF-8 的无填充 Base64URL。例如用户 u 的 Agent reader 为 `ra.dQ.cmVhZGVy`。不同 Session 仍是同一位 Agent。该编码不提供保密性。
+按主体分配目录时，获准的消费方将运行者放进 Core 命令的 `payload.invocation.caller`，另用 `payload.session_id` 标识当前会话。issuer 为消费方的持久部署 ID。subject 的格式为 `actor1.<owner>.<actor>`，两段均为原始 UTF-8 的无填充 Base64URL。例如用户 u 的 Agent reader 为 `actor1.dQ.cmVhZGVy`。不同 Session 仍是同一位 Agent。该编码不提供保密性。
 
-OIS 仅从已认证且允许转达身份的对端接收这份声明，并检查该 Service 当前绑定的对端、签发域、租户、主体类型、动作、期限和指定 Agent。会话仅用于选择作用范围。用户目录仍需管理员指定实际用户和获准代理。工作区这一入口拒绝附加的代办或发起人，不接收工具参数里的身份，也不接受原 `payload.subject`。固定身份的配对不接受这份动态声明。切换协议时先排空旧任务，成组更新 RA 和 OIS 后再放行按主体分配的工作区。普通共享目录不需要这份声明。
+OIS 仅从已认证且允许转达身份的对端接收这份声明，并检查该 Service 当前绑定的对端、签发域、租户、主体类型、动作、期限和指定 Agent。会话仅用于选择作用范围。用户目录仍需管理员指定实际用户和获准代理。工作区这一入口拒绝附加的代办或发起人，不接收工具参数里的身份，也不接受原 `payload.subject`。固定身份的配对不接受这份动态声明。切换协议时先排空旧任务，成组更新使用动态身份的消费方和 OIS 后再放行按主体分配的工作区。普通共享目录不需要这份声明。
 
 <a id="setup"></a>
 
-## 1.1 安装与授权
+## 1.2 安装与授权
 
 1. 重新构建并安装 [Bundle](../../../apps/workspace/README.md)。默认项目使用整个环境根。要在同一环境开独立办公区，先把共享项目指向单独的子目录，例如 `dev`，核对文件归属后再创建同级的空目录 `office`。调整项目路径不会搬迁文件。独立目录与共享根、其他独立根、管理状态目录不得重叠。删除项目仍保留独立根的归属记录。对于已经有数据的项目，改策略或改独立根需要显式迁移到新项目。
 2. 创建办公区时传下面示例里的目录策略和 `apps: ["filesystem"]`，并选用已批准的环境和独立目录。文件实例默认只读。确定允许写入后在 OIC 本机配置 `app_config.filesystem.read_only: false`。此项会影响该 Host 上采用该配置的 Filesystem 实例，另按成员授权。Shell、Skills 暂不支持独立目录。共享项目的 Shell 仍有宿主进程权限，须由部署方用受限账户或容器隔离独立数据。

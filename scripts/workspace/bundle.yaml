@@ -1,8 +1,11 @@
 version: 1
-bundle: {code: workspace, name: Loom Workspace, version: "1.1.0"}
+bundle: {code: workspace, name: Loom Workspace, version: "1.2.0"}
 inputs:
   root: {type: directory, title: 工作区目录, required: true}
   name: {type: string, title: 工作区名称, default: "${host.name}"}
+  apps: {type: string_list, title: 允许的应用, default: [filesystem]}
+  read_only: {type: boolean, title: 文件只读, default: true}
+  require_all_apps: {type: boolean, title: 应用全部就绪后发布, default: false}
 packages:
   - path: ./apps/workspace/app.yaml
   - path: ./apps/filesystem/app.yaml
@@ -13,14 +16,22 @@ instances:
     package: workspace
     autostart: true
     delegation:
-      packages: [filesystem, shell, skills]
+      packages: "${inputs.apps}"
       directory_fields: {filesystem: root, shell: default_cwd, skills: workspace}
+      settings:
+        filesystem: {read_only: "${inputs.read_only}"}
+        skills:
+          roots:
+            - {root_id: workspace-shared, scope: workspace, product: shared, path: .agents/skills}
+            - {root_id: workspace-codex, scope: workspace, product: codex, path: .codex/skills}
       roots: ["${inputs.root}"]
       publish: true
     config:
       environments: {projects: "${inputs.root}"}
-      available_apps: [filesystem, shell, skills]
+      available_apps: "${inputs.apps}"
+      filesystem_read_only: "${inputs.read_only}"
+      require_all_apps: "${inputs.require_all_apps}"
       default_workspace:
         name: "${inputs.name}"
         environment: projects
-        apps: [filesystem, shell, skills]
+        apps: "${inputs.apps}"

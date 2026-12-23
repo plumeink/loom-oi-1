@@ -47,7 +47,7 @@ func TestDeviceWorkspaceBundle(t *testing.T) {
 		}
 		return x.(map[string]any)
 	}
-	preview := manage("plan_install", map[string]any{"source": bundle, "inputs": map[string]any{"name": "project-a", "root": root}})
+	preview := manage("plan_install", map[string]any{"source": bundle, "inputs": map[string]any{"name": "project-a", "root": root, "apps": "filesystem,shell,skills", "read_only": false}})
 	commit := map[string]any{"plan_id": preview["plan_id"]}
 	manage("install_app", commit)
 	const manager = "workspace-manager"

@@ -217,7 +217,10 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		return nil, errors.New("package identity changed")
 	}
 	spec.definition.Service = i.Service
-	settings, stateDir := h.instanceSettings(i)
+	settings, stateDir, manager := h.instanceSettings(i)
+	if strings.HasPrefix(i.Owner, "manager:") && manager == "" {
+		return nil, errors.New("instance owner missing")
+	}
 	if stateDir != "" {
 		if err := os.MkdirAll(stateDir, 0700); err != nil {
 			return nil, err
@@ -228,18 +231,7 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		return nil, err
 	}
 	a.instanceID = i.Name
-	if strings.HasPrefix(i.Owner, "manager:") {
-		for _, parent := range h.device.Instances {
-			if i.Owner == delegatedOwner(parent) {
-				a.delegatedBy = parent.Name
-				break
-			}
-		}
-		if a.delegatedBy == "" {
-			_ = stopApp(a)
-			return nil, errors.New("instance owner missing")
-		}
-	}
+	a.delegatedBy = manager
 	var ack *publicationAck
 	h.mu.Lock()
 	switch {
@@ -274,18 +266,29 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 
 // Preview can validate the same start frame without provisioning a state
 // directory, starting another process, or exposing settings to the caller.
-func (h *Host) instanceSettings(i deviceInstance) (map[string]any, string) {
-	settings := maps.Clone(h.config.AppConfig[i.Package])
+func (h *Host) instanceSettings(i deviceInstance) (settings map[string]any, stateDir, manager string) {
+	settings = maps.Clone(h.config.AppConfig[i.Package])
 	if settings == nil {
 		settings = map[string]any{}
 	}
 	maps.Copy(settings, i.Config)
-	var stateDir string
+	// Only a local grant can supply fixed child settings. The manager still
+	// submits just the directory and cannot replace approved settings.
+	if strings.HasPrefix(i.Owner, "manager:") {
+		for _, parent := range h.device.Instances {
+			if delegatedOwner(parent) != i.Owner {
+				continue
+			}
+			manager = parent.Name
+			maps.Copy(settings, h.managerGrant(parent).Settings[i.Package])
+			break
+		}
+	}
 	if i.Delegation != nil || h.config.Management.InstanceManagers[i.Name].Package != "" {
 		stateDir = filepath.Join(h.StateDir(), "instances", i.Name)
 		settings["oic_instance"] = map[string]any{"state_dir": stateDir, "name": i.Name}
 	}
-	return settings, stateDir
+	return settings, stateDir, manager
 }
 
 func (h *Host) restoreInstances() {

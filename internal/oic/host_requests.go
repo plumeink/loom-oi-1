@@ -143,15 +143,19 @@ func (h *Host) handleRegisterActions(ctx context.Context, app string, f protocol
 // A delegation is issued locally and tied to a specific installed package. The
 // app manifest and request cannot choose or extend the grant.
 type InstanceManagerGrant struct {
-	Roots    []string          `yaml:"roots" json:"roots,omitempty"`
-	Fields   map[string]string `yaml:"directory_fields" json:"directory_fields,omitempty"`
-	Package  string            `yaml:"package" json:"package"`
-	SHA256   string            `yaml:"sha256" json:"sha256"`
-	Packages []string          `yaml:"packages" json:"packages"`
-	Publish  bool              `yaml:"publish" json:"publish"`
+	Roots    []string                  `yaml:"roots" json:"roots,omitempty"`
+	Fields   map[string]string         `yaml:"directory_fields" json:"directory_fields,omitempty"`
+	Settings map[string]map[string]any `yaml:"settings,omitempty" json:"settings,omitempty"`
+	Package  string                    `yaml:"package" json:"package"`
+	SHA256   string                    `yaml:"sha256" json:"sha256"`
+	Packages []string                  `yaml:"packages" json:"packages"`
+	Publish  bool                      `yaml:"publish" json:"publish"`
 }
 
 func (g InstanceManagerGrant) permitted(pkg string, raw any) bool {
+	if _, conflict := g.Settings[pkg][g.Fields[pkg]]; conflict {
+		return false
+	}
 	if len(g.Roots) == 0 {
 		return len(g.Fields) == 0
 	}
@@ -183,14 +187,17 @@ func (g InstanceManagerGrant) permitted(pkg string, raw any) bool {
 func delegatedOwner(instance deviceInstance) string {
 	return "manager:" + hashValue([]string{instance.Name, instance.Owner, instance.Package, instance.Bundle})
 }
+func (h *Host) managerGrant(parent deviceInstance) InstanceManagerGrant {
+	if parent.Delegation != nil {
+		return *parent.Delegation
+	}
+	return h.config.Management.InstanceManagers[parent.Name]
+}
 func (h *Host) handleHostRequest(ctx context.Context, app string, f protocol.Frame, workers ...*worker) protocol.Frame {
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()
 	parent := h.device.Instances[app]
-	grant := h.config.Management.InstanceManagers[app]
-	if parent.Delegation != nil {
-		grant = *parent.Delegation
-	}
+	grant := h.managerGrant(parent)
 	h.mu.RLock()
 	a := h.apps[app]
 	allowed := !h.closed && ownsWorker(a, workers)

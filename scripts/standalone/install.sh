@@ -63,7 +63,7 @@ prepare
 serve
 "$bin/oic" --config "$conf_c" start
 if [ "$mode" = --workspace ] && [ ! -e "$oic/workspace-installed" ]; then
-    "$bin/oic" --config "$conf_c" install "$bin/workspace-bundle/bundle.yaml" --set "root=$2" --set name=local
+    "$bin/oic" --config "$conf_c" install "$bin/workspace-bundle/bundle.yaml" --set "root=$2" --set name=local --set apps=filesystem,shell,skills
     touch "$oic/workspace-installed"
 fi
 echo "OIS admin credential file: $ois/admin.key"

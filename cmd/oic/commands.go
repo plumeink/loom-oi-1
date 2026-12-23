@@ -33,7 +33,7 @@ func parse(args []string) (command, error) {
 	for i := 0; i < len(args); i++ {
 		name := args[i]
 		switch name {
-		case "--limit", "--cursor", "--config", "--connection", "--host-id", "--name", "--invite", "--ca-file", "--request-id", "--input", "--set", "--sha256", "--version", "--registry", "--revision":
+		case "--limit", "--cursor", "--config", "--connection", "--host-id", "--name", "--invite", "--bundle", "--ca-file", "--request-id", "--input", "--set", "--sha256", "--version", "--registry", "--revision":
 			i++
 			if i >= len(args) {
 				return c, fmt.Errorf("%s needs a value", name)
@@ -146,6 +146,15 @@ func (c command) manage(action string, input map[string]any, out io.Writer) erro
 	}
 	return json.NewEncoder(out).Encode(result)
 }
+func (c command) activateConnection(changed bool, out io.Writer) error {
+	if !c.running() {
+		return c.svc([]string{"start"}, out)
+	}
+	if changed {
+		return c.manage("reload_connections", nil, out)
+	}
+	return c.manage("connections", nil, out)
+}
 func sourcePath(s string) string {
 	if strings.Contains(s, "://") {
 		return s
@@ -200,7 +209,7 @@ func run(args []string, out, progress io.Writer) error {
 			if meta, ok := debug.ReadBuildInfo(); ok && meta.Main.Version != "" {
 				version = meta.Main.Version
 			}
-			return json.NewEncoder(out).Encode(map[string]any{"oic": version, "protocol": protocol.Version, "features": []string{"connections", "instances", "bundles", "registry", "events", "services"}})
+			return json.NewEncoder(out).Encode(map[string]any{"oic": version, "protocol": protocol.Version, "features": []string{"connections", "instances", "bundles", "registry", "events", "services", "join"}})
 		}
 		return c.manage(cmd, nil, out)
 	case "test", "validate", "reload":
@@ -247,6 +256,7 @@ func run(args []string, out, progress io.Writer) error {
 		}
 		fmt.Fprintln(out, `oic connect <url> [--connection name] [--host-id id] [--name name] [--ca-file pem] [--non-interactive]
 oic connect --invite <secret-file> [--ca-file pem] [--connection name]
+oic join --invite <secret-file> --bundle <workspace-bundle/bundle.yaml> [--ca-file pem]
 oic trust <url> --sha256 <digest>
 oic install <source> [--sha256 digest] [--dry-run] [--set key=value]...
 oic packages | inspect <name> | uninstall <name>
@@ -263,6 +273,8 @@ oic call <service.action> --input <JSON> [--request-id id] [--connection name]
 oic request <id> | cancel <id> | listen <service.event> [--connection name]
 oic subscriptions | subscribe <file> | unsubscribe <id> [--connection name]`)
 		return nil
+	case "join":
+		return c.join(os.Stdin, out, progress)
 	case "connect":
 		if e = c.validateFlags("--host-id", "--name", "--ca-file", "--connection", "--invite"); e != nil {
 			return e
@@ -277,13 +289,7 @@ oic subscriptions | subscribe <file> | unsubscribe <id> [--connection name]`)
 		if e != nil {
 			return e
 		}
-		if c.running() {
-			if changed {
-				return c.manage("reload_connections", nil, out)
-			}
-			return c.manage("connections", nil, out)
-		}
-		return c.svc([]string{"start"}, out)
+		return c.activateConnection(changed, out)
 	case "connections":
 		if e = c.validateFlags(); e != nil {
 			return e

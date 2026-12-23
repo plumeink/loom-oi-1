@@ -50,7 +50,7 @@
 在[构建产物目录](../../../apps/workspace/README.md)执行下面的命令。先用 `oic connect` 接入 OIS，确认本机根目录及项目名称。可追加 `--dry-run` 预览安装计划。
 
 ```sh
-oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-windows
+oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-windows --set apps=filesystem,shell,skills --set read_only=false
 ```
 
 1. **安装。** 本机 CLI 和获准的内置 `oic` 管理 App 共用[宿主安装能力](packages.md#bundle)，从完整本地目录、可信 URL 或可选 Registry 安装 `workspace`、`filesystem`、`shell`、`skills` 四个包。该 Bundle 只初始化 `workspace-manager` 一个管理实例，传入已确认的首次创建参数。安装时不额外启动三份全局工具实例。

@@ -46,6 +46,7 @@ type AdminConfig struct {
 }
 
 type Config struct {
+	DeviceInvites     *DeviceInviteConfig           `yaml:"device_invites,omitempty" json:"device_invites,omitempty"`
 	ExecutionPolicies map[string]ExecutionPolicy    `yaml:"execution_policies,omitempty" json:"execution_policies,omitempty"`
 	Subscriptions     map[string]ActionSubscription `yaml:"subscriptions,omitempty" json:"subscriptions,omitempty"`
 	Core              *CoreConfig                   `yaml:"core,omitempty" json:"core,omitempty"`
@@ -98,6 +99,7 @@ type VMCP struct {
 }
 
 type persisted struct {
+	DeviceEnrollments     map[string]deviceEnrollment       `json:"device_enrollments,omitempty"`
 	HostPairings          map[string]*hostPairing           `json:"pending_devices,omitempty"`
 	ConsumerPairings      map[string]sharedConsumerPairing  `json:"pending_consumers,omitempty"`
 	AppSubscriptions      map[string]appSubscription        `json:"app_subscriptions,omitempty"`
@@ -230,6 +232,11 @@ func loadConfig(path string) (Config, error) {
 	if cfg.Admin.TokenFile != "" {
 		if cfg.Admin.TokenEnv != "" || cfg.Admin.token() == "" {
 			return cfg, fmt.Errorf("admin.token_file must be readable and exclusive with token_env")
+		}
+	}
+	if cfg.DeviceInvites != nil {
+		if err := cfg.DeviceInvites.validate(cfg.Admin); err != nil {
+			return cfg, err
 		}
 	}
 	return cfg, nil

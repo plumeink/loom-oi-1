@@ -122,6 +122,10 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusConflict, "", protocol.Err("INSTANCE_CHANGED", "unexpected OIS instance"))
 			return
 		}
+		if cfg := s.cfg.DeviceInvites; cfg != nil && matchesEnv(token(r), cfg.IssuerEnv) && pattern != "POST /api/v1/host/invitations" {
+			writeError(w, 403, "", protocol.Err("FORBIDDEN", "credential is restricted to device invitations"))
+			return
+		}
 		if strings.HasPrefix(token(r), pairedPrefix) {
 			path := r.URL.Path
 			execution := pattern == "GET /api/v1/executions/{operation}" || pattern == "DELETE /api/v1/executions/{operation}"

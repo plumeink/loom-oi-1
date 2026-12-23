@@ -4,12 +4,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(target, arch, out):
+def build(target, arch, out, device=False):
     env = dict(os.environ, GOWORK="off", CGO_ENABLED="0")
     env.pop("GOOS", None)
     env.pop("GOARCH", None)
@@ -28,7 +30,7 @@ def build(target, arch, out):
         subprocess.run(["go", "build", "-trimpath", "-o", str(out / (name + ext)), pkg],
                        cwd=cwd, env=root_env if cwd == ROOT else cross, check=True)
 
-    for name in ("ois", "oic"):
+    for name in (("oic",) if device else ("ois", "oic")):
         binary(ROOT, name, "./cmd/" + name)
     manager = out / "apps/workspace"
     manager.mkdir(parents=True, exist_ok=True)
@@ -37,11 +39,12 @@ def build(target, arch, out):
     (manager / "app.yaml").write_text(
         manifest.replace("./runtime/oiapp-workspace]", "./runtime/oiapp-workspace" + ext + "]"),
         encoding="utf-8")
-    binary(ROOT, "apps/registry/runtime/oiapp-registry", "./apps/registry/cmd/worker")
-    registry = (ROOT / "apps/registry/app.yaml").read_text(encoding="utf-8")
-    (out / "apps/registry/app.yaml").write_text(
-        registry.replace("./runtime/oiapp-registry]", "./runtime/oiapp-registry" + ext + "]"),
-        encoding="utf-8")
+    if not device:
+        binary(ROOT, "apps/registry/runtime/oiapp-registry", "./apps/registry/cmd/worker")
+        registry = (ROOT / "apps/registry/app.yaml").read_text(encoding="utf-8")
+        (out / "apps/registry/app.yaml").write_text(
+            registry.replace("./runtime/oiapp-registry]", "./runtime/oiapp-registry" + ext + "]"),
+            encoding="utf-8")
     for name in ("filesystem", "shell"):
         subprocess.run(["go", "run", "./cmd/package", "-os", target, "-arch", arch,
                         "-out", str(out / "apps" / name)], cwd=ROOT / "apps" / name,
@@ -57,6 +60,8 @@ def build(target, arch, out):
     for name in ("workspace", "filesystem", "shell", "skills"):
         shutil.copytree(out / "apps" / name, bundle / "apps" / name, dirs_exist_ok=True)
     shutil.copyfile(ROOT / "scripts/workspace/bundle.yaml", bundle / "bundle.yaml")
+    if device:
+        return
     for file in (ROOT / "scripts/standalone").iterdir():
         if file.is_file():
             (out / file.name).write_bytes(file.read_bytes().replace(b"\r\n", b"\n"))
@@ -67,10 +72,30 @@ def build(target, arch, out):
             (out / name).write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
 
 
+def device_archive(out, arch):
+    """Publish only the client and the official Bundle, never a configured host."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temp:
+        stage = Path(temp)
+        build("windows", arch, stage, device=True)
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as archive:
+            archive.write(stage / "oic.exe", "oic.exe")
+            for file in sorted((stage / "workspace-bundle").rglob("*")):
+                if file.is_file():
+                    archive.write(file, file.relative_to(stage).as_posix())
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--os", choices=["linux", "windows", "darwin"], default="linux")
     parser.add_argument("--arch", choices=["amd64", "arm64"], default="amd64")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--device-archive", action="store_true",
+                        help="write a Windows OIC + Workspace zip to --out")
     args = parser.parse_args()
-    build(args.os, args.arch, args.out.resolve())
+    if args.device_archive:
+        if args.os != "windows":
+            parser.error("--device-archive requires --os windows")
+        device_archive(args.out.resolve(), args.arch)
+    else:
+        build(args.os, args.arch, args.out.resolve())

@@ -102,6 +102,10 @@ func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
 	workspacePairing := !workspaceAccess && (s.cfg.Workspaces.CredentialEnv != "" || s.hasWorkspaceAppsLocked())
 	requiresPairing := !paired && !workspaceAccess && (len(s.state.Services) == 0 || workspacePairing)
 	acceptedBearer := paired || bearer == "" || workspaceAccess || managementAccess
+	if cfg := s.cfg.DeviceInvites; cfg != nil && matchesEnv(bearer, cfg.ConsumerEnv) {
+		// Discovery also works while the first device is still connecting.
+		acceptedBearer = true
+	}
 	for _, id := range keys(s.state.Services) {
 		svc, _, authErr := s.accessedServiceLocked(id, bearer, r.TLS != nil, false)
 		if authErr != nil {
