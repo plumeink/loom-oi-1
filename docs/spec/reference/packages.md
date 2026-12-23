@@ -25,6 +25,14 @@ device_invites:
 python scripts/build-workspace.py --os windows --arch amd64 --device-archive --out oic-windows-amd64.zip
 ```
 
+接入包也可引用设备自动发现的 Registry。此时 ZIP 只携带客户端和安装清单，设备不需要预先填写 Registry 地址。
+
+```sh
+python scripts/build-workspace.py --os windows --arch amd64 --device-archive --registry-publisher polaris-b --offer-code-mode --out oic-windows-amd64.zip
+```
+
+安装清单只指定发布者和是否提供 Code Mode 选项。接入时必须匹配邀请中的站点与实例身份。安装器选择该发布者适配本机的最新非弃用版本，锁定摘要再安装，记录来源供后续 `oic upgrade bundle:workspace --version latest --restart` 和 `oic upgrade code-mode --version latest --restart` 使用。Code Mode 默认不勾选，选择后仅在本机启动。工作区的读写、Shell 和 Skills 独立确认。升级增加固定设置时需在设备上先预览，按 CLI 文档明确授权。如受邀设备的服务绑定修订发生变化，管理员需复核工作区的授权范围。
+
 接入包不包含邀请和服务器配置。同一制品可供多台设备使用，每台设备单独申请邀请、确认目录并生成自己的身份。命令见 [OIC 接入](cli.md)。
 
 ## 一套宿主管理能力，两个入口

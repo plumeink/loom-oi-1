@@ -25,6 +25,8 @@ type workspaceChoice struct {
 	root, name       string
 	apps             []string
 	write, autostart bool
+	catalog          *registryJoin
+	code             bool
 }
 
 // Check the real directory, including junctions on Windows. Do not expose
@@ -93,6 +95,11 @@ func askDirectory(ask func(string) (string, error), pick func() (string, error))
 
 func (c command) promptWorkspace(in io.Reader, progress io.Writer, invite *oic.HostInvitation) (workspaceChoice, error) {
 	var w workspaceChoice
+	catalog, err := readJoinSource(c.flags["--bundle"])
+	if err != nil {
+		return w, err
+	}
+	w.catalog = catalog
 	scan := bufio.NewScanner(in)
 	ask := func(prompt string) (string, error) {
 		if _, err := fmt.Fprint(progress, prompt); err != nil {
@@ -179,6 +186,15 @@ func (c command) promptWorkspace(in io.Reader, progress io.Writer, invite *oic.H
 	if skills {
 		w.apps = append(w.apps, "skills")
 	}
+	if catalog != nil {
+		fmt.Fprintf(progress, "将从本次邀请的 Registry 安装 %s 发布的最新工作区。\n", catalog.Publisher)
+		if catalog.CodeMode {
+			w.code, err = yes("同时安装并启动本机 Code Mode 吗？允许在本机运行 Lua 程序，不授予远程管理权限。")
+			if err != nil {
+				return w, err
+			}
+		}
+	}
 	w.autostart, err = yes("登录系统时自动启动 OIC 吗？")
 	if err != nil {
 		return w, err
@@ -194,6 +210,9 @@ func (c command) promptWorkspace(in io.Reader, progress io.Writer, invite *oic.H
 		return "关闭"
 	}
 	fmt.Fprintf(progress, "\n%s → %s\n工作区 %s\n文件 %s · Shell %s · Skills %s · 登录自启 %s\n", w.name, invite.URL, w.root, access, onOff(shell), onOff(skills), onOff(w.autostart))
+	if w.catalog != nil && w.catalog.CodeMode {
+		fmt.Fprintln(progress, "Code Mode", onOff(w.code))
+	}
 	confirmed, err := yes("确认以上范围并立即接入吗？")
 	if err != nil {
 		return w, err
@@ -240,7 +259,7 @@ func (c command) join(in io.Reader, out, progress io.Writer) error {
 		"root": w.root, "name": w.name, "apps": strings.Join(w.apps, ","),
 		"read_only": !w.write, "require_all_apps": true,
 	}
-	plan, err := servicecmd.ManageOIC(c.config, "plan_install", map[string]any{"source": bundle, "inputs": inputs})
+	plan, code, err := c.planJoin(invite, w, bundle, inputs, progress)
 	if err != nil {
 		return err
 	}
@@ -263,6 +282,12 @@ func (c command) join(in io.Reader, out, progress io.Writer) error {
 		if err := hook.loginHook(io.Discard); err != nil {
 			return fmt.Errorf("工作区已上线，设置登录自启失败：%w", err)
 		}
+	}
+	if code != nil {
+		if _, err = servicecmd.ManageOIC(c.config, "install_app", map[string]any{"plan_id": code["plan_id"]}); err != nil {
+			return fmt.Errorf("工作区已上线，Code Mode 未能启动，%w", err)
+		}
+		fmt.Fprintln(progress, "Code Mode 已启动。")
 	}
 	fmt.Fprintf(progress, "工作区 %s 已上线。\n", w.name)
 	return json.NewEncoder(out).Encode(map[string]any{"host_id": invite.HostID, "workspace_id": id, "name": w.name, "apps": w.apps, "read_only": !w.write, "autostart": w.autostart})

@@ -1,5 +1,7 @@
 """Build OIS, OIC, the optional Registry and the Workspace application bundle."""
 import argparse
+import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -72,12 +74,22 @@ def build(target, arch, out, device=False):
             (out / name).write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
 
 
-def device_archive(out, arch):
+def device_archive(out, arch, publisher=None, offer_code_mode=False):
     """Publish only the client and the official Bundle, never a configured host."""
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         stage = Path(temp)
-        build("windows", arch, stage, device=True)
+        if publisher:
+            env = dict(os.environ, GOOS="windows", GOARCH=arch, CGO_ENABLED="0")
+            subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w", "-o", str(stage / "oic.exe"),
+                            "./cmd/oic"], cwd=ROOT, env=env, check=True)
+            folder = stage / "workspace-bundle"
+            folder.mkdir()
+            (folder / "bundle.yaml").write_text(json.dumps({
+                "registry_join": 1, "publisher": publisher, "offer_code_mode": offer_code_mode,
+            }), encoding="utf-8")
+        else:
+            build("windows", arch, stage, device=True)
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as archive:
             archive.write(stage / "oic.exe", "oic.exe")
             for file in sorted((stage / "workspace-bundle").rglob("*")):
@@ -92,10 +104,17 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--device-archive", action="store_true",
                         help="write a Windows OIC + Workspace zip to --out")
+    parser.add_argument("--registry-publisher", help="fetch the latest Workspace from the invitation's Registry")
+    parser.add_argument("--offer-code-mode", action="store_true", help="offer local Code Mode in the Registry installer")
     args = parser.parse_args()
+    if args.registry_publisher is not None and (not args.device_archive or
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", args.registry_publisher)):
+        parser.error("--registry-publisher needs --device-archive and a valid publisher")
+    if args.offer_code_mode and not args.registry_publisher:
+        parser.error("--offer-code-mode requires --registry-publisher")
     if args.device_archive:
         if args.os != "windows":
             parser.error("--device-archive requires --os windows")
-        device_archive(args.out.resolve(), args.arch)
+        device_archive(args.out.resolve(), args.arch, args.registry_publisher, args.offer_code_mode)
     else:
         build(args.os, args.arch, args.out.resolve())
