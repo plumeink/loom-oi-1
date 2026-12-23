@@ -1,6 +1,6 @@
 version: 1
 workspace: {root_field: workspace, role: skills, version: "1", actions: [list_skills, read_skill]}
-app: {code: skills}
+app: {code: skills, version: "1.0.0"}
 runtime:
   command: [./runtime/oiapp-skills]
 actions:

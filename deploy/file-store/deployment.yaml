@@ -1,0 +1,1 @@
+{"version":1,"project":"file-store","artifacts":{"app":{"kind":"oiapp","package":"file-store","source":"offline","version":"__PACKAGE_SHA256__"}},"units":{"app":{"provider":"oic","artifact":"app","ready":["health"]}},"maintenance":{"verify":["health"],"on_failure":"rollback"}}

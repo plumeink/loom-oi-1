@@ -1,0 +1,1 @@
+{"version":1,"project":"skills","artifacts":{"app":{"kind":"oiapp","package":"skills","source":"offline","version":"__PACKAGE_SHA256__"}},"units":{"app":{"provider":"oic","artifact":"app","ready":["health"]}},"maintenance":{"verify":["health"],"on_failure":"rollback"}}

@@ -1,0 +1,1 @@
+{"version":1,"project":"code-mode","artifacts":{"app":{"kind":"oiapp","package":"code-mode","source":"offline","version":"__PACKAGE_SHA256__"}},"units":{"app":{"provider":"oic","artifact":"app","ready":["health"]}},"maintenance":{"verify":["health"],"on_failure":"rollback"}}

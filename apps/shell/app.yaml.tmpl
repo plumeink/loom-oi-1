@@ -2,6 +2,7 @@ version: 1
 workspace: {root_field: default_cwd, role: terminal, version: "1", actions: [exec_command, write_stdin]}
 app:
   code: shell
+  version: "1.0.0"
 runtime:
   command: [./runtime/{{.Binary}}]
 actions:

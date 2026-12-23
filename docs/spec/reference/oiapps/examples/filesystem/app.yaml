@@ -9,6 +9,7 @@ workspace:
   actions: [list_directory, find_files, search_content, read_file, write_file, edit_file, view_image]
 app:
   code: filesystem
+  version: "1.0.0"
 runtime:
   command: [./runtime/oiapp-filesystem]
 actions:

@@ -73,7 +73,7 @@ func configs(command string) (obj, obj, error) {
 		manifestActions[name] = meta
 		tools["filesystem_"+name] = obj{"description": action["description"], "input_schema": schema, "source": obj{"channel": "local-workstation", "app": "filesystem", "action": name}}
 	}
-	return obj{"version": 1, "app": obj{"code": "filesystem"}, "runtime": obj{"command": []string{command}}, "actions": manifestActions,
+	return obj{"version": 1, "app": obj{"code": "filesystem", "version": "1.0.0"}, "runtime": obj{"command": []string{command}}, "actions": manifestActions,
 		"workspace": obj{"root_field": "root", "role": "files", "version": "1", "actions": members, "scope_protocol": "loom.directory.v1"}}, obj{"tools": tools}, nil
 }
 func writeYAML(name string, value any) error {

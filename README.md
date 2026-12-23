@@ -1,5 +1,9 @@
 # loom-oi
 
+基础 App 与 Workspace Bundle 的 Loom DevOps 发布输入由
+`scripts/build-devops-input.py` 和 `deploy/release.py` 构建。不可变制品、
+来源绑定探针和站点审批边界见 `docs/devops.md`。
+
 OI 让不同机器上的应用发布能力，供获准的 Agent、程序和其他应用发现与调用。OIS 管 Service、固定来源、授权和路由。独立 OIC 管设备、包、实例和 worker。已有程序可嵌入 OIC SDK。业务逻辑留在应用内，OI 可以独立运行。
 
 ## 选择接入方式

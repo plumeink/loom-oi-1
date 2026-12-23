@@ -1,5 +1,5 @@
 version: 1
-app: {code: code-mode}
+app: {code: code-mode, version: "0.1.0"}
 runtime:
   command: [./loom-code-mode]
 actions:

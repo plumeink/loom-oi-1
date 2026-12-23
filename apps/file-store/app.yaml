@@ -1,5 +1,5 @@
 version: 1
-app: {code: file-store}
+app: {code: file-store, version: "1.0.0"}
 runtime:
   command: [./runtime/oiapp-file-store]
 actions:
