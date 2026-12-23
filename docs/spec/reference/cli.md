@@ -191,13 +191,13 @@ Registry 安装和升级可以显式指定 `--version latest`，例如 `oic upgr
 | `oic app configure <id> [--set k=v]…`、`oic app logs <id>`、`oic app remove <id>` | 校验和更新实例设置、查看该实例日志、释放实例。配置变更说明是否需要重启。释放前列出仍在使用的引用。 |
 | `oic test <instance.action> --input <input>` | 按本机权限直接验证实例的 Action，可能产生真实效果。该结果只说明本机执行情况。端到端验证另用 `call`。 |
 
-例如在 Windows 上从 `office` 安装 Workspace Bundle 和 Code Mode。示例中的 `1`、`2` 是[集成测试](../../../internal/integration/registry_upgrade_test.go)使用的版本，请按目标源的搜索结果替换版本和发布者。工作区默认只读。给 Code Mode 指定独立、持久且位于安装包之外的绝对目录，用于保存程序及执行记录。
+例如在 Windows 上从 `office` 安装 Workspace Bundle 和 Code Mode。示例使用[集成测试](../../../internal/integration/registry_upgrade_test.go)的初始版本和发布者，请按目标源的搜索结果替换。工作区默认只读。给 Code Mode 指定独立、持久且位于安装包之外的绝对目录，用于保存程序及执行记录。
 
 ```powershell
-oic install office/bundle/official/workspace --version 1 --set root=F:/Loom --set name=project
-oic install office/app/official/code-mode --version 1 --run --set state_dir=F:/LoomState/code-mode
-oic upgrade bundle:workspace --version 2 --restart
-oic upgrade code-mode --version 2 --restart
+oic install office/bundle/official/workspace --version 1.9.0 --set root=F:/Loom --set name=project
+oic install office/app/official/code-mode --version 1.9.0 --run --set state_dir=F:/LoomState/code-mode
+oic upgrade bundle:workspace --version latest --restart
+oic upgrade code-mode --version latest --restart
 oic app inspect workspace-manager
 oic app inspect code-mode
 ```

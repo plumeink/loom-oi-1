@@ -80,6 +80,7 @@ services:
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	server.Config.Handler = s.Handler()
+	server.EnableHTTP2 = true
 	server.StartTLS()
 	ca := write("ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
 

@@ -123,7 +123,8 @@ services:
 	exe, err := os.ReadFile(worker)
 	check(err)
 	check(os.WriteFile(filepath.Join(code, "loom-code-mode"+filepath.Ext(worker)), exe, 0700))
-	for _, version := range []string{"1", "2"} {
+	const initial, next = "1.9.0", "1.10.0"
+	for _, version := range []string{initial, next} {
 		var packages []any
 		for _, name := range []string{"workspace", "filesystem", "shell", "skills"} {
 			packages = append(packages, publish(filepath.Join(ws, "apps", name), name, version, nil))
@@ -158,9 +159,9 @@ services:
 		time.Sleep(50 * time.Millisecond)
 	}
 	root := t.TempDir()
-	run("install", "office/bundle/official/workspace", "--version", "1", "--set", "root="+root,
+	run("install", "office/bundle/official/workspace", "--version", initial, "--set", "root="+root,
 		"--set", "name=original", "--set", "read_only=false", "--set", "apps=filesystem,shell,skills")
-	run("install", "code-mode", "--version", "1", "--run", "--set", "state_dir="+t.TempDir())
+	run("install", "code-mode", "--version", initial, "--run", "--set", "state_dir="+t.TempDir())
 	const manager, author = "workspace-manager", "local-author"
 	project := func() obj {
 		t.Helper()
@@ -195,15 +196,15 @@ services:
 		"workspace_id": original["workspace_id"], "revision": original["revision"], "changes": obj{"name": "renamed"},
 	})
 	for _, target := range []struct{ name, instance string }{{"bundle:workspace", manager}, {"code-mode", "code-mode"}} {
-		preview := run("upgrade", target.name, "--dry-run", "--version", "2")
-		if fmt.Sprint(preview["requires_stop"]) != "["+target.instance+"]" {
+		preview := run("upgrade", target.name, "--dry-run", "--version", "latest")
+		if preview["version"] != next || fmt.Sprint(preview["requires_stop"]) != "["+target.instance+"]" {
 			t.Fatal(preview)
 		}
-		result := run("upgrade", target.name, "--restart", "--version", "2", "--sha256", preview["sha256"].(string))
-		if result["version"] != "2" || fmt.Sprint(result["restarted"]) != "["+target.instance+"]" {
+		result := run("upgrade", target.name, "--restart", "--version", "latest", "--sha256", preview["sha256"].(string))
+		if result["version"] != next || fmt.Sprint(result["restarted"]) != "["+target.instance+"]" {
 			t.Fatal(result)
 		}
-		if v := run("app", "inspect", target.instance); v["version"] != "2" || v["ready"] != true || v["published"] != true {
+		if v := run("app", "inspect", target.instance); v["version"] != next || v["ready"] != true || v["published"] != true {
 			t.Fatal(v)
 		}
 	}
@@ -214,7 +215,7 @@ services:
 	for _, name := range []string{"filesystem", "shell", "skills"} {
 		item := run("inspect", name)
 		rows := item["instances"].([]any)
-		if item["version"] != "2" || len(rows) != 1 || rows[0].(obj)["ready"] != true || rows[0].(obj)["instance_id"] != children[name] {
+		if item["version"] != next || len(rows) != 1 || rows[0].(obj)["ready"] != true || rows[0].(obj)["instance_id"] != children[name] {
 			t.Fatal(item)
 		}
 	}
