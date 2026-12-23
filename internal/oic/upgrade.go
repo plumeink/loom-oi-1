@@ -69,8 +69,21 @@ func (h *Host) uninstall(actor, name string) (any, error) {
 }
 func (h *Host) upgrade(ctx context.Context, actor, name string, in map[string]any) (any, error) {
 	restart := in["restart"] == true
-	if restart && in["dry_run"] == true {
+	preview := in["dry_run"] == true
+	if restart && preview {
 		return nil, errors.New("restart and dry_run cannot be combined")
+	}
+	inputs, _ := in["inputs"].(map[string]any)
+	approval := str(in, "approve_delegation")
+	var changes map[string]any
+	if inputs != nil || approval != "" {
+		if actor != "local" || !strings.HasPrefix(name, "bundle:") || len(inputs) == 0 {
+			return nil, errors.New("delegation review requires a local Bundle upgrade and explicit --set inputs")
+		}
+		if preview && approval != "" || !preview && (!validDigest(str(in, "sha256")) || !validDigest(approval)) {
+			return nil, errors.New("use --dry-run to review, then supply --sha256 and --approve-delegation")
+		}
+		changes = map[string]any{}
 	}
 	var source string
 	var origin *RegistryOrigin
@@ -84,6 +97,19 @@ func (h *Host) upgrade(ctx context.Context, actor, name string, in map[string]an
 		}
 		source, origin = previous.Source, previous.Registry
 		in["inputs"] = previous.Inputs
+		if changes != nil {
+			if previous.Actor != actor {
+				return nil, errors.New("only a locally owned Bundle can be reauthorized")
+			}
+			merged := maps.Clone(inputs)
+			for key, value := range previous.Inputs {
+				if _, set := merged[key]; set {
+					return nil, fmt.Errorf("cannot replace existing Bundle input %s", key)
+				}
+				merged[key] = value
+			}
+			in["inputs"] = merged
+		}
 	} else {
 		p, ok := h.device.Packages[name]
 		if !ok {
@@ -107,7 +133,30 @@ func (h *Host) upgrade(ctx context.Context, actor, name string, in map[string]an
 	if err != nil {
 		return nil, err
 	}
-	if in["dry_run"] == true {
+	if err := h.retainInstances(plan, changes); err != nil {
+		return nil, err
+	}
+	if changes != nil {
+		if len(changes) == 0 {
+			return nil, errors.New("no new delegated settings to approve")
+		}
+		// Bind consent to both the prior receipt and the proposed state,
+		// including the current instance revisions, artifact and all inputs.
+		expected := hashValue([]any{"approve_delegation", h.device.BundlePlans[plan.Bundle], plan})
+		if preview {
+			result, err := h.previewUpgrade(*plan)
+			if err != nil {
+				return nil, err
+			}
+			result["delegation_changes"] = changes
+			result["delegation_approval"] = expected
+			return result, nil
+		}
+		if approval != expected || !strings.EqualFold(str(in, "sha256"), plan.SHA256) {
+			return nil, errors.New("delegation approval does not match this upgrade, preview again")
+		}
+	}
+	if preview {
 		return h.previewUpgrade(*plan)
 	}
 	result, err := h.commitPlan(ctx, hashValue(plan), *plan, restart)
@@ -184,7 +233,7 @@ func (h *Host) previewUpgrade(plan installPlan) (map[string]any, error) {
 
 // Installation is initialization, not reconciliation. Upgrades may refresh
 // approved binaries, but cannot recreate deleted instances or reset settings.
-func (h *Host) retainInstances(p *installPlan) error {
+func (h *Host) retainInstances(p *installPlan, changes map[string]any) error {
 	if p.Bundle == "" {
 		return nil
 	}
@@ -210,13 +259,83 @@ func (h *Host) retainInstances(p *installPlan) error {
 			grant := *i.Delegation
 			grant.SHA256 = proposed.Delegation.SHA256
 			if hashValue(grant) != hashValue(proposed.Delegation) {
-				return errors.New("delegated scope changed")
+				if changes == nil || i.Owner != "local" {
+					return errors.New("delegated scope changed, review new inputs locally with --dry-run --set")
+				}
+				if err := h.extendDelegation(&i, old, proposed, changes); err != nil {
+					return err
+				}
+			} else {
+				i.Delegation = &grant
 			}
-			i.Delegation = &grant
 		}
 		retained = append(retained, i)
 	}
 	p.Instances = retained
+	return nil
+}
+
+// A local review may add fixed settings to an existing delegation. It cannot
+// grant another package, redirect a directory, change publishing authority,
+// or overwrite an administrator's per-package or per-instance settings.
+func (h *Host) extendDelegation(i *deviceInstance, old, proposed deviceInstance, changes map[string]any) error {
+	before, after := *i.Delegation, *proposed.Delegation
+	before.SHA256, before.Settings = after.SHA256, after.Settings
+	if hashValue(before) != hashValue(after) {
+		return errors.New("delegated scope changed: preserve the same packages, roots, directory fields and publication permission")
+	}
+	for pkg, fields := range i.Delegation.Settings {
+		for key, value := range fields {
+			if next, ok := after.Settings[pkg][key]; !ok || hashValue(value) != hashValue(next) {
+				return fmt.Errorf("cannot replace delegated setting %s.%s", pkg, key)
+			}
+		}
+	}
+	added := map[string]map[string]any{}
+	for pkg, fields := range after.Settings {
+		for key, value := range fields {
+			if _, present := i.Delegation.Settings[pkg][key]; present {
+				continue
+			}
+			if _, configured := h.config.AppConfig[pkg][key]; configured || key == "oic_instance" || key == after.Fields[pkg] || !slices.Contains(after.Packages, pkg) {
+				return fmt.Errorf("cannot add delegated setting %s.%s", pkg, key)
+			}
+			for _, child := range h.device.Instances {
+				if child.Owner == delegatedOwner(*i) && child.Package == pkg {
+					if _, set := child.Config[key]; set {
+						return fmt.Errorf("cannot override %s setting %s", child.Name, key)
+					}
+				}
+			}
+			if added[pkg] == nil {
+				added[pkg] = map[string]any{}
+			}
+			added[pkg][key] = value
+		}
+	}
+	if len(added) == 0 {
+		return errors.New("no additive delegation change")
+	}
+	config := map[string]any{}
+	for key, value := range proposed.Config {
+		if _, initialized := old.Config[key]; initialized {
+			continue
+		}
+		_, existing := i.Config[key]
+		_, configured := h.config.AppConfig[i.Package][key]
+		if existing || configured || key == "oic_instance" {
+			return fmt.Errorf("cannot override %s setting %s", i.Name, key)
+		}
+		config[key] = value
+	}
+	changes[i.Name] = map[string]any{"packages": after.Packages, "added_settings": added, "added_config": config}
+	i.Config = maps.Clone(i.Config)
+	if i.Config == nil {
+		i.Config = map[string]any{}
+	}
+	maps.Copy(i.Config, config)
+	i.Delegation = &after
+	i.Revision = hashValue(*i)
 	return nil
 }
 
@@ -237,6 +356,9 @@ func (h *Host) canReplace(plan installPlan, old, next devicePackage, stopRequire
 			return fmt.Errorf("package is still used by %s", ref)
 		}
 		owner := x
+		if idx := slices.IndexFunc(plan.Instances, func(i deviceInstance) bool { return i.Name == ref }); idx >= 0 {
+			x = plan.Instances[idx]
+		}
 		if strings.HasPrefix(x.Owner, "manager:") {
 			idx := slices.IndexFunc(plan.Instances, func(a deviceInstance) bool { return delegatedOwner(a) == x.Owner })
 			if plan.Bundle == "" || idx < 0 {
@@ -256,6 +378,9 @@ func (h *Host) canReplace(plan installPlan, old, next devicePackage, stopRequire
 			return fmt.Errorf("instance %s: %w", ref, err)
 		}
 		settings, _, _ := h.instanceSettings(x)
+		if strings.HasPrefix(x.Owner, "manager:") {
+			maps.Copy(settings, h.managerGrant(owner).Settings[x.Package])
+		}
 		for _, rt := range spec.runtimes {
 			if _, err := protocol.MarshalFrame(workerStartFrame(rt, settings), true); err != nil {
 				return fmt.Errorf("instance %s has invalid startup configuration: %w", ref, err)

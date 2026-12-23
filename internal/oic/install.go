@@ -530,9 +530,6 @@ func (h *Host) preparePlan(ctx context.Context, actor string, in map[string]any,
 		if str(in, "name") != target {
 			return nil, errors.New("upgrade must target the same package or bundle")
 		}
-		if err := h.retainInstances(&plan); err != nil {
-			return nil, err
-		}
 	}
 	return &plan, nil
 }
@@ -589,6 +586,13 @@ func (h *Host) checkPlan(p installPlan, stopRequired map[string]bool) error {
 		}
 		if _, exists := h.records[x.Name]; exists {
 			return errors.New("instance conflicts with a loaded App")
+		}
+		// A Bundle may change fixed settings without changing any binaries.
+		if p.Upgrade && x.Desired && x.Delegation != nil && x.Revision != h.device.Instances[x.Name].Revision {
+			if stopRequired == nil {
+				return fmt.Errorf("stop %s before changing its delegation", x.Name)
+			}
+			stopRequired[x.Name] = true
 		}
 		if existing, exists := h.device.Instances[x.Name]; exists && existing.Revision != x.Revision && !(p.Upgrade && x.Bundle != "" && existing.Owner == x.Owner && existing.Package == x.Package && existing.Bundle == x.Bundle) {
 			return errors.New("instance already belongs to another configuration")

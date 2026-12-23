@@ -341,9 +341,11 @@ func (h *Host) manage(ctx context.Context, actor, action string, in map[string]a
 		return nil, protocol.Err("ACTION_UNAVAILABLE", "unknown management action")
 	}
 	if actor == "local" && action == "upgrade_app" {
-		// Permission to upgrade a stopped package does not grant remote
-		// callers permission to interrupt a running instance.
-		a.InputSchema["properties"].(map[string]any)["restart"] = map[string]any{"type": "boolean"}
+		// Remote upgrades cannot interrupt a worker or authorize a new scope.
+		props := a.InputSchema["properties"].(map[string]any)
+		props["restart"] = map[string]any{"type": "boolean"}
+		props["inputs"] = map[string]any{"type": "object"}
+		props["approve_delegation"] = map[string]any{"type": "string"}
 	}
 	for key := range in {
 		if _, ok := a.InputSchema["properties"].(map[string]any)[key]; !ok {

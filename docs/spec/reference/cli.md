@@ -208,6 +208,28 @@ oic app inspect code-mode
 
 `--restart` 仅限本机。通过校验后 OIC 只重启受影响且设置为运行的实例，返回 `restarted` 列表。新 worker 启动失败时，OIC 尝试恢复旧包、安装记录和原实例，业务数据由应用管理。原本停用的实例保持停用。服务短时下线会中断在途调用，撤回发布时 OIS 会撤销对应的消费者配对授权。重启后请核对服务发布和消费权限。工作区管理实例先就绪，再恢复子实例，可调用 `list_workspaces` 核对项目状态。
 
+#### 本机复核 Bundle 新增授权
+
+遇到 `delegated scope changed` 时，先核对新旧清单。仅当本机安装的 Bundle 在原授权范围内新增固定设置时，才可使用 `--set` 填写新增输入，预览并确认一次性变更。目录根、目录字段、可用包列表、发布权限、管理服务和实例归属必须一致。不能替换原输入、已有固定设置或用户配置。远程 `upgrade_app` 不接受这项授权。
+
+例如，从原来已启用 `filesystem,shell,skills` 的工作区升级到增加了文件只读开关和 Skills 固定目录的版本。以下示例明确选择只读文件，保留原有终端能力。只读开关仅约束文件应用，终端仍以当前账户权限执行。确认需要文件写入时，在预览前选择 `read_only=false`。
+
+```powershell
+$options = @('upgrade', 'bundle:workspace', '--version', 'latest',
+             '--set', 'apps=filesystem,shell,skills', '--set', 'read_only=true')
+$review = oic @options --dry-run | ConvertFrom-Json
+$review | Select-Object version,sha256,requires_stop,delegation_changes | ConvertTo-Json -Depth 12
+```
+
+逐项检查 `added_settings` 中的子应用授权和 `added_config` 中的管理实例新增配置。接受后，在同一 PowerShell 会话中执行以下命令。变更前后使用同一组输入，必须同时固定制品摘要和本机预览返回的确认值。制品、原安装回执或管理实例修订改变后须重新预览。
+
+```powershell
+oic @options --restart --sha256 $review.sha256 --approve-delegation $review.delegation_approval
+oic test workspace-manager.list_workspaces --input '{}'
+```
+
+工作区和子实例继续沿用原 ID。新版新增 `directory_info` 或改变读写成员时，工作区的 `binding_revision` 会刷新，请核对新服务成员及修订。
+
 ### 本机 CLI 与内置 `oic` 管理 App 对照
 
 | 意图 | 本机 CLI | 目标机 [`oic` 管理 Action](packages.md#oic-management) |
