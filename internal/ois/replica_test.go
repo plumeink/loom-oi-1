@@ -21,7 +21,7 @@ func replicaDatabase(t *testing.T) string {
 	t.Helper()
 	address := os.Getenv("LOOM_TEST_POSTGRES_URL")
 	if address == "" {
-		return filepath.Join(t.TempDir(), "shared.db")
+		return filepath.Join(t.TempDir(), "shared.db") + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
 	}
 	db, err := sql.Open("pgx", address)
 	if err != nil {
