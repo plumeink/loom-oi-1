@@ -85,11 +85,17 @@ func (c *connection) activeRequest(ctx context.Context, f protocol.Frame) outcom
 		}
 	}
 	s.mu.Unlock()
-	if !active || (f.App != "oic" && sourceApp.App == "") || (f.App == "oic" && (len(cfg.AppConsumers["oic"].Services) == 0 || f.Type == "publish" || f.ParentCallID != "")) {
+	if !active {
 		return deny("inactive source App")
 	}
 	if err := s.checkDispatch(ctx, c); err != nil {
 		return outcome{err: err}
+	}
+	if f.Target == "registry" {
+		return c.deviceRegistryRequest(ctx, f)
+	}
+	if (f.App != "oic" && sourceApp.App == "") || (f.App == "oic" && (len(cfg.AppConsumers["oic"].Services) == 0 || f.Type == "publish" || f.ParentCallID != "")) {
+		return deny("inactive source App")
 	}
 	if f.ParentCallID != "" && (parent == nil || parent.conn != c || parent.source.App != f.App) {
 		return deny("invalid parent call")

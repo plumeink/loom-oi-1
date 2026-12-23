@@ -16,7 +16,7 @@ OIS 定义宿主怎样接入并使用能力。独立 OIC 与嵌入式 Go 宿主�
 
 独立 OIC 与 worker 之间仍可用 [JSON Lines 和可选的应用端 SDK](app-events.md)。这是本机接口。**OIC SDK 处理的是宿主与 OIS 之间的协议。** 已有 v1 包不需要链接任何新库。业务处理函数和模型不接触传输凭据。
 
-[设备配对](cli.md#target)可一并确认管理范围。独立 OIC 仅向各自获准的 OIS 申请本机管理 Service。仅批准上线或消费不会开放远程管理。嵌入 SDK 不会自动安装、登记或获得该能力。可选 [Registry](packages.md#distribution) 作为发行源独立配置，无需将设备注册给发行方。
+[设备配对](cli.md#target)可一并确认管理范围。独立 OIC 仅向各自获准的 OIS 申请本机管理 Service。仅批准上线或消费不会开放远程管理。嵌入 SDK 不会自动安装、登记或获得该能力。OIS 可显式启用[只读 Registry 自动发现](packages.md#device-registry)。设备也可单独配置发行源，无需将设备注册给发行方。
 
 ## 从连接到撤回
 

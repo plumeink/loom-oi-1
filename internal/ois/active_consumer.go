@@ -178,6 +178,7 @@ func (c *connection) activeCall(ctx context.Context, f protocol.Frame, scope App
 	key := c.requestKey(f, bearer)
 	req := execRequest{Service: f.Service, Action: f.Action, ExpectedSource: &src, ExpectedRevision: f.ExpectedRevision, Arguments: f.Input, IdempotencyKey: key}
 	relay := relayScope{Origin: &origin, Host: s.state.Channels[src.Channel].ExpectedHostID, Environment: scope.credentialEnv(f.Service), Access: service.Access, Secure: true}
+	relay.DeviceRegistry = f.Target == "registry"
 	job := localJob{Request: req, Relay: &relay}
 	fail := func() outcome { return outcome{err: protocol.Err("UNAVAILABLE", "cannot persist active request")} }
 	store := s.native.store

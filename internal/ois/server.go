@@ -75,6 +75,9 @@ func New(configPath string) (*Server, error) {
 	}
 	s.mux.HandleFunc("/healthz", s.health)
 	s.mux.HandleFunc("/api/v1/oic/connect", s.connect)
+	if cfg.RegistryArtifacts != nil {
+		s.mux.HandleFunc(registryDownloadPattern, s.registryDownload)
+	}
 	s.mux.HandleFunc("/api/v1/exec", s.restExec)
 	s.mux.HandleFunc("GET /api/v1/consumer/events", s.eventStream)
 	s.mux.HandleFunc("/api/v1/", s.admin)
@@ -113,7 +116,7 @@ func (s *Server) Handler() http.Handler {
 		wrongInstance := expected != "" && expected != s.state.InstanceID
 		_, pattern := s.mux.Handler(r)
 		dav := pattern == "/api/v1/dav/{service}/{mapping}/{path...}"
-		if !closed && (dav || r.Method == http.MethodPost && (r.URL.Path == "/api/v1/exec" || strings.HasPrefix(r.URL.Path, "/mcp/"))) {
+		if !closed && (dav || pattern == registryDownloadPattern || r.Method == http.MethodPost && (r.URL.Path == "/api/v1/exec" || strings.HasPrefix(r.URL.Path, "/mcp/"))) {
 			s.httpCalls++
 			defer func() { s.mu.Lock(); s.httpCalls--; s.mu.Unlock() }()
 		}

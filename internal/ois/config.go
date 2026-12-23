@@ -46,6 +46,8 @@ type AdminConfig struct {
 }
 
 type Config struct {
+	RegistryArtifacts *RegistryArtifactsConfig      `yaml:"registry_artifacts,omitempty" json:"registry_artifacts,omitempty"`
+	DeviceRegistry    string                        `yaml:"device_registry,omitempty" json:"device_registry,omitempty"`
 	DeviceInvites     *DeviceInviteConfig           `yaml:"device_invites,omitempty" json:"device_invites,omitempty"`
 	ExecutionPolicies map[string]ExecutionPolicy    `yaml:"execution_policies,omitempty" json:"execution_policies,omitempty"`
 	Subscriptions     map[string]ActionSubscription `yaml:"subscriptions,omitempty" json:"subscriptions,omitempty"`
@@ -238,6 +240,14 @@ func loadConfig(path string) (Config, error) {
 		if err := cfg.DeviceInvites.validate(cfg.Admin); err != nil {
 			return cfg, err
 		}
+	}
+	if cfg.RegistryArtifacts != nil {
+		if err := cfg.RegistryArtifacts.validate(cfg); err != nil {
+			return cfg, err
+		}
+	}
+	if cfg.DeviceRegistry != "" && !validID(cfg.DeviceRegistry) {
+		return cfg, fmt.Errorf("device_registry must name a Service")
 	}
 	return cfg, nil
 }

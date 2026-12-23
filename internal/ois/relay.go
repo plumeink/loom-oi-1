@@ -16,16 +16,17 @@ import (
 // crosses the ownership boundary. Never write the bearer into a job.
 type relayGrantKey struct{}
 type relayScope struct {
-	Execution   *executionCall `json:"execution,omitempty"`
-	Origin      *appOrigin     `json:"origin,omitempty"`
-	Delegated   bool           `json:"delegated,omitempty"`
-	MCP         *mcpWork       `json:"mcp,omitempty"`
-	Paired      bool           `json:"paired"`
-	Secure      bool           `json:"secure"`
-	MCPIdentity string         `json:"mcp_identity,omitempty"`
-	Environment string         `json:"environment"`
-	Access      Access         `json:"access"`
-	Host        string         `json:"host"`
+	DeviceRegistry bool           `json:"device_registry,omitempty"`
+	Execution      *executionCall `json:"execution,omitempty"`
+	Origin         *appOrigin     `json:"origin,omitempty"`
+	Delegated      bool           `json:"delegated,omitempty"`
+	MCP            *mcpWork       `json:"mcp,omitempty"`
+	Paired         bool           `json:"paired"`
+	Secure         bool           `json:"secure"`
+	MCPIdentity    string         `json:"mcp_identity,omitempty"`
+	Environment    string         `json:"environment"`
+	Access         Access         `json:"access"`
+	Host           string         `json:"host"`
 }
 
 func (s *Server) relay(ctx context.Context, req execRequest, scope relayScope, bearer string) (string, outcome) {
@@ -102,7 +103,13 @@ func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob)
 	defer cancel()
 	if scope.Origin != nil {
 		s.mu.RLock()
-		consumer, allowed := s.appScopeLocked(*scope.Origin, req.Service)
+		var consumer AppConsumer
+		var allowed bool
+		if scope.DeviceRegistry {
+			consumer, allowed = s.registryScopeLocked(*scope.Origin, req.Service, req.Action, req.ExpectedSource)
+		} else {
+			consumer, allowed = s.appScopeLocked(*scope.Origin, req.Service)
+		}
 		s.mu.RUnlock()
 		bearer = consumer.token(req.Service)
 		valid = valid && allowed && scope.Origin.principal(bearer) == w.Principal
