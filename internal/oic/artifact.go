@@ -121,9 +121,11 @@ func (h *Host) registryService(key string) string {
 }
 
 type registryBinding struct {
-	Service  string                     `json:"service"`
-	Revision string                     `json:"revision,omitempty"`
-	Sources  map[string]protocol.Source `json:"sources"`
+	Channel    string                     `json:"channel,omitempty"`
+	SourceHost string                     `json:"source_host,omitempty"`
+	Service    string                     `json:"service"`
+	Revision   string                     `json:"revision,omitempty"`
+	Sources    map[string]protocol.Source `json:"sources"`
 }
 
 func (h *Host) registryHeaders(req *http.Request, key, ep, instance string) error {
@@ -206,9 +208,11 @@ func (h *Host) discoverRegistry(ctx context.Context, key, ep, instance string) (
 	return binding, errors.New("Registry service not visible under this grant")
 }
 
-func (h *Host) registryCall(ctx context.Context, key, action string, input map[string]any) (map[string]any, error) {
-	key = h.registryName(key)
-	ep := h.device.Registries[key]
+func (h *Host) registryCall(ctx context.Context, reg registrySource, action string, input map[string]any) (map[string]any, error) {
+	if reg.peer != nil {
+		return reg.callDevice(ctx, action, input)
+	}
+	key, ep := reg.name, reg.endpoint
 	if ep == "" {
 		return nil, errors.New("specify one configured registry or use a local package or trusted URL")
 	}
@@ -220,10 +224,10 @@ func (h *Host) registryCall(ctx context.Context, key, action string, input map[s
 	if err != nil {
 		return nil, err
 	}
-	if instance != h.device.RegistryIDs[key] {
+	if instance != reg.instance {
 		return nil, errors.New("Registry OIS identity changed")
 	}
-	binding := h.device.RegistryBindings[key]
+	binding := reg.binding
 	source, ok := binding.Sources[action]
 	if !ok || binding.Service != service {
 		return nil, errors.New("verify the Registry catalog with registry add")
@@ -266,7 +270,7 @@ func (h *Host) registryAction(ctx context.Context, actor, action string, in map[
 	name, endpoint := str(in, "name"), str(in, "endpoint")
 	switch action {
 	case "list_registries":
-		return map[string]any{"registries": maps.Clone(h.device.Registries), "default": str(h.device.Settings, "default_registry")}, nil
+		return h.listRegistries(ctx), nil
 	case "add_registry":
 		if !projectID.MatchString(name) {
 			return nil, errors.New("invalid registry name")
@@ -303,6 +307,9 @@ func (h *Host) registryAction(ctx context.Context, actor, action string, in map[
 			d.RegistryBindings[name] = binding
 		})
 	case "remove_registry":
+		if h.registrySources(ctx)[name].peer != nil {
+			return nil, errors.New("automatic Registry belongs to its OIS connection")
+		}
 		return map[string]string{"removed": name}, h.change(func(d *deviceState) {
 			delete(d.Registries, name)
 			delete(d.RegistryIDs, name)
@@ -315,7 +322,7 @@ func (h *Host) registryAction(ctx context.Context, actor, action string, in map[
 		args := maps.Clone(in)
 		delete(args, "registry")
 		args["platform"], args["arch"] = runtime.GOOS, runtime.GOARCH
-		return h.registryCall(ctx, str(in, "registry"), "search_packages", args)
+		return h.registryCall(ctx, h.selectRegistry(ctx, str(in, "registry")), "search_packages", args)
 	default:
 		return nil, errors.New("unsupported management operation")
 	}
@@ -335,12 +342,17 @@ func (h *Host) resolveSource(ctx context.Context, actor string, in map[string]an
 	if source == "" {
 		return "", "", errors.New("missing source")
 	}
-	if !filepath.IsAbs(source) && !strings.Contains(source, "://") {
+	registry := !filepath.IsAbs(source) && !strings.Contains(source, "://")
+	latest := str(in, "version") == "latest"
+	if latest && !registry {
+		return "", "", errors.New("latest requires a Registry package or Bundle")
+	}
+	if registry {
 		reg, name, qualified := strings.Cut(source, "/")
 		if !qualified {
 			name, reg = reg, ""
 		}
-		reg = h.registryName(reg)
+		selected := h.selectRegistry(ctx, reg)
 		args := map[string]any{"platform": runtime.GOOS, "arch": runtime.GOARCH}
 		if kind, rest, ok := strings.Cut(name, "/"); ok {
 			if kind != "app" && kind != "bundle" {
@@ -357,22 +369,35 @@ func (h *Host) resolveSource(ctx context.Context, actor string, in map[string]an
 			return "", "", errors.New("use an absolute package path, Registry name, or trusted URL")
 		}
 		args["name"] = name
-		if v := str(in, "version"); v != "" {
+		if latest {
+			release, err := h.latestRelease(ctx, selected, args)
+			if err != nil {
+				return "", "", err
+			}
+			args["kind"], args["publisher"], args["version"] = release["kind"], release["publisher"], release["version"]
+			if digest != "" && !strings.EqualFold(digest, str(release, "sha256")) {
+				return "", "", errors.New("latest release differs from requested SHA-256")
+			}
+			digest = strings.ToLower(str(release, "sha256"))
+		} else if v := str(in, "version"); v != "" {
 			args["version"] = v
 		}
-		found, e := h.registryCall(ctx, reg, "resolve_package", args)
+		found, e := h.registryCall(ctx, selected, "resolve_package", args)
 		if e != nil {
 			return "", "", e
 		}
 		if candidates, ok := found["candidates"]; ok {
 			list, _ := json.Marshal(candidates)
-			return "", "", fmt.Errorf("ambiguous result from Registry %q, specify type, publisher and version: %s", reg, list)
+			return "", "", fmt.Errorf("ambiguous result from Registry %q, specify type, publisher and version: %s", selected.name, list)
+		}
+		if args["version"] != nil && found["version"] != args["version"] || latest && found["deprecated"] != nil && found["deprecated"] != false {
+			return "", "", errors.New("Registry release changed during resolution")
 		}
 		size, _ := found["size_bytes"].(float64)
 		if size <= 0 || size > float64(maxArtifactBytes) || float64(int64(size)) != size || str(found, "name") != name || str(found, "platform") != runtime.GOOS || str(found, "arch") != runtime.GOARCH || str(found, "version") == "" || str(found, "publisher") == "" || str(args, "publisher") != "" && str(args, "publisher") != str(found, "publisher") || str(args, "kind") != "" && str(args, "kind") != str(found, "kind") {
 			return "", "", errors.New("wrong or incomplete Registry release")
 		}
-		*origin = RegistryOrigin{Name: reg, Endpoint: h.device.Registries[reg], Instance: h.device.RegistryIDs[reg], Service: h.registryService(reg), Binding: hashValue(h.device.RegistryBindings[reg]), Publisher: str(found, "publisher"), Package: name, Kind: str(found, "kind"), Version: str(found, "version"), Size: int64(size), Deprecated: found["deprecated"] == true}
+		*origin = RegistryOrigin{Name: selected.name, Endpoint: selected.endpoint, Instance: selected.instance, Service: selected.binding.Service, Binding: hashValue(selected.binding), Publisher: str(found, "publisher"), Package: name, Kind: str(found, "kind"), Version: str(found, "version"), Size: int64(size), Deprecated: found["deprecated"] == true}
 		source = str(found, "url")
 		if validEndpoint(source) != nil || !validDigest(str(found, "sha256")) || (digest != "" && !strings.EqualFold(digest, str(found, "sha256"))) {
 			return "", "", errors.New("Registry did not return a verifiable download")
@@ -403,12 +428,12 @@ func (h *Host) resolveSource(ctx context.Context, actor string, in map[string]an
 	return source, digest, nil
 }
 
-func (h *Host) download(ctx context.Context, source, expected, dest string, expectedSize int64) error {
+func (h *Host) download(ctx context.Context, source, expected, dest string, origin RegistryOrigin) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 	if err != nil {
 		return err
 	}
-	c, err := h.issuerClient()
+	c, err := h.downloadClient(req, expected, origin)
 	if err != nil {
 		return err
 	}
@@ -433,7 +458,7 @@ func (h *Host) download(ctx context.Context, source, expected, dest string, expe
 	if err != nil {
 		return err
 	}
-	if n > maxArtifactBytes || expectedSize != 0 && n != expectedSize || (resp.ContentLength >= 0 && n != resp.ContentLength) || hex.EncodeToString(digest.Sum(nil)) != expected {
+	if n > maxArtifactBytes || origin.Size != 0 && n != origin.Size || (resp.ContentLength >= 0 && n != resp.ContentLength) || hex.EncodeToString(digest.Sum(nil)) != expected {
 		return errors.New("download length or SHA-256 mismatch")
 	}
 	return nil

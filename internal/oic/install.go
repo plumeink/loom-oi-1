@@ -94,7 +94,7 @@ type bundleManifest struct {
 	} `yaml:"instances"`
 }
 
-func (h *Host) stage(ctx context.Context, source, expected string, expectedSize int64) (string, string, string, error) {
+func (h *Host) stage(ctx context.Context, source, expected string, origin RegistryOrigin) (string, string, string, error) {
 	cache := filepath.Join(h.StateDir(), "pkgs")
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		return "", "", "", err
@@ -112,7 +112,7 @@ func (h *Host) stage(ctx context.Context, source, expected string, expectedSize 
 	digest := ""
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(stage, "download.zip")
-		if err = h.download(ctx, source, expected, file, expectedSize); err != nil {
+		if err = h.download(ctx, source, expected, file, origin); err != nil {
 			return "", "", "", err
 		}
 	}
@@ -455,13 +455,13 @@ func parseObject(value any, into any) error {
 	return dec.Decode(into)
 }
 
-func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upgrade bool) (map[string]any, error) {
+func (h *Host) preparePlan(ctx context.Context, actor string, in map[string]any, upgrade bool) (*installPlan, error) {
 	var origin RegistryOrigin
 	source, expected, err := h.resolveSource(ctx, actor, in, &origin)
 	if err != nil {
 		return nil, err
 	}
-	manifest, tree, digest, err := h.stage(ctx, source, expected, origin.Size)
+	manifest, tree, digest, err := h.stage(ctx, source, expected, origin)
 	if err != nil {
 		return nil, err
 	}
@@ -519,7 +519,7 @@ func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upg
 			return nil, errors.New("Registry and installed manifest do not match")
 		}
 	}
-	if v := str(in, "version"); v != "" && v != plan.Version {
+	if v := str(in, "version"); v != "" && v != "latest" && v != plan.Version {
 		return nil, errors.New("requested version does not match artifact")
 	}
 	if upgrade {
@@ -533,10 +533,17 @@ func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upg
 		if err := h.retainInstances(&plan); err != nil {
 			return nil, err
 		}
-		if in["dry_run"] == true {
-			return h.previewUpgrade(plan)
-		}
-	} else if key := h.device.BundlePlans[plan.Bundle]; key != "" {
+	}
+	return &plan, nil
+}
+
+func (h *Host) preview(ctx context.Context, actor string, in map[string]any) (map[string]any, error) {
+	p, err := h.preparePlan(ctx, actor, in, false)
+	if err != nil {
+		return nil, err
+	}
+	plan := *p
+	if key := h.device.BundlePlans[plan.Bundle]; key != "" {
 		prev := h.device.Plans[key]
 		if prev.Actor != actor || prev.Tree != plan.Tree || hashValue(prev.Inputs) != hashValue(plan.Inputs) {
 			return nil, errors.New("bundle already initialized with another plan; use upgrade")
@@ -601,20 +608,24 @@ func (h *Host) installResult(key string, p installPlan, done bool) map[string]an
 			instances = append(instances, h.instanceView(current))
 		}
 	}
-	return map[string]any{"host": p.Host, "channel": h.Config().Channel.ID, "plan_id": key, "packages": packages, "instances": instances, "installed": done, "bundle": p.Bundle, "sha256": p.SHA256}
+	return map[string]any{"host": p.Host, "channel": h.Config().Channel.ID, "plan_id": key, "packages": packages, "instances": instances, "installed": done, "bundle": p.Bundle, "version": p.Version, "sha256": p.SHA256}
 }
-func (h *Host) commitPlan(ctx context.Context, actor, key string, upgrade bool) (any, error) {
+func (h *Host) install(ctx context.Context, actor, key string) (any, error) {
 	plan, ok := h.device.Plans[key]
-	if !ok || plan.Actor != actor || plan.Host != h.config.Host.ID || (plan.Upgrade != upgrade && h.device.Completed[key] == "") || hashValue(plan) != key {
+	if !ok || plan.Actor != actor || plan.Host != h.config.Host.ID || (plan.Upgrade && h.device.Completed[key] == "") || hashValue(plan) != key {
 		return nil, errors.New("unknown or changed installation plan")
 	}
+	return h.commitPlan(ctx, key, plan, false)
+}
+
+func (h *Host) commitPlan(ctx context.Context, key string, plan installPlan, restart bool) (map[string]any, error) {
 	if h.device.Completed[key] != "" {
 		return h.installResult(key, plan, true), nil
 	}
-	if r := plan.Registry; r != nil && (h.device.Registries[r.Name] != r.Endpoint || h.device.RegistryIDs[r.Name] != r.Instance || h.registryService(r.Name) != r.Service || r.Binding != hashValue(h.device.RegistryBindings[r.Name])) {
+	if r := plan.Registry; r != nil && !h.registryMatches(r) {
 		return nil, errors.New("distribution source changed since preview")
 	}
-	if actor != "local" && h.trustedDigest(plan.Source) != plan.SHA256 {
+	if plan.Actor != "local" && h.trustedDigest(plan.Source) != plan.SHA256 {
 		return nil, errors.New("package approval has changed")
 	}
 	if plan.Bundle != "" && !plan.Upgrade {
@@ -622,13 +633,33 @@ func (h *Host) commitPlan(ctx context.Context, actor, key string, upgrade bool) 
 			return nil, errors.New("bundle changed since preview; preview upgrade instead")
 		}
 	}
-	if err := h.checkPlan(plan, nil); err != nil {
+	var stopRequired map[string]bool
+	if restart {
+		stopRequired = map[string]bool{}
+	}
+	if err := h.checkPlan(plan, stopRequired); err != nil {
 		return nil, err
 	}
 	if err := h.verifyPackage(ctx, plan.Packages[0]); err != nil {
 		return nil, err
 	}
+	if len(stopRequired) > 0 {
+		return h.restartUpgrade(ctx, key, plan, slices.Sorted(maps.Keys(stopRequired)))
+	}
+	var start []string
+	if !plan.Upgrade {
+		for _, x := range plan.Instances {
+			if x.Desired {
+				start = append(start, x.Name)
+			}
+		}
+	}
+	return h.applyPlan(ctx, key, plan, start)
+}
+
+func (h *Host) applyPlan(ctx context.Context, key string, plan installPlan, start []string) (map[string]any, error) {
 	if err := h.change(func(d *deviceState) {
+		d.Plans[key] = plan
 		if plan.Bundle != "" {
 			if old := d.BundlePlans[plan.Bundle]; old != "" && old != key {
 				delete(d.Completed, old)
@@ -659,11 +690,9 @@ func (h *Host) commitPlan(ctx context.Context, actor, key string, upgrade bool) 
 	}); err != nil {
 		return nil, err
 	}
-	for _, x := range plan.Instances {
-		if x.Desired {
-			if _, err := h.startDevice(ctx, h.device.Instances[x.Name]); err != nil {
-				return nil, fmt.Errorf("installed but instance %s failed: %w", x.Name, err)
-			}
+	for _, name := range start {
+		if _, err := h.startDevice(ctx, h.device.Instances[name]); err != nil {
+			return nil, fmt.Errorf("starting instance %s: %w", name, err)
 		}
 	}
 	if err := h.change(func(d *deviceState) { d.Completed[key] = plan.Tree }); err != nil {

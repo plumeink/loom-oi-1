@@ -68,6 +68,10 @@ func (h *Host) uninstall(actor, name string) (any, error) {
 	return map[string]any{"uninstalled": name}, h.change(func(d *deviceState) { delete(d.Packages, name); d.dropReceipts(name, "") })
 }
 func (h *Host) upgrade(ctx context.Context, actor, name string, in map[string]any) (any, error) {
+	restart := in["restart"] == true
+	if restart && in["dry_run"] == true {
+		return nil, errors.New("restart and dry_run cannot be combined")
+	}
 	var source string
 	var origin *RegistryOrigin
 	if id, isBundle := strings.CutPrefix(name, "bundle:"); isBundle {
@@ -92,18 +96,64 @@ func (h *Host) upgrade(ctx context.Context, actor, name string, in map[string]an
 	}
 	if str(in, "source") == "" {
 		if origin != nil {
-			if h.device.Registries[origin.Name] != origin.Endpoint || h.device.RegistryIDs[origin.Name] != origin.Instance || h.registryService(origin.Name) != origin.Service {
+			if !h.registryMatches(origin) {
 				return nil, errors.New("original Registry no longer available")
 			}
 			source = strings.Join([]string{origin.Name, origin.Kind, origin.Publisher, origin.Package}, "/")
 		}
 		in["source"] = source
 	}
-	plan, err := h.preview(ctx, actor, in, true)
-	if err != nil || in["dry_run"] == true {
-		return plan, err
+	plan, err := h.preparePlan(ctx, actor, in, true)
+	if err != nil {
+		return nil, err
 	}
-	return h.commitPlan(ctx, actor, str(plan, "plan_id"), true)
+	if in["dry_run"] == true {
+		return h.previewUpgrade(*plan)
+	}
+	result, err := h.commitPlan(ctx, hashValue(plan), *plan, restart)
+	if err == nil && plan.Bundle == "" {
+		result["instances"] = h.instanceViews(name)
+	}
+	return result, err
+}
+
+// The lifecycle lock covers validation, replacement and restoration. Retire
+// workers without clearing their persisted startup intent. A manager restores
+// its own children once it can make host requests again.
+func (h *Host) restartUpgrade(ctx context.Context, key string, plan installPlan, names []string) (map[string]any, error) {
+	before := h.device // change uses copy-on-write maps
+	var err error
+	for index, name := range names {
+		if err = h.retireDevice(before.Instances[name]); err != nil {
+			names = names[:index+1]
+			break
+		}
+	}
+	if err == nil {
+		var result map[string]any
+		result, err = h.applyPlan(ctx, key, plan, names)
+		if err == nil {
+			result["restarted"] = names
+			return result, nil
+		}
+		for _, name := range names {
+			err = errors.Join(err, h.retireDevice(h.device.Instances[name]))
+		}
+		if restore := h.change(func(d *deviceState) { *d = before }); restore != nil {
+			return nil, errors.Join(err, fmt.Errorf("restore previous installation: %w", restore))
+		}
+	}
+	// A cancelled upgrade request must not cancel recovery of the old workers.
+	var restore error
+	for _, name := range names {
+		if _, e := h.startDevice(h.ctx, before.Instances[name]); e != nil {
+			restore = errors.Join(restore, fmt.Errorf("restore instance %s: %w", name, e))
+		}
+	}
+	if restore != nil {
+		return nil, errors.Join(err, restore)
+	}
+	return nil, fmt.Errorf("upgrade failed, previous installation restored: %w", err)
 }
 
 // A preview never creates a committable plan. Do not expose instance settings
@@ -122,7 +172,6 @@ func (h *Host) previewUpgrade(plan installPlan) (map[string]any, error) {
 	result := h.installResult("", plan, false)
 	delete(result, "plan_id")
 	result["dry_run"] = true
-	result["version"] = plan.Version
 	result["instances"] = instances
 	stops := slices.AppendSeq([]string{}, maps.Keys(stopRequired))
 	slices.Sort(stops)

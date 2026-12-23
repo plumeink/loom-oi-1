@@ -162,15 +162,27 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 安装来源、Bundle 计划、可选 Registry、版本选择和管理 Action 以[安装契约](packages.md)为准。本机 CLI 与内置 `oic` 管理 App 共用宿主实现及状态记录。远程调用者使用获授的管理 Service，不能直接操作本地控制接口。每次操作都要核对实际目标 Host、可用来源及管理范围。
 
+已连接的 OIS 启用[设备只读 Registry](packages.md#device-registry)后，`oic connections` 中该连接的 `registered` 变为 `true` 时即可查包。无需另填源地址或读取凭据。例如连接名为 `office` 时，可执行以下命令。
+
+```powershell
+oic registries
+oic search workspace --packages --registry office
+oic install office/bundle/official/workspace --version latest --dry-run --set root=F:/Loom --set name=project
+```
+
+`registries` 列出可用的名称与地址，`automatic` 列出自动源的连接、OIS 实例和 Service。已有手工源或默认选择不会被覆盖。无手工源且仅有一个自动源时，可以省略搜索的 `--registry` 并用短名安装。移除手工源用 `registry remove`，自动源随连接断开和重连。
+
+Registry 安装和升级可以显式指定 `--version latest`，例如 `oic upgrade bundle:workspace --version latest --restart`。OIC 逐页查找同一发布者、类型、名称、平台和架构下未废弃的三段数字版本，按数值选择最高版本（`1.10.0` 高于 `1.9.12`）。预发布标签、带前导零和非三段版本须填写确切版本。若类型或发布者不唯一，请用 `源名/app/发布者/包名` 或 `源名/bundle/发布者/包名` 指定。省略 `--version` 时仍要求结果唯一。URL 和本地包只能指定确切版本。
+
 | 命令 | 用途 |
 | --- | --- |
 | `oic config get [section]`、`oic config update --input <patch>` | 查看可见配置或按修订更新获准字段。 |
 | `oic registries`、`oic registry add <name> <endpoint>`、`oic registry remove <name>` | 列出、添加或移除可选发行源。管理源需独立授权，移除源保留已装内容。 |
 | `oic trust <url> --sha256 <digest>` | 在本机登记经过核实的可信来源和摘要，远程安装无法自行添加信任。 |
 | `oic search <keyword> --packages [--registry <name>]` | 在可用 Registry 查找可安装的包与版本。未带该选项的 `search` 查询远端 Service。 |
-| `oic install <source> [--sha256 digest] [--version version] [--dry-run] [--set k=v]…` | 来源可为本地清单、获准 URL 或能从已配置源解析的包名。安装普通包使其可供实例使用，安装 Bundle 按已确认计划处理依赖、配置和实例。`--set` 只填写声明的参数。 |
+| `oic install <source> [--sha256 digest] [--version version] [--dry-run] [--run [--name id]] [--set k=v]…` | 来源可为本地清单、获准 URL 或 Registry 包名。普通包加 `--run` 在安装计划中创建并启动实例，默认以包名为实例名。Bundle 自行声明实例，不能带 `--run`。用 `--set` 或 `--input JSON` 填写实例设置或 Bundle 输入。 |
 | `oic packages`、`oic inspect <package>` | 查询本机已安装包、来源、版本、配置要求、使用者与诊断。包可用和实例运行分别呈现。 |
-| `oic upgrade <package> [source] [--dry-run] [--sha256 digest] [--version version]`、`oic uninstall <package>` | 正在使用的包可先预览升级，检查版本、摘要、现有实例和 Service。实际升级前须停止受影响的实例。卸载会核对引用关系。 |
+| `oic upgrade <package> [source] [--dry-run 或 --restart] [--sha256 digest] [--version version]`、`oic uninstall <package>` | 正在使用的包可先预览升级。默认要求先停止受影响的实例，本机可用 `--restart` 让 OIC 处理停机和重启。卸载会核对引用关系。 |
 | `oic validate <app.yaml>` | 静态检查清单、契约和本机所需配置，报告缺失项，不启动 worker。 |
 | `oic load <app.yaml>`、`oic reload <instance>`、`oic unload <instance>` | 直接加载本机开发目录，重新读取或卸载对应实例。保留旧版按 App code 操作单实例的兼容入口。卸载实例不删除源文件。 |
 | `oic run <package> [--name <name>] [--set k=v]…` | 从已安装包创建并运行实例。相同包可有不同配置与实例身份。启动已有实例用 `app start`。 |
@@ -179,9 +191,22 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | `oic app configure <id> [--set k=v]…`、`oic app logs <id>`、`oic app remove <id>` | 校验和更新实例设置、查看该实例日志、释放实例。配置变更说明是否需要重启。释放前列出仍在使用的引用。 |
 | `oic test <instance.action> --input <input>` | 按本机权限直接验证实例的 Action，可能产生真实效果。该结果只说明本机执行情况。端到端验证另用 `call`。 |
 
-升级已安装的包时先运行 `oic upgrade <package> --dry-run`。Bundle 名写成 `bundle:<id>`。预览会下载或缓存核验过的产物，不写入安装计划或改变实例状态。成功结果中的 `version`、`sha256` 标识本次产物，`instances` 列出受影响实例，`requires_stop` 列出实际替换前须停止的实例或所属管理者。不兼容时返回错误，原实例继续服务。
+例如在 Windows 上从 `office` 安装 Workspace Bundle 和 Code Mode。示例中的 `1`、`2` 是[集成测试](../../../internal/integration/registry_upgrade_test.go)使用的版本，请按目标源的搜索结果替换版本和发布者。工作区默认只读。给 Code Mode 指定独立、持久且位于安装包之外的绝对目录，用于保存程序及执行记录。
 
-`service_compatible: true` 表示满足当前 Service 的名称与成员约束。`config_check: host_validated` 只覆盖宿主权限和启动帧校验。预览不启动新 worker，无法验证应用私有配置或端口可用性。实际升级时，停止清单中的实例后用 `--sha256` 固定预览过的产物，再启动原先运行的实例。显式停止的实例会保持停止，升级失败也不会自动启动。
+```powershell
+oic install office/bundle/official/workspace --version 1 --set root=F:/Loom --set name=project
+oic install office/app/official/code-mode --version 1 --run --set state_dir=F:/LoomState/code-mode
+oic upgrade bundle:workspace --version 2 --restart
+oic upgrade code-mode --version 2 --restart
+oic app inspect workspace-manager
+oic app inspect code-mode
+```
+
+可先运行 `oic upgrade <package> --version <version> --dry-run`。Bundle 名写成 `bundle:<id>`。未指定来源时，OIC 会核对原 Registry 的身份和服务绑定，并按原类型、发布者及包名查找目标版本。预览会下载或缓存核验过的产物，不写入安装计划或改变实例状态。成功结果中的 `version`、`sha256` 标识本次产物，`instances` 列出受影响实例，`requires_stop` 列出实际替换前须停止的实例或所属管理者。不兼容时返回错误，原实例继续服务。
+
+`service_compatible: true` 表示满足当前 Service 的名称与成员约束。`config_check: host_validated` 只覆盖宿主权限和启动帧校验。预览不启动新 worker，无法验证应用私有配置或端口可用性。实际升级可用 `--sha256` 固定预览过的产物。
+
+`--restart` 仅限本机。通过校验后 OIC 只重启受影响且设置为运行的实例，返回 `restarted` 列表。新 worker 启动失败时，OIC 尝试恢复旧包、安装记录和原实例，业务数据由应用管理。原本停用的实例保持停用。服务短时下线会中断在途调用，撤回发布时 OIS 会撤销对应的消费者配对授权。重启后请核对服务发布和消费权限。工作区管理实例先就绪，再恢复子实例，可调用 `list_workspaces` 核对项目状态。
 
 ### 本机 CLI 与内置 `oic` 管理 App 对照
 

@@ -597,6 +597,7 @@ func (h *Host) registerPeer(p *connection) {
 		}
 		p.confirmed = snapshot
 		p.published = ack.PublishedApps
+		p.registry = p.profile.deviceRegistry(ack.DeviceRegistry)
 		h.refreshRegisteredLocked()
 		close(h.registered)
 		h.registered = make(chan struct{})

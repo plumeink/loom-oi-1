@@ -340,6 +340,11 @@ func (h *Host) manage(ctx context.Context, actor, action string, in map[string]a
 	if !ok {
 		return nil, protocol.Err("ACTION_UNAVAILABLE", "unknown management action")
 	}
+	if actor == "local" && action == "upgrade_app" {
+		// Permission to upgrade a stopped package does not grant remote
+		// callers permission to interrupt a running instance.
+		a.InputSchema["properties"].(map[string]any)["restart"] = map[string]any{"type": "boolean"}
+	}
 	for key := range in {
 		if _, ok := a.InputSchema["properties"].(map[string]any)[key]; !ok {
 			return nil, argumentError(key, "unsupported management argument")
@@ -368,7 +373,7 @@ func (h *Host) manage(ctx context.Context, actor, action string, in map[string]a
 				if !ok || len(s) > 100 || (k != "display_name" && k != "default_registry") {
 					return nil, errors.New("only display_name and default_registry are writable")
 				}
-				if k == "default_registry" && s != "" && h.device.Registries[s] == "" {
+				if k == "default_registry" && s != "" && h.registrySources(ctx)[s].endpoint == "" {
 					return nil, errors.New("registry not configured")
 				}
 			}
@@ -417,9 +422,9 @@ func (h *Host) manage(ctx context.Context, actor, action string, in map[string]a
 		result["references"] = h.packageReferences(name)
 		return result, nil
 	case "plan_install":
-		return h.preview(ctx, actor, in, false)
+		return h.preview(ctx, actor, in)
 	case "install_app":
-		return h.commitPlan(ctx, actor, str(in, "plan_id"), false)
+		return h.install(ctx, actor, str(in, "plan_id"))
 	case "upgrade_app":
 		return h.upgrade(ctx, actor, name, in)
 	case "uninstall_app":

@@ -48,7 +48,7 @@ python scripts/build-workspace.py --os windows --arch amd64 --device-archive --o
 
 1. **本地路径。** 提供 `app.yaml` 与完整运行文件，或包含 `bundle.yaml` 和所引用子包的交付目录。安装记录要能定位持久可用的包内容。开发时直接从源码加载仍用 `oic load`。
 2. **发布地址。** 可从受信的 HTTP(S) 地址取清单和产物，或在本地检出 Git 仓库后按路径安装。Git 分支名、重定向后的地址和同名文件都不能代替确认过的内容版本。
-3. **可选 Registry。** 初始可无任何源，后续再按需添加。按源、类型、名称和版本解析，配置默认源后可用短名。App 和 Bundle 重名、同名源或版本不唯一时，返回带来源和类型的候选，要求明确选择。保留官方源和私有源各自的身份与访问配置，不因一个源失败转向另一个同名包。
+3. **可选 Registry。** OIC 可从已连接的 OIS 自动发现获准的只读源，也可以手工添加独立的源。按源、类型、名称和版本解析。App 和 Bundle 重名、同名源或版本不唯一时，返回带来源和类型的候选，要求明确选择。保留官方源和私有源各自的身份与访问配置，不因一个源失败转向另一个同名包。
 
 [当前安装器](../../../internal/oic/artifact.go)要求远程请求的最终来源与目标机批准的 SHA-256 匹配，含从 Registry 解析出的地址。可由本机管理员预先执行 `oic trust <source> --sha256 <digest>`。在请求中填入摘要或拥有查包权限均不能自行批准该来源。新来源须重新核实。
 
@@ -57,6 +57,38 @@ python scripts/build-workspace.py --os windows --arch amd64 --device-archive --o
 跨环境推荐将发行源作为独立的只读连接。目标 Host 按已核验的源 OIS 身份、Registry Service 和凭据引用通过 HTTPS 查包，无需把本机管理入口注册到源 OIS、让业务 OIS 共享 Redis 或给消费者安装权。隔离网可选本地镜像或离线交付。源不可用只影响依赖它的查询和下载，不中断已装实例。
 
 安装时由**目标 Host** 取得匹配的产物并核实长度和摘要。复用现行 File Store 时，上传和取件须满足同一存储域、Service 与消费身份的访问约束。仅有 `file_ref` 不足以跨身份下载。面向其他身份分发时，由发布方提供受控读取入口或限定产物和期限的下载凭证。缺少合法取件路径时，预览标明阻塞，不能把发布者凭据转交给 Agent。包体不进入模型消息或 Core 事件正文。
+
+<a id="device-registry"></a>
+
+### 从已连接的 OIS 发现 Registry
+
+OIS 管理员可在根配置中用 `device_registry` 指定**一个**受凭据保护的静态只读 Service。此设置向通过 WSS 完成身份验证并登记的设备开放查包。省略时不授予这项权限。已有 OIS 使用持久目录中的 Service，修改启动配置中的 `services` 不会覆盖持久目录。以下示例假定已配置 HTTPS 监听及获准的 `store` 通道。
+
+```yaml
+device_registry: registry
+services:
+  registry:
+    access: {require_https: true, credential_env: REGISTRY_READ}
+    actions:
+      - source: {channel: store, app: registry, action: search_packages}
+      - source: {channel: store, app: registry, action: resolve_package}
+```
+
+来源和设备通道都需凭据。Service 至少包含以上两项，可增加下表中其余四个查询成员。成员必须来自同一通道的 `registry` 实例，名称与原 Action 一致。混入写操作、别名或事件的 Service 不参与发现。另行授权发布者。服务端保留读取凭据，登记回执只携带部署、Service 与来源绑定。OIC 使用此连接查询，每次请求都核对绑定和权限。此授权不扩展通用 Service 目录、发布、订阅或设备管理权限。
+
+设备用 `oic registries` 检查源。自动源以连接名命名，断开后消失，重连时重新核实。远程管理只能使用本连接对应的自动源。手工源重名时优先，原默认项保持不变。短名按显式默认项、唯一手工源、无手工源时的唯一自动源依次选择。多个源无法唯一选择时请指定源。显式默认项离线时查询失败，已装实例继续运行。
+
+当 `plan_install` 或 `upgrade_app` 显式传入 `version: latest` 时，OIC 按[版本选择规则](cli.md#包分发与实例)查询此源的全部匹配页，最多 100 页。遇到重复版本、无有效候选、游标异常或超过页数上限时终止。选中后用确切类型、发布者、包名和版本重新解析，核对摘要和废弃状态。安装计划固定解析结果，提交不会重新选择版本。
+
+OIS 还可以在根配置加入 `registry_artifacts`，为内部产物提供按通道限制的 HTTPS 下载。将只读目录中的 ZIP 命名为 `<小写 SHA-256>.zip`。`access.json` 是从完整摘要到通道名数组的映射，`["*"]` 向所有获准设备开放，`["laptop"]` 只向指定通道开放。未列出的摘要不供发现和下载。只读目录和权限文件由部署方维护。
+
+```yaml
+registry_artifacts:
+  directory: /srv/oi/releases
+  origin: http://127.0.0.1:8851
+```
+
+上例要求原始产物地址精确匹配 `http://127.0.0.1:8851/<摘要>.zip`。OIS 返回其公开 HTTPS 地址下的 `/api/v1/registry/artifacts/<摘要>.zip`。设备连接地址须与该 HTTPS 地址一致。只有通过自动源解析到此同源路径的请求才附带设备通道凭据。手工输入的 URL 和第三方地址不会收到设备凭据，下载拒绝重定向。未配置 `registry_artifacts` 时保留 Registry 返回的原始地址。远程管理发起的安装仍需目标机按地址和摘要批准。
 
 <a id="bundle"></a>
 
