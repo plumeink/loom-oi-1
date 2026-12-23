@@ -54,6 +54,24 @@ func TestAutomaticRegistrySelection(t *testing.T) {
 	}
 }
 
+func TestRegistryUsesPairedInternalOrigin(t *testing.T) {
+	s := registrySource{endpoint: "https://127.0.0.1:18910", peer: deviceRegistryPeer("internal")}
+	sha := strings.Repeat("b", 64)
+	path := "/api/v1/registry/artifacts/" + sha + ".zip"
+	raw := "https://site.example" + path
+	for _, uri := range []string{raw, raw + "?x=1", "https://site.example/other.zip", strings.Replace(raw, sha, strings.Repeat("a", 64), 1)} {
+		result := map[string]any{"url": uri, "sha256": sha}
+		s.pinArtifactEndpoint(result)
+		expected := uri
+		if uri == raw {
+			expected = s.endpoint + path
+		}
+		if result["url"] != expected {
+			t.Fatal(result)
+		}
+	}
+}
+
 func TestDeviceCredentialOnlyOnBoundDownload(t *testing.T) {
 	t.Setenv("DEVICE_LINK", "device-token")
 	h := &Host{device: newDeviceState(), peers: map[string]*connection{"office": deviceRegistryPeer("office")}}

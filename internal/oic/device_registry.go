@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -97,7 +98,24 @@ func (s registrySource) callDevice(ctx context.Context, action string, input map
 	if json.Unmarshal(response.Result, &result) != nil || result == nil {
 		return nil, errors.New("missing Registry result")
 	}
+	s.pinArtifactEndpoint(result)
 	return result, nil
+}
+
+// OIS advertises its public URL, while a server-side OIC may reach that same
+// instance via its internal TLS listener. A device artifact is addressed by
+// digest at the paired origin only. Never forward a credential to a returned host.
+func (s registrySource) pinArtifactEndpoint(result map[string]any) {
+	sha, _ := result["sha256"].(string)
+	raw, _ := result["url"].(string)
+	if s.peer == nil || !validDigest(sha) {
+		return
+	}
+	u, err := url.Parse(raw)
+	path := "/api/v1/registry/artifacts/" + sha + ".zip"
+	if err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && raw == "https://"+u.Host+path {
+		result["url"] = s.endpoint + path
+	}
 }
 
 // The only URL eligible for device authentication is the exact digest route
