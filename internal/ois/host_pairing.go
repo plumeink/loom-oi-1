@@ -27,6 +27,8 @@ type hostPairing struct {
 func (s *Server) registerHostPairingRoutes() {
 	s.hostPairings = map[string]*hostPairing{}
 	s.mux.HandleFunc("POST /api/v1/host/invitations", s.inviteDevice)
+	s.mux.HandleFunc("GET /api/v1/channels/{channel}/workspace-binding", s.workspaceBinding)
+	s.mux.HandleFunc("POST /api/v1/channels/{channel}/workspace-binding", s.workspaceBinding)
 	s.mux.HandleFunc("POST /api/v1/host/pairings", s.startHostPairing)
 	s.mux.HandleFunc("GET /host/pair/{id}", s.hostForm)
 	s.mux.HandleFunc("POST /api/v1/host/pairings/{id}/approve", s.approveHost)

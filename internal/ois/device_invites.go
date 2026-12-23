@@ -44,11 +44,12 @@ type deviceEnrollment struct {
 }
 
 type deviceBinding struct {
-	Service    string                     `json:"service"`
-	DeclaredID string                     `json:"declared_id"`
-	Package    string                     `json:"package"`
-	Revision   string                     `json:"revision"`
-	Members    []protocol.PublishedMember `json:"members"`
+	WorkspaceID string                     `json:"workspace_id,omitempty"`
+	Service     string                     `json:"service"`
+	DeclaredID  string                     `json:"declared_id"`
+	Package     string                     `json:"package"`
+	Revision    string                     `json:"revision"`
+	Members     []protocol.PublishedMember `json:"members"`
 }
 
 func (d deviceEnrollment) enabled(cfg *DeviceInviteConfig) bool {
@@ -104,6 +105,9 @@ func (d *deviceEnrollment) authorize(id string, app protocol.AppInfo, pub hostPu
 		}
 	}
 	if b := d.Binding; b != nil {
+		if b.WorkspaceID != "" && (pub.Metadata["workspace_id"] != b.WorkspaceID || pub.Metadata["binding_revision"] != b.Revision) {
+			return false
+		}
 		return id == b.Service && pub.localID(id) == b.DeclaredID && pub.Package == b.Package &&
 			pub.Revision == b.Revision && slices.Equal(members, b.Members)
 	}

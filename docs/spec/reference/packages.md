@@ -35,6 +35,16 @@ python scripts/build-workspace.py --os windows --arch amd64 --device-archive --r
 
 接入包不包含邀请和服务器配置。同一制品可供多台设备使用，每台设备单独申请邀请、确认目录并生成自己的身份。命令见 [OIC 接入](cli.md)。
 
+### 升级后重新确认受邀工作区
+
+受邀设备升级 Workspace Bundle 后，如果目录绑定修订或成员改变，原消费授权不会自动转移。管理员须先确认设备上的项目目录、只读设置和实例，随后使用已配置的 OIS 管理员身份，经 HTTPS 或服务器回环地址完成以下操作。邀请签发者、设备和消费者均不能批准。
+
+1. 请求 `GET /api/v1/channels/{channel}/workspace-binding`，核对部署、通道、Host、原 Service、声明、项目 ID、包、目录策略及 `old_members`、`new_members`。服务端不提供本机真实目录路径。仅当 `active` 为 `false` 且 `confirmable` 为 `true` 时可以确认。
+2. 向同一路径发送 `POST`，JSON 正文仅包含本次已核对结果的 `service`、`old_revision`、`new_revision` 和 `review_id`。四项必填。设备必须在线，当前登记必须与预览一致。若返回 409，请重新核对，不能自动改用新结果提交。
+3. 再次请求 `GET` 核对 `active`，并用原消费身份检查服务目录。响应丢失时也应先核对当前状态。
+
+此操作只恢复原邀请的消费身份和同一个项目。允许保留或删除已授予的成员，唯一可新增的是原工作区管理器的同名执行辅助动作 `directory_info`。不能增加子实例、重新加入已删除的写权限、改绑成员来源或开放管理动作。更改后以新修订和成员为准，回滚安装包不会自动恢复旧权限。
+
 ## 一套宿主管理能力，两个入口
 
 | 模块 | 职责 |
