@@ -16,17 +16,18 @@ import (
 // crosses the ownership boundary. Never write the bearer into a job.
 type relayGrantKey struct{}
 type relayScope struct {
-	DeviceRegistry bool           `json:"device_registry,omitempty"`
-	Execution      *executionCall `json:"execution,omitempty"`
-	Origin         *appOrigin     `json:"origin,omitempty"`
-	Delegated      bool           `json:"delegated,omitempty"`
-	MCP            *mcpWork       `json:"mcp,omitempty"`
-	Paired         bool           `json:"paired"`
-	Secure         bool           `json:"secure"`
-	MCPIdentity    string         `json:"mcp_identity,omitempty"`
-	Environment    string         `json:"environment"`
-	Access         Access         `json:"access"`
-	Host           string         `json:"host"`
+	DeviceRecipient string         `json:"device_recipient,omitempty"`
+	DeviceRegistry  bool           `json:"device_registry,omitempty"`
+	Execution       *executionCall `json:"execution,omitempty"`
+	Origin          *appOrigin     `json:"origin,omitempty"`
+	Delegated       bool           `json:"delegated,omitempty"`
+	MCP             *mcpWork       `json:"mcp,omitempty"`
+	Paired          bool           `json:"paired"`
+	Secure          bool           `json:"secure"`
+	MCPIdentity     string         `json:"mcp_identity,omitempty"`
+	Environment     string         `json:"environment"`
+	Access          Access         `json:"access"`
+	Host            string         `json:"host"`
 }
 
 func (s *Server) relay(ctx context.Context, req execRequest, scope relayScope, bearer string) (string, outcome) {
@@ -94,6 +95,17 @@ func (s *Server) awaitRelayInterval(ctx context.Context, key, id string, interva
 }
 func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob) (string, outcome) {
 	req, scope := job.Request, job.Relay
+	if scope.DeviceRecipient != "" {
+		ctx, cancel := context.WithDeadline(ctx, *w.Command.Deadline)
+		defer cancel()
+		if p := s.cfg.DeviceInvites; p == nil || !matchesIssuerDigest(p, w.Principal) ||
+			*req.ExpectedSource != (Source{Channel: scope.Host, App: "oic", Action: req.Action}) {
+			return "", outcome{err: protocol.Err("FORBIDDEN", "device issuer or channel changed")}
+		}
+		// The owner repeats enrollment, device consent and action checks.
+		ctx = context.WithValue(ctx, nativeCommandKey{}, w)
+		return s.invokeDevice(ctx, scope.DeviceRecipient, *req.ExpectedSource, req.Arguments, "")
+	}
 	s.mu.RLock()
 	svc, ok := s.state.Services[req.Service]
 	valid := ok && svc.Access == scope.Access && s.state.Channels[req.ExpectedSource.Channel].ExpectedHostID == scope.Host

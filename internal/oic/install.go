@@ -63,18 +63,19 @@ func (h *Host) verifyPackage(ctx context.Context, p devicePackage) error {
 }
 
 type installPlan struct {
-	Registry  *RegistryOrigin  `json:"registry,omitempty"`
-	Host      string           `json:"host"`
-	Actor     string           `json:"actor"`
-	Source    string           `json:"source"`
-	SHA256    string           `json:"sha256"`
-	Tree      string           `json:"tree"`
-	Bundle    string           `json:"bundle,omitempty"`
-	Version   string           `json:"version,omitempty"`
-	Inputs    map[string]any   `json:"inputs,omitempty"`
-	Packages  []devicePackage  `json:"packages"`
-	Instances []deviceInstance `json:"instances"`
-	Upgrade   bool             `json:"upgrade"`
+	OperatorWorkspace bool             `json:"operator_workspace,omitempty"`
+	Registry          *RegistryOrigin  `json:"registry,omitempty"`
+	Host              string           `json:"host"`
+	Actor             string           `json:"actor"`
+	Source            string           `json:"source"`
+	SHA256            string           `json:"sha256"`
+	Tree              string           `json:"tree"`
+	Bundle            string           `json:"bundle,omitempty"`
+	Version           string           `json:"version,omitempty"`
+	Inputs            map[string]any   `json:"inputs,omitempty"`
+	Packages          []devicePackage  `json:"packages"`
+	Instances         []deviceInstance `json:"instances"`
+	Upgrade           bool             `json:"upgrade"`
 }
 type bundleManifest struct {
 	Version int                                  `yaml:"version"`
@@ -397,13 +398,15 @@ func (p *installPlan) parseBundle(ctx context.Context, h *Host, manifest string)
 					return errors.New("instance delegation requires absolute roots")
 				}
 			}
-			if p.Actor != "local" {
+			x.Delegation = &grant
+			// A local read-only workspace approval or an upgrade retaining
+			// the exact previous delegation may reuse that existing scope.
+			if p.Actor != "local" && !(deviceGrantFor(ctx) != nil && (p.Upgrade || deviceGrantFor(ctx).workspaceScope(p, x))) {
 				policy := h.config.Management.InstanceManagers[item.ID]
 				if hashValue(policy) != hashValue(grant) {
 					return errors.New("local authorization for the exact instance scope is required")
 				}
 			}
-			x.Delegation = &grant
 		}
 		if e = p.addInstance(x, nil); e != nil {
 			return e
@@ -531,6 +534,10 @@ func (h *Host) preparePlan(ctx context.Context, actor string, in map[string]any,
 			return nil, errors.New("upgrade must target the same package or bundle")
 		}
 	}
+	if err := h.validateOperatorPlan(ctx, &plan); err != nil {
+		return nil, err
+	}
+	plan.OperatorWorkspace = deviceGrantFor(ctx) != nil && plan.Bundle == "workspace"
 	return &plan, nil
 }
 
@@ -581,7 +588,9 @@ func (h *Host) checkPlan(p installPlan, stopRequired map[string]bool) error {
 		}
 	}
 	for _, x := range p.Instances {
-		if err := h.validateSettings(p.Actor, x.Package, x.Config); err != nil {
+		// The only remote operator's delegated instance is a workspace
+		// matching the local root approval, or its retained upgrade.
+		if err := h.validateSettings(p.Actor, x.Package, x.Config); err != nil && !(p.OperatorWorkspace && x.Delegation != nil) {
 			return err
 		}
 		if _, exists := h.records[x.Name]; exists {
@@ -629,7 +638,11 @@ func (h *Host) commitPlan(ctx context.Context, key string, plan installPlan, res
 	if r := plan.Registry; r != nil && !h.registryMatches(r) {
 		return nil, errors.New("distribution source changed since preview")
 	}
-	if plan.Actor != "local" && h.trustedDigest(plan.Source) != plan.SHA256 {
+	if deviceGrantFor(ctx) != nil {
+		if err := h.recheckOperatorInstall(ctx, &plan); err != nil {
+			return nil, err
+		}
+	} else if plan.Actor != "local" && h.trustedDigest(plan.Source) != plan.SHA256 {
 		return nil, errors.New("package approval has changed")
 	}
 	if plan.Bundle != "" && !plan.Upgrade {

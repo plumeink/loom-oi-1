@@ -34,8 +34,8 @@ func TestJoinFromRegistryConsent(t *testing.T) {
 	write(`{"registry_join":1,"publisher":"site","offer_code_mode":true}`)
 	invite := &oic.HostInvitation{URL: "https://example.invalid"}
 	for _, allow := range []string{"", "y"} {
-		w, err := c.promptWorkspace(strings.NewReader(project+"\nnew\nn\nn\nn\n"+allow+"\nn\ny\n"), io.Discard, invite)
-		if err != nil || w.code != (allow == "y") || w.catalog == nil || w.catalog.Publisher != "site" || w.write || w.autostart || len(w.apps) != 1 {
+		w, err := c.promptWorkspace(strings.NewReader(project+"\nnew\nn\nn\nn\n"+allow+"\n"+allow+"\nn\ny\n"), io.Discard, invite)
+		if err != nil || w.code != (allow == "y") || w.manage != (allow == "y") || w.catalog == nil || w.catalog.Publisher != "site" || w.write || w.autostart || len(w.apps) != 1 {
 			t.Fatal(w, err)
 		}
 		if _, err = c.joinedRegistry(invite); err == nil {

@@ -346,6 +346,9 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 	}
 	if s.native != nil {
 		reg := registration{Snapshot: snapshot{Host: host, Apps: apps}, Owner: owner}
+		if c := s.live[channel]; invited && c != nil {
+			reg.SecureDevice = c.secureDevice
+		}
 		if !reflect.DeepEqual(s.state.Registrations[channel], reg) {
 			n := edit()
 			if n.Registrations == nil {

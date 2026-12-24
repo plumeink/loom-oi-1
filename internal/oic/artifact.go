@@ -270,6 +270,9 @@ func (h *Host) registryAction(ctx context.Context, actor, action string, in map[
 	name, endpoint := str(in, "name"), str(in, "endpoint")
 	switch action {
 	case "list_registries":
+		if deviceGrantFor(ctx) != nil {
+			return h.operatorRegistries(ctx), nil
+		}
 		return h.listRegistries(ctx), nil
 	case "add_registry":
 		if !projectID.MatchString(name) {
@@ -322,7 +325,18 @@ func (h *Host) registryAction(ctx context.Context, actor, action string, in map[
 		args := maps.Clone(in)
 		delete(args, "registry")
 		args["platform"], args["arch"] = runtime.GOOS, runtime.GOARCH
-		return h.registryCall(ctx, h.selectRegistry(ctx, str(in, "registry")), "search_packages", args)
+		result, err := h.registryCall(ctx, h.selectRegistry(ctx, str(in, "registry")), "search_packages", args)
+		if grant := deviceGrantFor(ctx); grant != nil && err == nil {
+			// Keep the full platform catalog browsable. The device, not a registry
+			// field or a UI choice, decides which publisher was approved.
+			items, _ := result["items"].([]any)
+			for _, raw := range items {
+				if item, ok := raw.(map[string]any); ok {
+					item["publisher_allowed"] = str(item, "publisher") == grant.Publisher
+				}
+			}
+		}
+		return result, err
 	default:
 		return nil, errors.New("unsupported management operation")
 	}
@@ -405,7 +419,11 @@ func (h *Host) resolveSource(ctx context.Context, actor string, in map[string]an
 		digest = strings.ToLower(str(found, "sha256"))
 	}
 	trusted := h.trustedDigest(source)
-	if actor != "local" && trusted == "" {
+	if deviceGrantFor(ctx) != nil {
+		if !h.operatorArtifact(ctx, origin, source, digest) {
+			return "", "", errors.New("expected a current release from the paired Registry")
+		}
+	} else if actor != "local" && trusted == "" {
 		return "", "", errors.New("source not approved by this host (use local oic trust with the expected SHA-256)")
 	}
 	if trusted != "" {

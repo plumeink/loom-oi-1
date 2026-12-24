@@ -35,6 +35,20 @@ python scripts/build-workspace.py --os windows --arch amd64 --device-archive --r
 
 接入包不包含邀请和服务器配置。同一制品可供多台设备使用，每台设备单独申请邀请、确认目录并生成自己的身份。命令见 [OIC 接入](cli.md)。
 
+<a id="device-operator"></a>
+### 受邀设备的管理接口
+
+只有启用了设备邀请的站点提供该入口。使用签发方专用凭据和 `Loom-Expected-Instance` 请求头。消费凭据、工作区执行授权和普通 Agent 不能管理设备。每次检查邀请绑定、Host 身份和当前通道，跨副本通过 Core 路由到持有连接的 OIS，持有方再次验证权限。设备须通过安全通道且已[在本机授权](cli.md#app-management)。内置管理 App 不对受邀通道发布为普通 Service。
+
+| 请求 | 正文与结果 |
+| --- | --- |
+| `POST /api/v1/host/devices` | 仅传 `subject`。列出该受托对象的设备、在线状态、平台、架构、管理状态和获准操作。离线时仍能识别设备。 |
+| `POST /api/v1/host/devices/{channel}/actions/{action}` | 传 `subject` 和 `arguments`。目标固定为该通道的内置 `oic`。返回站点身份、调用 ID 和操作结果。 |
+
+管理范围只包含 `get_host`、`list_apps`、`list_instances`、`list_registries`、`search_packages`、`plan_install`、`install_app`、`upgrade_app`、`uninstall_app`、`start_instance`、`stop_instance`、`remove_instance`。不能写入新来源、发布授权或管理策略。目录使用当前连接自动发现的 Registry，按设备平台与架构搜索，`publisher_allowed` 由设备核对。安装来源写作 `app/发布者/包名` 或 `bundle/发布者/包名`。提交时复查计划、来源和权限。
+
+只允许管理该连接安装的包，或本机按名称委托的同源同发布者包。升级绑定原来源和核对过的摘要。成员变化或扩大委托须转回本机评审。启动和停止不移除实例。管理实例停止后，`list_instances` 返回受管的直接子实例 `owned_instances` 及其 `cleanup_revision`。确认移除时须提交当前修订，执行前再次检查归属、运行状态和嵌套依赖。移除只删除已确认范围内的实例记录，保留文件。其他引用仍会阻止卸载。卸载 Bundle 后以 `retained_packages` 列出保留的包。
+
 ### 升级后重新确认受邀工作区
 
 受邀设备升级 Workspace Bundle 后，如果目录绑定修订或成员改变，原消费授权不会自动转移。管理员须先确认设备上的项目目录、只读设置和实例，随后使用已配置的 OIS 管理员身份，经 HTTPS 或服务器回环地址完成以下操作。邀请签发者、设备和消费者均不能批准。
@@ -166,14 +180,14 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | `inspect_app` | `name` | 查看安装来源、契约、配置要求、共享引用与故障 |
 | `plan_install` | `source, sha256?, version?, inputs?, instance?, service?` | `inputs` 供 Bundle 使用，`instance`、`service` 供单包使用。预览变更、必要输入和权限差额，返回可核对的计划，未提交不启动实例 |
 | `install_app` | `plan_id` | 复核原计划，在获准范围内安装、初始化并申请发布，返回分项状态和稳定引用 |
-| `upgrade_app` | `name, source?, version?, sha256?, dry_run?` | `dry_run=true` 时可在原实例运行中[预览升级](cli.md#包分发与实例)，返回版本、摘要、宿主校验结果和需停止的实例。实际替换前须停止相应实例。 |
+| `upgrade_app` | `name, source?, version?, sha256?, dry_run?, restart?` | `dry_run=true` 时可在原实例运行中[预览升级](cli.md#包分发与实例)，返回版本、摘要、宿主校验结果和需停止的实例。一般调用须先停止受影响的实例。本机或明确获准的设备管理员可用 `restart=true` 请求停机、升级和恢复运行。管理员须指定已核对的摘要。 |
 | `uninstall_app` | `name` | 核对共享引用，仅卸载不再使用的内容 |
 | `list_instances` | `package?` | 查看获准实例、管理主体、修订、就绪和登记状态 |
 | `create_instance` | `package, name, config?` | 从已安装包创建独立实例，返回稳定身份 |
 | `update_instance` | `instance_id, patch, expected_revision` | 校验归属及配置修订，报告变更和重启要求 |
 | `start_instance` | `instance_id` | 启动已有实例，核对实际就绪、登记和发布状态 |
 | `stop_instance` | `instance_id` | 停止实例，保留定义并报告登记失效 |
-| `remove_instance` | `instance_id` | 核对引用、释放实例并撤回登记，保留业务文件 |
+| `remove_instance` | `instance_id, cleanup_revision?` | 核对引用、移除已停止的实例，保留业务文件。设备管理员同时移除关联的直接子实例时须提交清单修订 |
 | `list_registries` | 无 | 列出可见源、默认项和可用状态，空列表有效 |
 | `add_registry` | `name, endpoint, credential_ref?` | 按源管理授权核实并配置源，凭据由宿主解析 |
 | `remove_registry` | `name` | 解除源配置，保留已安装包及历史来源 |

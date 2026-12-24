@@ -116,7 +116,7 @@ func (s *Server) Handler() http.Handler {
 		wrongInstance := expected != "" && expected != s.state.InstanceID
 		_, pattern := s.mux.Handler(r)
 		dav := pattern == "/api/v1/dav/{service}/{mapping}/{path...}"
-		if !closed && (dav || pattern == registryDownloadPattern || r.Method == http.MethodPost && (r.URL.Path == "/api/v1/exec" || strings.HasPrefix(r.URL.Path, "/mcp/"))) {
+		if !closed && (dav || pattern == registryDownloadPattern || pattern == deviceActionRoute || r.Method == http.MethodPost && (r.URL.Path == "/api/v1/exec" || strings.HasPrefix(r.URL.Path, "/mcp/"))) {
 			s.httpCalls++
 			defer func() { s.mu.Lock(); s.httpCalls--; s.mu.Unlock() }()
 		}
@@ -125,8 +125,9 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusConflict, "", protocol.Err("INSTANCE_CHANGED", "unexpected OIS instance"))
 			return
 		}
-		if cfg := s.cfg.DeviceInvites; cfg != nil && matchesEnv(token(r), cfg.IssuerEnv) && pattern != "POST /api/v1/host/invitations" {
-			writeError(w, 403, "", protocol.Err("FORBIDDEN", "credential is restricted to device invitations"))
+		deviceRoute := pattern == "POST /api/v1/host/invitations" || pattern == enrolledDevicesRoute || pattern == deviceActionRoute
+		if cfg := s.cfg.DeviceInvites; cfg != nil && matchesEnv(token(r), cfg.IssuerEnv) && !deviceRoute {
+			writeError(w, 403, "", protocol.Err("FORBIDDEN", "credential is restricted to device enrollment and approved device actions"))
 			return
 		}
 		if strings.HasPrefix(token(r), pairedPrefix) {

@@ -80,7 +80,7 @@ func managementActions() map[string]ActionDefinition {
 			switch k {
 			case "limit":
 				typ = "integer"
-			case "dry_run":
+			case "dry_run", "restart":
 				typ = "boolean"
 			case "instance", "inputs", "service", "patch", "config":
 				typ = "object"
@@ -96,14 +96,14 @@ func managementActions() map[string]ActionDefinition {
 	add("inspect_app", "Inspect package origin, actions and instance references.", "name")
 	add("plan_install", "Preview a trusted package or bundle. Optional instance: {name,config}; service: {name,actions}. No worker is started.", "source sha256? version? inputs? instance? service?")
 	add("install_app", "Commit the exact approved plan, including requested startup and publication.", "plan_id")
-	add("upgrade_app", "Verify a package or bundle upgrade. Set dry_run=true to preview affected instances without stopping them. Stop listed instances before upgrading with the verified sha256.", "name source? version? sha256? dry_run?")
+	add("upgrade_app", "Verify a package or bundle upgrade. Set dry_run=true to preview affected instances without stopping them. With a local lifecycle grant, set restart=true to restart affected instances with the reviewed sha256.", "name source? version? sha256? dry_run? restart?")
 	add("uninstall_app", "Remove a package after checking all references.", "name")
 	add("list_instances", "List instance identities, readiness and registration.", "package?")
 	add("create_instance", "Define an instance without starting it.", "package name config?")
 	add("update_instance", "Change a stopped instance at its expected revision.", "instance_id patch expected_revision")
 	add("start_instance", "Start or recover the selected instance.", "instance_id")
 	add("stop_instance", "Stop the instance and withdraw its registration.", "instance_id")
-	add("remove_instance", "Remove a stopped instance, retaining user files.", "instance_id")
+	add("remove_instance", "Remove a stopped instance, retaining user files. Review owned instances before releasing their records.", "instance_id cleanup_revision?")
 	add("list_registries", "List configured distribution sources.", "")
 	add("add_registry", "Add a host-approved Registry service endpoint.", "name endpoint credential_ref?")
 	add("remove_registry", "Remove a source without removing installed packages.", "name")
@@ -136,7 +136,7 @@ func (h *Host) setupManagement(c Config) error {
 	d.App.Code = "oic"
 	for _, p := range c.profiles() {
 		seen := map[string]bool{}
-		for _, name := range p.Management {
+		for _, name := range p.managementActions() {
 			a, ok := allowed[name]
 			if !ok || seen[name] {
 				return fmt.Errorf("unknown or duplicate management action %q", name)
@@ -224,7 +224,9 @@ func (h *Host) invokeManagement(ctx context.Context, f protocol.Frame, input map
 	if peer := origin(ctx); peer != nil {
 		p = peer.profile
 	}
-	if !ok || id == "" || !slices.Contains(p.Management, f.Action) {
+	web := strings.HasPrefix(id, "device:")
+	if !ok || id == "" || !p.allows("oic", f.Action) ||
+		((web || p.AppManagement != nil) && (origin(ctx) == nil || !p.operator(id, f.Context.VMCPID))) {
 		return workerError(f.CallID, "ACCESS_DENIED", "separate OIC management authorization required")
 	}
 	result, err := h.manage(ctx, hashValue([]string{p.key(), p.ChannelID, f.Context.VMCPID, id}), f.Action, input)
@@ -236,8 +238,11 @@ func (h *Host) invokeManagement(ctx context.Context, f protocol.Frame, input map
 		return workerError(f.CallID, "MANAGEMENT_ERROR", err.Error())
 	}
 	if obj, ok := result.(map[string]any); ok {
+		if p.AppManagement != nil {
+			operatorResult(obj)
+		}
 		if f.Action == "get_host" {
-			obj["actions"] = p.Management
+			obj["actions"] = p.managementActions()
 		}
 		if obj["channel"] != nil {
 			obj["channel"] = p.ChannelID
@@ -341,11 +346,13 @@ func (h *Host) manage(ctx context.Context, actor, action string, in map[string]a
 		return nil, protocol.Err("ACTION_UNAVAILABLE", "unknown management action")
 	}
 	if actor == "local" && action == "upgrade_app" {
-		// Remote upgrades cannot interrupt a worker or authorize a new scope.
+		// Only the local operator may approve changed scopes.
 		props := a.InputSchema["properties"].(map[string]any)
-		props["restart"] = map[string]any{"type": "boolean"}
 		props["inputs"] = map[string]any{"type": "object"}
 		props["approve_delegation"] = map[string]any{"type": "string"}
+	}
+	if action == "upgrade_app" && actor != "local" && deviceGrantFor(ctx) == nil && in["restart"] != nil {
+		return nil, argumentError("restart", "requires local lifecycle approval")
 	}
 	for key := range in {
 		if _, ok := a.InputSchema["properties"].(map[string]any)[key]; !ok {
@@ -354,6 +361,10 @@ func (h *Host) manage(ctx context.Context, actor, action string, in map[string]a
 	}
 	var err error
 	in, err = BindInput(in, a)
+	if err != nil {
+		return nil, err
+	}
+	actor, err = h.operatorInput(ctx, actor, action, in)
 	if err != nil {
 		return nil, err
 	}
@@ -387,12 +398,22 @@ func (h *Host) manage(ctx context.Context, actor, action string, in map[string]a
 	case "list_apps":
 		apps := []map[string]any{}
 		for _, key := range slices.Sorted(maps.Keys(h.device.Packages)) {
-			apps = append(apps, h.device.Packages[key].info())
+			view := h.device.Packages[key].info()
+			if deviceGrantFor(ctx) != nil {
+				view = operatorPackageInfo(view)
+				view["manageable"], _ = h.operatorPackage(ctx, actor, key)
+			}
+			apps = append(apps, view)
 		}
 		bundles := []map[string]any{}
 		for _, id := range slices.Sorted(maps.Keys(h.device.BundlePlans)) {
 			p := h.device.Plans[h.device.BundlePlans[id]]
-			bundles = append(bundles, map[string]any{"name": "bundle:" + id, "version": p.Version, "packages": h.device.Bundles[id]})
+			view := map[string]any{"name": "bundle:" + id, "version": p.Version, "packages": h.device.Bundles[id], "registry": p.Registry, "sha256": p.SHA256}
+			if deviceGrantFor(ctx) != nil {
+				view = operatorPackageInfo(view)
+				view["manageable"], _ = h.operatorPackage(ctx, actor, "bundle:"+id)
+			}
+			bundles = append(bundles, view)
 		}
 		if cfg := h.config.WorkspaceManager; cfg != nil && actor == "local" {
 			runtime := workspaceRuntime{h: h, config: cfg}
@@ -432,7 +453,20 @@ func (h *Host) manage(ctx context.Context, actor, action string, in map[string]a
 	case "uninstall_app":
 		return h.uninstall(actor, name)
 	case "list_instances":
-		return map[string]any{"instances": h.instanceViews(str(in, "package"))}, nil
+		rows := h.instanceViews(str(in, "package"))
+		if deviceGrantFor(ctx) != nil {
+			for _, row := range rows {
+				i := h.device.Instances[str(row, "name")]
+				row["manageable"], _ = h.operatorInstance(ctx, actor, i)
+				row["bundle"] = i.Bundle
+				if row["manageable"] == true && i.Delegation != nil && i.Bundle != "" {
+					if children, rev := h.ownedInstanceReview(i); len(children) > 0 {
+						row["owned_instances"], row["cleanup_revision"] = children, rev
+					}
+				}
+			}
+		}
+		return map[string]any{"instances": rows}, nil
 	case "create_instance", "start_instance", "stop_instance", "update_instance", "remove_instance":
 		return h.instanceAction(ctx, actor, action, in)
 	default:

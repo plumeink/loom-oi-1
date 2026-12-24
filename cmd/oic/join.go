@@ -26,7 +26,7 @@ type workspaceChoice struct {
 	apps             []string
 	write, autostart bool
 	catalog          *registryJoin
-	code             bool
+	code, manage     bool
 }
 
 // Check the real directory, including junctions on Windows. Do not expose
@@ -194,6 +194,10 @@ func (c command) promptWorkspace(in io.Reader, progress io.Writer, invite *oic.H
 				return w, err
 			}
 		}
+		w.manage, err = yes(fmt.Sprintf("允许这台 OIS 的设备管理员从 %s 安装并运行应用，管理新安装的应用和本次选中的工作区、Code Mode（含升级、启停与卸载）吗？程序可使用本机账户权限。", catalog.Publisher))
+		if err != nil {
+			return w, err
+		}
 	}
 	w.autostart, err = yes("登录系统时自动启动 OIC 吗？")
 	if err != nil {
@@ -212,6 +216,9 @@ func (c command) promptWorkspace(in io.Reader, progress io.Writer, invite *oic.H
 	fmt.Fprintf(progress, "\n%s → %s\n工作区 %s\n文件 %s · Shell %s · Skills %s · 登录自启 %s\n", w.name, invite.URL, w.root, access, onOff(shell), onOff(skills), onOff(w.autostart))
 	if w.catalog != nil && w.catalog.CodeMode {
 		fmt.Fprintln(progress, "Code Mode", onOff(w.code))
+	}
+	if catalog != nil {
+		fmt.Fprintln(progress, "远程应用管理", onOff(w.manage))
 	}
 	confirmed, err := yes("确认以上范围并立即接入吗？")
 	if err != nil {
@@ -289,8 +296,21 @@ func (c command) join(in io.Reader, out, progress io.Writer) error {
 		}
 		fmt.Fprintln(progress, "Code Mode 已启动。")
 	}
+	if w.manage {
+		delegated := []string{"bundle:workspace"}
+		if w.code {
+			delegated = append(delegated, "code-mode")
+		}
+		host, profile, e := oic.AppManagementTarget(c.config, "default")
+		if e != nil || host != invite.HostID || profile.InstanceID != invite.InstanceID {
+			return errors.New("设备身份已变化，未开启远程管理")
+		}
+		if e = c.applyAppGrant(host, profile, &oic.AppManagementGrant{Publisher: w.catalog.Publisher, Delegate: delegated}, false); e != nil {
+			return fmt.Errorf("工作区已上线，但未能开启远程管理：%w", e)
+		}
+	}
 	fmt.Fprintf(progress, "工作区 %s 已上线。\n", w.name)
-	return json.NewEncoder(out).Encode(map[string]any{"host_id": invite.HostID, "workspace_id": id, "name": w.name, "apps": w.apps, "read_only": !w.write, "autostart": w.autostart})
+	return json.NewEncoder(out).Encode(map[string]any{"host_id": invite.HostID, "workspace_id": id, "name": w.name, "apps": w.apps, "read_only": !w.write, "autostart": w.autostart, "app_management": w.manage})
 }
 
 // The manager's "ready" precedes initialization of its children. Wait for

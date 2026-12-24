@@ -380,7 +380,7 @@ func (h *Host) canReplace(plan installPlan, old, next devicePackage, stopRequire
 			}
 			stopRequired[owner.Name] = true
 		}
-		if err := h.validateSettings(x.Owner, x.Package, x.Config); err != nil {
+		if err := h.validateSettings(x.Owner, x.Package, x.Config); err != nil && !(plan.OperatorWorkspace && x.Delegation != nil) {
 			return fmt.Errorf("instance %s: %w", ref, err)
 		}
 		settings, _, _ := h.instanceSettings(x)

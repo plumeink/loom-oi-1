@@ -81,6 +81,41 @@ func (h *Host) packageReferences(pkg string) []string {
 	return refs
 }
 
+// The lifecycle lock covers both the review and the later comparison.
+// Include only direct, manager-owned records. Their autostart flag can
+// remain set while the stopped manager has no live child processes.
+func (h *Host) ownedInstanceReview(parent deviceInstance) ([]string, string) {
+	owner := delegatedOwner(parent)
+	revisions := map[string]string{}
+	for id, child := range h.device.Instances {
+		if child.Owner == owner {
+			revisions[id] = child.Revision
+		}
+	}
+	if len(revisions) == 0 {
+		return nil, ""
+	}
+	return slices.Sorted(maps.Keys(revisions)), hashValue([]any{"remove-owned", owner, parent.Revision, revisions})
+}
+
+func (h *Host) canReleaseChildren(parent deviceInstance, children []string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.apps[parent.Name] != nil {
+		return false
+	}
+	for _, id := range children {
+		child := h.device.Instances[id]
+		if h.apps[id] != nil || child.Delegation != nil {
+			return false
+		}
+		if nested, _ := h.ownedInstanceReview(child); len(nested) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Host) instanceAction(ctx context.Context, actor, action string, in map[string]any) (any, error) {
 	id := str(in, "instance_id")
 	if action == "create_instance" {
@@ -142,13 +177,23 @@ func (h *Host) instanceAction(ctx context.Context, actor, action string, in map[
 	case "stop_instance":
 		x.Desired = false
 	case "remove_instance":
-		if slices.ContainsFunc(slices.Collect(maps.Values(h.device.Instances)), func(i deviceInstance) bool { return i.Owner == delegatedOwner(x) }) {
-			return nil, errors.New("release owned instances first")
-		}
 		if x.Desired {
 			return nil, errors.New("stop the instance first")
 		}
-		return map[string]string{"removed": id}, h.change(func(d *deviceState) { delete(d.Instances, id) })
+		children, revision := h.ownedInstanceReview(x)
+		if revision != str(in, "cleanup_revision") || len(children) > 0 &&
+			(deviceGrantFor(ctx) == nil || x.Delegation == nil || x.Bundle == "" || !h.canReleaseChildren(x, children)) {
+			return nil, errors.New("release owned instances first or review the current child instances")
+		}
+		if len(children) == 0 {
+			return map[string]string{"removed": id}, h.change(func(d *deviceState) { delete(d.Instances, id) })
+		}
+		return map[string]any{"removed": id, "released_instances": children}, h.change(func(d *deviceState) {
+			for _, name := range children {
+				delete(d.Instances, name)
+			}
+			delete(d.Instances, id)
+		})
 	default:
 		return nil, errors.New("unknown instance operation")
 	}
@@ -272,6 +317,11 @@ func (h *Host) instanceSettings(i deviceInstance) (settings map[string]any, stat
 		settings = map[string]any{}
 	}
 	maps.Copy(settings, i.Config)
+	// An operator-provisioned Code Mode needs independent durable state,
+	// never a caller-supplied directory or a path inside an immutable package.
+	if i.Package == "code-mode" && i.Owner != "local" && !strings.HasPrefix(i.Owner, "manager:") && settings["state_dir"] == nil {
+		settings["state_dir"] = filepath.Join(h.StateDir(), "instances", i.Name, "code-mode-"+hashValue([]string{i.Owner, i.Name})[:16])
+	}
 	// Only a local grant can supply fixed child settings. The manager still
 	// submits just the directory and cannot replace approved settings.
 	if strings.HasPrefix(i.Owner, "manager:") {

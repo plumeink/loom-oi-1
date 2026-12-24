@@ -33,7 +33,7 @@ func parse(args []string) (command, error) {
 	for i := 0; i < len(args); i++ {
 		name := args[i]
 		switch name {
-		case "--limit", "--cursor", "--config", "--connection", "--host-id", "--name", "--invite", "--bundle", "--ca-file", "--request-id", "--input", "--set", "--sha256", "--version", "--registry", "--revision", "--approve-delegation":
+		case "--publisher", "--expect-host", "--expect-instance", "--workspace-root", "--delegate", "--limit", "--cursor", "--config", "--connection", "--host-id", "--name", "--invite", "--bundle", "--ca-file", "--request-id", "--input", "--set", "--sha256", "--version", "--registry", "--revision", "--approve-delegation":
 			i++
 			if i >= len(args) {
 				return c, fmt.Errorf("%s needs a value", name)
@@ -197,6 +197,8 @@ func run(args []string, out, progress io.Writer) error {
 		return c.consume(out)
 	case "autostart":
 		return c.loginHook(out)
+	case "app-management":
+		return c.appManagement(os.Stdin, out, progress)
 	case "version", "logs", "doctor":
 		if e = c.validateFlags(); e != nil {
 			return e
@@ -209,7 +211,7 @@ func run(args []string, out, progress io.Writer) error {
 			if meta, ok := debug.ReadBuildInfo(); ok && meta.Main.Version != "" {
 				version = meta.Main.Version
 			}
-			return json.NewEncoder(out).Encode(map[string]any{"oic": version, "protocol": protocol.Version, "features": []string{"connections", "instances", "bundles", "registry", "events", "services", "join"}})
+			return json.NewEncoder(out).Encode(map[string]any{"oic": version, "protocol": protocol.Version, "features": []string{"connections", "instances", "bundles", "registry", "events", "services", "join", "app-management"}})
 		}
 		return c.manage(cmd, nil, out)
 	case "test", "validate", "reload":
@@ -257,6 +259,8 @@ func run(args []string, out, progress io.Writer) error {
 		fmt.Fprintln(out, `oic connect <url> [--connection name] [--host-id id] [--name name] [--ca-file pem] [--non-interactive]
 oic connect --invite <secret-file> [--ca-file pem] [--connection name]
 oic join --invite <secret-file> --bundle <workspace-bundle/bundle.yaml> [--ca-file pem]
+oic app-management enable --publisher <name> [--connection <name>] [--delegate <package,bundle:id>] [--workspace-root <folder>] [--expect-host <id>] [--expect-instance <id>] [--restart]
+oic app-management disable [--connection <name>] [--expect-host <id>] [--expect-instance <id>] [--restart]
 oic trust <url> --sha256 <digest>
 oic install <source> [--version <version|latest>] [--sha256 digest] [--dry-run] [--run [--name instance]] [--set key=value ... | --input JSON]
 oic packages | inspect <name> | uninstall <name>

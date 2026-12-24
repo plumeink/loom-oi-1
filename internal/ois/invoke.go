@@ -181,6 +181,14 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 		}
 	}
 	s.mu.Unlock()
+	return s.deliverPending(ctx, p, frame)
+}
+
+// The fixed source, actor and pending call must have been bound under s.mu.
+// Normal Services and owner-scoped device commands share the same ownership,
+// cancellation and result handling. Neither path replays an uncertain call.
+func (s *Server) deliverPending(ctx context.Context, p *pendingCall, frame protocol.Frame) (string, outcome) {
+	id, c := frame.CallID, p.conn
 	defer func() { s.mu.Lock(); delete(s.pending, id); s.mu.Unlock() }()
 	// Business input is intentionally not validated against the consumer schema.
 	// OIC binds it using the local Action declaration, including light coercion.

@@ -10,8 +10,9 @@ import (
 	"github.com/wyw-ai/loom-oi/internal/protocol"
 )
 
-// DeviceInviteConfig delegates only the ability to enroll fresh devices.
-// The issuer supplies a recipient, never a channel, App or Service grant.
+// DeviceInviteConfig lets the issuer enroll fresh devices for a recipient.
+// After separate local consent it may operate the device's package manager.
+// Neither grants ordinary Service or administrative access.
 type DeviceInviteConfig struct {
 	IssuerEnv   string `yaml:"issuer_env" json:"issuer_env"`
 	ConsumerEnv string `yaml:"consumer_env" json:"consumer_env"`

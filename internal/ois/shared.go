@@ -14,8 +14,9 @@ import (
 // OIS tables own access policy, publication and device registration. The
 // Core namespace is shared by replicas, not with other host applications.
 type registration struct {
-	Snapshot snapshot          `json:"snapshot"`
-	Owner    storage.Ownership `json:"owner"`
+	SecureDevice bool              `json:"secure_device,omitempty"`
+	Snapshot     snapshot          `json:"snapshot"`
+	Owner        storage.Ownership `json:"owner"`
 }
 
 type sharedConsumerPairing struct {

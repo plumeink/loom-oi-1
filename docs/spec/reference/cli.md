@@ -11,6 +11,22 @@
 
 `oic --config <配置路径> join --invite <临时邀请文件> --bundle <工作区 Bundle 清单>` 将本机确认、配对、安装、可选登录自启串联。目录、名称、写入、终端、Skills 和登录自启均由设备本人决定。文件读取为基础能力。终端拥有运行账户的系统权限，工作目录不能作为沙箱。保留 `connect` 和 `install` 作为独立操作，独立 OI 无需接入消费产品。
 
+<a id="app-management"></a>
+### 在本机允许或撤销应用管理
+
+使用 Registry 引导包接入时，`join` 另行询问是否允许该站点管理应用，默认关闭。明确同意会委托本次的 `bundle:workspace` 和选装的 `code-mode`，允许管理员从同一站点安装授权发布者的程序。程序以设备上的当前账户权限运行。仅选择 Code Mode 不开放远程管理。
+
+已配对设备不需要再次兑换邀请。下例选择已有的同源包。每次启用均以完整名单替换此前的委托，省略 `--delegate` 时不接管既有本机包。
+
+```sh
+oic --config oic.yaml app-management enable --connection default --publisher polaris-b --delegate bundle:workspace,code-mode --restart
+oic --config oic.yaml app-management disable --connection default --restart
+```
+
+- 用 `--expect-host` 和 `--expect-instance` 指定预期的设备和 OIS 身份，不一致时拒绝修改。连接须使用 HTTPS/WSS、已配对的设备凭据且无其他管理授权。
+- 可选 `--workspace-root <绝对目录>` 仅批准从 Registry 新装只读工作区 Bundle 使用这个目录。目录须在本机确认，不授权 Shell、写入和其他子应用。
+- `--restart` 使用当前程序重启 OIC 并保留登录启动设置。使用同版本运行中的 OIC 可省略该参数以重载连接。撤销授权保留本机的应用和数据，重新打开管理页面核对结果。
+
 ## 命令与参数
 
 从空目录启动 `ois start` 会为缺失的默认文件 `ois.yaml` 执行[初始化](../../../internal/ois/bootstrap.go)。新配置监听 `127.0.0.1:25100`，生成本机管理员凭据并启用本地 Core。也可用 `ois init` 预先创建并检查配置。手写文件省略监听地址时仍采用 `:25100`。首次使用 `oic start` 可以只初始化本机，接入已有 OIS 用 `oic connect`。设备配对与[消费授权](ois-api.md)分别管理。
