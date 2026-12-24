@@ -12,7 +12,7 @@ import (
 
 // DeviceInviteConfig lets the issuer enroll fresh devices for a recipient.
 // After separate local consent it may operate the device's package manager.
-// Neither grants ordinary Service or administrative access.
+// Neither grants ordinary instance or administrative access.
 type DeviceInviteConfig struct {
 	IssuerEnv   string `yaml:"issuer_env" json:"issuer_env"`
 	ConsumerEnv string `yaml:"consumer_env" json:"consumer_env"`
@@ -36,7 +36,7 @@ func (c DeviceInviteConfig) validate(admin AdminConfig) error {
 	return nil
 }
 
-// A withdrawal can remove the Service, but may never reset the channel's
+// A withdrawal can remove the instance, but may never reset the channel's
 // first-publication grant. Keep its binding separate from the live catalog.
 type deviceEnrollment struct {
 	// Reviewed scopes outlive a temporary stop. Removal releases the instance.
@@ -48,7 +48,7 @@ type deviceEnrollment struct {
 
 type deviceBinding struct {
 	WorkspaceID string                     `json:"workspace_id,omitempty"`
-	Service     string                     `json:"service"`
+	InstanceRef string                     `json:"instance_ref"`
 	DeclaredID  string                     `json:"declared_id"`
 	Package     string                     `json:"package"`
 	Revision    string                     `json:"revision"`
@@ -96,14 +96,14 @@ func (s *Server) inviteDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 // Match only a managed aggregate. The manager may supply execution helpers
-// itself, but its own administrative Service members remain out of scope.
+// itself, but its own administrative instance members remain out of scope.
 func (d *deviceEnrollment) authorize(id string, app protocol.AppInfo, pub hostPublication, members []protocol.PublishedMember) bool {
 	caps, _ := pub.Metadata["capabilities"].([]string)
 	if !pub.Aggregate || app.App != d.Policy.ManagedApp || !slices.Contains(caps, d.Policy.Capability) {
 		return false
 	}
 	for _, m := range members {
-		if m.App == app.App && (app.Service == nil || slices.Contains(app.Service.Actions, m.Action)) {
+		if m.App == app.App && (app.Exports == nil || slices.Contains(app.Exports.Actions, m.Action)) {
 			return false
 		}
 	}
@@ -111,11 +111,11 @@ func (d *deviceEnrollment) authorize(id string, app protocol.AppInfo, pub hostPu
 		if b.WorkspaceID != "" && (pub.Metadata["workspace_id"] != b.WorkspaceID || pub.Metadata["binding_revision"] != b.Revision) {
 			return false
 		}
-		return id == b.Service && pub.localID(id) == b.DeclaredID && pub.Package == b.Package &&
+		return id == b.InstanceRef && pub.localID(id) == b.DeclaredID && pub.Package == b.Package &&
 			pub.Revision == b.Revision && slices.Equal(members, b.Members)
 	}
 	d.Binding = &deviceBinding{
-		Service: id, DeclaredID: pub.localID(id), Package: pub.Package,
+		InstanceRef: id, DeclaredID: pub.localID(id), Package: pub.Package,
 		Revision: pub.Revision, Members: slices.Clone(members),
 	}
 	return true

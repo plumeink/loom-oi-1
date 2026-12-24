@@ -10,7 +10,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { PNG } = require('pngjs');
 const { actions, check, config, Fault, startupDiagnostic } = require('../worker/contract.cjs');
-const profileOwner = { access_identity: 'fixture', vmcp_id: 'workbench' };
+const profileOwner = { access_identity: 'fixture', instance_ref: 'workbench' };
 async function fixture(t, options = {}, beforeStart = async () => {}) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'oi-browser-test-'));
   if (process.platform === 'win32') {
@@ -215,7 +215,7 @@ test('stdio enforces the registered contract and trusted caller', async (t) => {
     call(
       'create_session',
       { profile: 'reports' },
-      { access_identity: 'other', vmcp_id: 'workbench' },
+      { access_identity: 'other', instance_ref: 'workbench' },
     ),
     { code: 'PROFILE_NOT_ALLOWED' },
   );
@@ -284,7 +284,7 @@ test(
       s = { session_id: p.session_id };
     assert.equal(initial.persistent, true);
     await assert.rejects(call('create_session', { profile: 'reports' }), { code: 'PROFILE_BUSY' });
-    await assert.rejects(call('list_tabs', s, { access_identity: 'other', vmcp_id: 'workbench' }), {
+    await assert.rejects(call('list_tabs', s, { access_identity: 'other', instance_ref: 'workbench' }), {
       code: 'RESOURCE_NOT_FOUND',
     });
     assert.equal((await call('list_sessions', {})).sessions[0].session_id, p.session_id);

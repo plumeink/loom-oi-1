@@ -29,6 +29,9 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/"), "/")
+	if p[0] == "instances" && !s.approvalAuth(w, r) {
+		return
+	}
 	if p[0] == "app-subscriptions" {
 		// Runtime records and delivery diagnostics need the same protection
 		// as trace data, even when the basic catalog is anonymous.
@@ -57,7 +60,7 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		if p[0] == "instances" || p[0] == "pairings" {
+		if p[0] == "replicas" || p[0] == "pairings" {
 			if s.approvalAuth(w, r) {
 				s.deploymentView(w, r, p)
 			}
@@ -66,7 +69,7 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		s.adminGet(w, r, p)
 		return
 	}
-	if len(p) != 2 || !validID(p[1]) || (p[0] != "channels" && p[0] != "tools" && p[0] != "vmcps" && p[0] != "services" && p[0] != "subscriptions" && p[0] != "app-subscriptions") {
+	if len(p) != 2 || !validID(p[1]) || (p[0] != "channels" && p[0] != "subscriptions" && p[0] != "app-subscriptions") {
 		writeError(w, 404, "", protocol.Err("NOT_FOUND", "management resource does not exist"))
 		return
 	}
@@ -75,9 +78,6 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var resource channelResource
-	var tool Tool
-	var vm VMCP
-	var svc Service
 	var subscription ActionSubscription
 	if r.Method == http.MethodPut {
 		var dst any
@@ -86,12 +86,7 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 			dst = &subscription
 		case "channels":
 			dst = &resource
-		case "tools":
-			dst = &tool
-		case "services":
-			dst = &svc
-		case "vmcps":
-			dst = &vm
+
 		}
 		if err := readJSON(w, r, dst); err != nil {
 			writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "invalid resource JSON"))
@@ -110,14 +105,6 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	status := 200
 	fail := func(code, msg string) { e := protocol.Err(code, msg); writeError(w, errorStatus(e), "", e) }
 	var response any
-	if (p[0] == "services" || p[0] == "vmcps") && next.Published[id].Channel != "" {
-		fail("RESOURCE_IN_USE", "managed service belongs to a registered application")
-		return
-	}
-	if (p[0] == "services" || p[0] == "vmcps") && next.WorkspaceHosts[id] != "" {
-		fail("RESOURCE_IN_USE", "workspace services are managed by Host registration")
-		return
-	}
 	switch p[0] {
 	case "app-subscriptions":
 		if _, exists := next.AppSubscriptions[id]; !exists {
@@ -151,13 +138,13 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 	case "channels":
 		old, exists := next.Channels[id]
 		// A description edit must neither disconnect the host nor withdraw
-		// its published services. Compare the operational fields only.
+		// its published instances. Compare the operational fields only.
 		old.Description = ch.Description
 		changed := !reflect.DeepEqual(old, ch)
 		if changed || r.Method == http.MethodDelete {
 			delete(next.DeviceEnrollments, id)
 		}
-		if exists && s.registeredLocked(id) != nil && changed && r.Method == http.MethodPut && (len(ch.ManagementActions) > 0 || len(old.ManagementActions) > 0 || len(old.PublishServices) > 0 || len(ch.PublishServices) > 0 || len(ch.ManagedApps) > 0 || len(old.ManagedApps) > 0) {
+		if exists && s.registeredLocked(id) != nil && changed && r.Method == http.MethodPut && (len(ch.ManagementActions) > 0 || len(old.ManagementActions) > 0 || len(ch.ManagedApps) > 0 || len(old.ManagedApps) > 0) {
 			fail("CHANNEL_CONNECTED", "stop the connected OIC before changing publication grants")
 			return
 		}
@@ -184,23 +171,6 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 				fail("NOT_FOUND", "channel does not exist")
 				return
 			}
-			for _, t := range next.Tools {
-				if t.Source.Channel == id {
-					fail("RESOURCE_IN_USE", "channel is referenced by a tool")
-					return
-				}
-			}
-			for sid, service := range next.Services {
-				if next.WorkspaceHosts[sid] != "" {
-					continue
-				}
-				for _, member := range service.Actions {
-					if member.Source.Channel == id {
-						fail("RESOURCE_IN_USE", "channel is referenced by a service")
-						return
-					}
-				}
-			}
 			if s.registeredLocked(id) != nil {
 				fail("CHANNEL_CONNECTED", "stop the connected OIC before deleting its channel")
 				return
@@ -220,97 +190,16 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		if exists && (r.Method == http.MethodDelete || old.ExpectedHostID != ch.ExpectedHostID || old.CredentialEnv != ch.CredentialEnv) {
 			// Retain the Host's managed ID, not the old channel's executable
 			// members. A replacement channel must register its own roles.
-			for key, binding := range next.LegacyBindings {
-				if binding.Channel == id {
-					delete(next.LegacyBindings, key)
-				}
-			}
 			for sid := range next.WorkspaceHosts {
-				service := next.Services[sid]
-				kept := service.Actions[:0]
-				for _, member := range service.Actions {
+				binding := next.Bindings[sid]
+				kept := binding.Actions[:0]
+				for _, member := range binding.Actions {
 					if member.Source.Channel != id {
 						kept = append(kept, member)
 					}
 				}
-				service.Actions = kept
-				next.Services[sid] = service
-			}
-		}
-	case "tools":
-		old, exists := next.Tools[id]
-		if r.Method == http.MethodDelete {
-			if !exists {
-				fail("NOT_FOUND", "tool does not exist")
-				return
-			}
-			for _, v := range next.VMCPS {
-				for _, name := range v.Tools {
-					if name == id {
-						fail("RESOURCE_IN_USE", "tool is referenced by a vMCP")
-						return
-					}
-				}
-			}
-			delete(next.Tools, id)
-		} else {
-			if exists && old.Source != tool.Source {
-				fail("BINDING_IMMUTABLE", "create a new tool instead of changing its source")
-				return
-			}
-			if !exists {
-				status = 201
-			}
-			next.Tools[id] = tool
-			response = map[string]any{"name": id, "description": tool.Description, "input_schema": tool.InputSchema, "source": tool.Source}
-		}
-	case "services":
-		_, exists := next.Services[id]
-		if r.Method == http.MethodDelete {
-			if !exists {
-				fail("NOT_FOUND", "service does not exist")
-				return
-			}
-			delete(next.Services, id)
-		} else {
-			svc.defaultNames()
-			for i, member := range svc.Actions {
-				svc.Actions[i] = s.resolveMemberLocked(member)
-			}
-			if !exists {
-				status = 201
-			}
-			next.Services[id] = svc
-			response = s.serviceViewLocked(id, svc)
-		}
-		delete(next.VMCPS, id)
-	case "vmcps":
-		_, exists := next.VMCPS[id]
-		if r.Method == http.MethodDelete {
-			if !exists {
-				fail("NOT_FOUND", "vMCP does not exist")
-				return
-			}
-			delete(next.VMCPS, id)
-			delete(next.Services, id)
-		} else {
-			if _, native := next.Services[id]; native && !exists {
-				fail("RESOURCE_IN_USE", "identifier is owned by a service; update it through /services")
-				return
-			}
-			if !exists {
-				status = 201
-			}
-			next.VMCPS[id] = vm
-			response = map[string]any{"id": id, "tools": vm.Tools, "access": vm.Access, "endpoint": s.vmcpEndpoint(id, vm)}
-		}
-	}
-	next.syncLegacyServices()
-	if (p[0] == "services" || p[0] == "vmcps") && (r.Method == http.MethodDelete || next.Services[id].Access != s.state.Services[id].Access) {
-		for digest, grant := range next.ConsumerGrants {
-			delete(grant.Services, id)
-			if len(grant.Services) == 0 && !grant.Workspaces && len(grant.WorkspaceManagers) == 0 {
-				delete(next.ConsumerGrants, digest)
+				binding.Actions = kept
+				next.Bindings[sid] = binding
 			}
 		}
 	}
@@ -343,9 +232,7 @@ func (s *Server) admin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.state = next
-	if p[0] != "tools" {
-		s.workspaceDirty = true
-	}
+	s.workspaceDirty = true
 	if r.Method == http.MethodDelete {
 		w.WriteHeader(204)
 		return
@@ -359,16 +246,10 @@ func (s *Server) adminGet(w http.ResponseWriter, r *http.Request, p []string) {
 	notFound := func() { writeError(w, 404, "", protocol.Err("NOT_FOUND", "resource does not exist")) }
 	items := make([]any, 0)
 	if len(p) == 1 && p[0] == "status" {
-		available := 0
 		registeredApps := 0
 		availableApps := 0
 		registeredActions := 0
 		availableActions := 0
-		for _, t := range s.state.Tools {
-			if s.availableLocked(t.Source) {
-				available++
-			}
-		}
 		hostOnline := make(map[string]bool)
 		for ch, snap := range s.snapshots {
 			live := s.registeredLocked(ch) != nil
@@ -394,12 +275,10 @@ func (s *Server) adminGet(w http.ResponseWriter, r *http.Request, p []string) {
 		}
 		writeJSON(w, 200, map[string]any{
 			"status": "running", "hosts": map[string]int{"registered": len(hostOnline), "online": onlineHosts},
-			"channels": map[string]int{"configured": len(s.state.Channels), "online": len(s.directoryLocked())},
-			"tools":    map[string]int{"configured": len(s.state.Tools), "available": available},
-			"apps":     map[string]int{"registered": registeredApps, "available": availableApps},
-			"actions":  map[string]int{"registered": registeredActions, "available": availableActions},
-			"vmcps":    map[string]int{"configured": len(s.state.VMCPS)},
-			"services": map[string]int{"configured": len(s.state.Services)},
+			"channels":  map[string]int{"configured": len(s.state.Channels), "online": len(s.directoryLocked())},
+			"apps":      map[string]int{"registered": registeredApps, "available": availableApps},
+			"actions":   map[string]int{"registered": registeredActions, "available": availableActions},
+			"instances": map[string]int{"configured": len(s.state.Bindings)},
 		})
 		return
 	}
@@ -469,54 +348,16 @@ func (s *Server) adminGet(w http.ResponseWriter, r *http.Request, p []string) {
 		}
 		notFound()
 		return
-	case "tools":
-		view := func(id string) any {
-			t := s.state.Tools[id]
-			return map[string]any{"name": id, "description": t.Description, "input_schema": t.InputSchema, "source": t.Source, "available": s.availableLocked(t.Source)}
-		}
+	case "instances":
 		if len(p) == 1 {
-			for _, id := range keys(s.state.Tools) {
-				items = append(items, view(id))
+			for _, id := range keys(s.state.Bindings) {
+				items = append(items, s.bindingViewLocked(id, s.state.Bindings[id]))
 			}
 			break
 		}
 		if len(p) == 2 {
-			if _, ok := s.state.Tools[p[1]]; ok {
-				writeJSON(w, 200, view(p[1]))
-				return
-			}
-		}
-		notFound()
-		return
-	case "services":
-		if len(p) == 1 {
-			for _, id := range keys(s.state.Services) {
-				items = append(items, s.serviceViewLocked(id, s.state.Services[id]))
-			}
-			break
-		}
-		if len(p) == 2 {
-			if svc, ok := s.state.Services[p[1]]; ok {
-				writeJSON(w, 200, s.serviceViewLocked(p[1], svc))
-				return
-			}
-		}
-		notFound()
-		return
-	case "vmcps":
-		view := func(id string) any {
-			v := s.state.VMCPS[id]
-			return map[string]any{"id": id, "tools": v.Tools, "access": v.Access, "endpoint": s.vmcpEndpoint(id, v)}
-		}
-		if len(p) == 1 {
-			for _, id := range keys(s.state.VMCPS) {
-				items = append(items, view(id))
-			}
-			break
-		}
-		if len(p) == 2 {
-			if _, ok := s.state.VMCPS[p[1]]; ok {
-				writeJSON(w, 200, view(p[1]))
+			if svc, ok := s.state.Bindings[p[1]]; ok {
+				writeJSON(w, 200, s.bindingViewLocked(p[1], svc))
 				return
 			}
 		}

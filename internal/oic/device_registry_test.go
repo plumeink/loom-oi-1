@@ -11,7 +11,7 @@ import (
 
 func deviceRegistryPeer(name string) *connection {
 	profile := ConnectionConfig{Name: name, URL: "wss://" + name + ".example/api/v1/oic/connect", InstanceID: name, ChannelID: "device", CredentialEnv: "DEVICE_LINK"}
-	r := &protocol.DeviceRegistry{InstanceID: name, Service: "packages", SourceHost: "store", Sources: map[string]protocol.Source{
+	r := &protocol.DeviceRegistry{InstanceID: name, InstanceRef: "packages", SourceHost: "store", Sources: map[string]protocol.Source{
 		"resolve_package": {Channel: "store", App: "registry", Action: "resolve_package"},
 		"search_packages": {Channel: "store", App: "registry", Action: "search_packages"},
 	}}
@@ -77,7 +77,7 @@ func TestDeviceCredentialOnlyOnBoundDownload(t *testing.T) {
 	h := &Host{device: newDeviceState(), peers: map[string]*connection{"office": deviceRegistryPeer("office")}}
 	h.config.Host.ID = "laptop"
 	src := h.selectRegistry(t.Context(), "")
-	r := RegistryOrigin{Name: src.name, Endpoint: src.endpoint, Service: src.binding.Service, Instance: src.instance, Binding: hashValue(src.binding)}
+	r := RegistryOrigin{Name: src.name, Endpoint: src.endpoint, InstanceRef: src.binding.InstanceRef, Instance: src.instance, Binding: hashValue(src.binding)}
 	digest := strings.Repeat("a", 64)
 	url := r.Endpoint + "/api/v1/registry/artifacts/" + digest + ".zip"
 	check := func(raw string, origin RegistryOrigin, authorized bool) {

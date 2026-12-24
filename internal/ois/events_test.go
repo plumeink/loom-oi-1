@@ -18,20 +18,17 @@ func TestEventActionDelivery(t *testing.T) {
 	t.Setenv("EVENT_TEST_REDIS", url)
 	f := testFixture(t, func(cfg *Config) {
 		cfg.Core = &CoreConfig{Realm: protocol.ID("test_"), Endpoint: "ois", RedisURLEnv: "EVENT_TEST_REDIS"}
-		cfg.Services = map[string]Service{
-			"wechat": {Events: []ServiceEvent{{Name: "message_received", Source: EventSource{"linux-151", "wechat", "incoming"}}}, Access: Access{CredentialEnv: "OIS_TEST_CONSUMER"}},
-			"today":  {Actions: []ServiceAction{{Name: "record", Source: Source{Channel: "windows-local", App: "today-use", Action: "record_message"}}}, Access: Access{CredentialEnv: "OIS_TEST_CONSUMER"}},
-		}
+		cfg.InstanceGrants = []InstanceGrant{testGrant("linux-151", "wechat"), testGrant("windows-local", "today-use")}
 		cfg.Subscriptions = map[string]ActionSubscription{}
 		linux := cfg.Channels["linux-151"]
-		linux.AppConsumers = map[string]AppConsumer{"wechat": {CredentialEnv: "OIS_TEST_CONSUMER", Services: []string{"today"}}}
+		linux.AppConsumers = map[string]AppConsumer{"wechat": {CredentialEnv: "OIS_TEST_CONSUMER", Instances: []string{testRef("windows-local", "today-use")}}}
 		cfg.Channels["linux-151"] = linux
 	})
 	source := f.connectWithApps("linux-151", []protocol.AppInfo{{App: "wechat", Ready: true, Events: []protocol.EventInfo{{Name: "incoming"}}}})
 	target := f.connectWithApps("windows-local", []protocol.AppInfo{{App: "today-use", Ready: true, Actions: []protocol.ActionInfo{{Name: "record_message", Ready: true, InputSchema: map[string]any{"type": "object"}}}}})
 	sub := ActionSubscription{CredentialEnv: "OIS_TEST_CONSUMER", InputMapping: map[string]string{"text": "content"}}
-	sub.Source.Service, sub.Source.Event = "wechat", "message_received"
-	sub.Target.Service, sub.Target.Action = "today", "record"
+	sub.Source.InstanceRef, sub.Source.Event = testRef("linux-151", "wechat"), "incoming"
+	sub.Target.InstanceRef, sub.Target.Action = testRef("windows-local", "today-use"), "record_message"
 	f.must("PUT", "/api/v1/subscriptions/wechat-to-today", "secret-admin", sub, 201)
 	if bad := f.request("PUT", "/api/v1/subscriptions/spoof", "secret-consumer", sub, nil); bad.status != 401 {
 		t.Fatalf("consumer granted admin %d", bad.status)
@@ -86,16 +83,16 @@ func TestEventActionDelivery(t *testing.T) {
 	event.Event = "incoming"
 	check(false)
 	drift := Source{Channel: "windows-local", App: "fake", Action: "record_message"}
-	ask := protocol.Frame{Type: "request", CallID: "up", ChildID: "child", App: "wechat", Service: "today", Action: "record", Target: "service", ExpectedSource: &drift}
+	ask := protocol.Frame{Type: "request", CallID: "up", ChildID: "child", App: "wechat", InstanceRef: testRef("windows-local", "today-use"), Action: "record_message", Target: "instance", ExpectedSource: &drift}
 	if r := send(ask); r.Error == nil || r.Error.Code != "BINDING_CHANGED" {
 		t.Fatalf("binding drift %+v", r)
 	}
-	ask.Service = "workbench"
+	ask.InstanceRef = "workbench"
 	if r := send(ask); r.Error == nil || r.Error.Code != "FORBIDDEN" {
 		t.Fatalf("unauthorized app dependency %+v", r)
 	}
-	ask.ExpectedSource = nil
-	ask.Service = "today"
+	ask.ExpectedSource = &Source{Channel: "windows-local", App: "today-use", Action: "record_message"}
+	ask.InstanceRef = testRef("windows-local", "today-use")
 	ask.Input = map[string]any{"text": "call"}
 	if err := source.WriteJSON(ask); err != nil {
 		t.Fatal(err)

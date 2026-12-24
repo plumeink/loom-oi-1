@@ -15,18 +15,20 @@ func TestRegistryArtifactIdentityAndFilter(t *testing.T) {
 	t.Setenv("STORE_TOKEN", "store")
 	dir := t.TempDir()
 	const origin = "http://127.0.0.1:8851"
-	cfg := Config{DeviceRegistry: "registry", Server: ServerConfig{PublicURL: "https://b.example", TLSCert: "c", TLSKey: "k"},
+	cfg := Config{DeviceRegistry: &RegistrySource{Channel: "store", App: "registry", CredentialEnv: "READ_TOKEN"}, Server: ServerConfig{PublicURL: "https://b.example", TLSCert: "c", TLSKey: "k"},
 		RegistryArtifacts: &RegistryArtifactsConfig{Directory: dir, Origin: origin}}
 	if err := cfg.RegistryArtifacts.validate(cfg); err != nil {
 		t.Fatal(err)
 	}
-	svc := Service{Access: Access{CredentialEnv: "READ_TOKEN", RequireHTTPS: true}}
+	svc := instanceBinding{Access: Access{CredentialEnv: "READ_TOKEN", RequireHTTPS: true}}
 	for _, name := range []string{"search_packages", "resolve_package"} {
-		svc.Actions = append(svc.Actions, ServiceAction{Name: name, Source: Source{Channel: "store", App: "registry", Action: name}})
+		svc.Actions = append(svc.Actions, BoundAction{Name: name, Source: Source{Channel: "store", App: "registry", Action: name}})
 	}
 	s := &Server{cfg: cfg, state: persisted{InstanceID: "b", HostTokens: map[string]string{"device": secretDigest("test")},
-		Channels: map[string]Channel{"device": {ExpectedHostID: "laptop"}, "store": {ExpectedHostID: "store", CredentialEnv: "STORE_TOKEN"}},
-		Services: map[string]Service{"registry": svc}}}
+		Channels:  map[string]Channel{"device": {ExpectedHostID: "laptop"}, "store": {ExpectedHostID: "store", CredentialEnv: "STORE_TOKEN"}},
+		Published: map[string]hostPublication{"registry": {Automatic: true, Host: "store", Channel: "store", App: "registry"}}, Bindings: map[string]instanceBinding{"registry": svc}}}
+	s.cfg.Channels = s.state.Channels
+	s.cfg.InstanceGrants = []InstanceGrant{{Channel: "store", App: "registry", All: true, Access: svc.Access}}
 	data := "zip"
 	sha := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
 	restricted := strings.Repeat("a", 64)

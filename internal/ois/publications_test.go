@@ -22,23 +22,22 @@ func TestManagedServiceAliases(t *testing.T) {
 	f := testFixture(t, func(cfg *Config) {
 		for id, ch := range cfg.Channels {
 			ch.ManagedApps = []string{manager}
-			ch.PublishServices = []string{"browser"}
 			ch.ManagementCredentialEnv = ch.CredentialEnv
-			ch.PublishCredentialEnv = "OIS_TEST_CONSUMER"
+			ch.ProjectCredentialEnv = "OIS_TEST_CONSUMER"
 			cfg.Channels[id] = ch
 		}
 	})
 	managerInfo := fakeApps(manager)[0]
-	managerInfo.Service = &protocol.ServiceDeclaration{Name: manager, Actions: []string{"exec_command"}, AutoPublish: true}
+	managerInfo.Exports = &protocol.AppExports{Name: manager, Actions: []string{"exec_command"}}
 	managerInfo.Metadata = map[string]any{"capabilities": []string{"loom.workspace.manager.v1"}}
 	managerInfo.Publications = []protocol.Publication{{
-		ID: project, Revision: "v1", Metadata: map[string]any{"manager_service": manager},
+		ID: project, Revision: "v1", Metadata: map[string]any{"manager_ref": manager, "workspace_id": "same"},
 		Members: []protocol.PublishedMember{{Name: "read", App: "filesystem", Action: "exec_command"}},
 	}}
 	ordinary := fakeApps("browser")[0]
-	ordinary.Service = &protocol.ServiceDeclaration{Name: "browser", Actions: []string{"exec_command"}, AutoPublish: true}
+	ordinary.Exports = &protocol.AppExports{Name: "browser", Actions: []string{"exec_command"}}
 	denied := fakeApps("private")[0]
-	denied.Service = &protocol.ServiceDeclaration{Name: "private", Actions: []string{"exec_command"}, AutoPublish: true}
+	denied.Exports = &protocol.AppExports{Name: "private", Actions: []string{"exec_command"}}
 	apps := []protocol.AppInfo{managerInfo, ordinary, denied, fakeApps("filesystem")[0]}
 	a := f.connectWithApps(linux, apps)
 	b := f.connectWithApps(windows, apps)
@@ -55,19 +54,19 @@ func TestManagedServiceAliases(t *testing.T) {
 	}
 	check := func() {
 		t.Helper()
-		row := f.must("GET", "/api/v1/services/"+project+second, "secret-admin", nil, 200)
-		if row.data["metadata"].(map[string]any)["manager_service"] != manager+second || row.data["host_id"] != windows {
+		row := f.must("GET", "/api/v1/instances/"+project+second, "secret-admin", nil, 200)
+		if row.data["metadata"].(map[string]any)["manager_ref"] != manager+second || row.data["host_id"] != windows {
 			t.Fatal(row.raw)
 		}
-		catalog := f.must("GET", "/api/v1/consumer/services", "secret-windows", nil, 200)
+		catalog := f.must("GET", "/api/v1/consumer/instances", "secret-windows", nil, 200)
 		if !strings.Contains(catalog.raw, `"id":"`+manager+second+`"`) || strings.Contains(catalog.raw, `"id":"`+manager+`"`) {
 			t.Fatal(catalog.raw)
 		}
 	}
 	check()
-	f.must("GET", "/api/v1/services/browser"+second, "secret-admin", nil, 404)
-	f.must("GET", "/api/v1/services/private", "secret-admin", nil, 404)
-	f.must("GET", "/api/v1/services/private"+second, "secret-admin", nil, 404)
+	f.must("GET", "/api/v1/instances/browser"+second, "secret-admin", nil, 404)
+	f.must("GET", "/api/v1/instances/private", "secret-admin", nil, 404)
+	f.must("GET", "/api/v1/instances/private"+second, "secret-admin", nil, 404)
 	// Remove the first source and force a new registration while the plain
 	// name is free, then bring the first source back in reverse order.
 	register(a, nil)
@@ -78,18 +77,18 @@ func TestManagedServiceAliases(t *testing.T) {
 	check()
 	register(a, apps)
 	check()
-	if r := f.must("GET", "/api/v1/services/"+manager, "secret-admin", nil, 200); r.data["host_id"] != linux {
+	if r := f.must("GET", "/api/v1/instances/"+manager, "secret-admin", nil, 200); r.data["host_id"] != linux {
 		t.Fatal(r.raw)
 	}
 	invoke := func(id, revision, token, action, app, local string) {
 		t.Helper()
-		req := map[string]any{"service": id, "arguments": map[string]any{}, "action": action,
+		req := map[string]any{"instance_ref": id, "arguments": map[string]any{}, "action": action,
 			"expected_source":   Source{Channel: windows, App: app, Action: "exec_command"},
 			"expected_revision": revision}
 		result := make(chan reply, 1)
 		go func() { result <- f.request("POST", "/api/v1/exec", token, req, nil) }()
 		frame := readTestFrame(t, b)
-		if frame.Type != "invoke" || frame.App != app || frame.Context.VMCPID != local || frame.Context.BindingRevision != revision {
+		if frame.Type != "invoke" || frame.App != app || frame.Context.InstanceRef != local || frame.Context.BindingRevision != revision {
 			t.Fatal(frame)
 		}
 		if err := b.WriteJSON(protocol.ResultFrame(frame.CallID, true)); err != nil {

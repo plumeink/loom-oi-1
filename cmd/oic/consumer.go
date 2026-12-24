@@ -18,12 +18,12 @@ func (c command) consume(out io.Writer) error {
 	cmd := c.args[0]
 	n := 2
 	switch cmd {
-	case "services", "subscriptions":
+	case "catalog", "subscriptions":
 		n = 1
 	case "call":
 		allowed = append(allowed, "--input", "--request-id")
 	}
-	if cmd == "services" || cmd == "search" {
+	if cmd == "catalog" || cmd == "search" {
 		allowed = append(allowed, "--cursor", "--limit")
 	}
 	if e := c.validateFlags(allowed...); e != nil {

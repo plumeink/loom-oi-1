@@ -12,6 +12,8 @@ ois:
 state_dir: ./state/oic
 
 # 键与两个包 app.yaml 的 app.code 对应。worker 启动时分别收到各自的配置。
+workspace_roles:
+  filesystem: {disabled: true}
 app_config:
   filesystem:
     root: 'D:\oi\workspace'
@@ -42,5 +44,6 @@ app_config:
       - alias: reports
         path: 'D:\oi\browser\profiles\reports'
         allowed_callers:
-          - access_identity: 'consumer:workbench:OI_WORKBENCH_TOKEN'
-            vmcp_id: workbench
+          # 在 /api/v1/consumer/instances 读取本机 Browser 实例的 id，替换下面两处 inst-example。
+          - access_identity: 'consumer:inst-example:OI_WORKBENCH_TOKEN'
+            instance_ref: inst-example

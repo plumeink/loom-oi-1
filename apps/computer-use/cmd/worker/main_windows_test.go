@@ -49,7 +49,7 @@ func TestScreenshotWorker(t *testing.T) {
 	if ready["type"] != "ready" {
 		t.Fatal(ready)
 	}
-	req := map[string]any{"type": "invoke", "handler": "screenshot", "call_id": "one", "context": map[string]string{"access_identity": "tester", "vmcp_id": "workbench"}}
+	req := map[string]any{"type": "invoke", "handler": "screenshot", "call_id": "one", "context": map[string]string{"access_identity": "tester", "instance_ref": "workbench"}}
 	var previous string
 	for _, id := range []string{"one", "two"} {
 		req["call_id"] = id

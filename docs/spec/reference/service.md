@@ -2,9 +2,16 @@
 
 <a id="instance-publication"></a>
 
-## 实例自动发布契约（已确认目标，待实现）
+## 实例自动发布契约
 
 **发布单位是运行中的 App 实例，最小可授权项是它的 Action 或 Event。** OIS 删除 Service、托管 Service 和 vMCP 的定义、管理接口、别名与调用字段。用户无需给每个 App 再建一个入口。下文用 Browser、Workspace 和外部 MCP 客户端说明同一套规则。[目标验收](../goals/service.md#instance-acceptance) · [项目绑定](ra-workspaces.md#ra-selection)
+
+### 从部署到消费
+
+- [OIS 配置](../../../examples/ois.yaml)的 `instance_grants` 按 `channel` 与 `app` 指向一台 Host 的具体实例。每项指定独立消费凭据，选择 `actions`、`events` 或显式 `all: true`。重复授权、空范围以及整项与指定成员混填均拒绝。未授权的登记不会出现在该消费者目录中。
+- `GET /api/v1/consumer/instances` 返回可用实例。按目录返回的 `id`、成员名、来源和修订组装 `POST /api/v1/exec` 中的 `instance_ref`、`action`、`expected_source` 和适用的 `expected_revision`。MCP 使用单一 `/mcp` 入口。Worker 只读取可信的 `context.instance_ref` 和 `context.access_identity`。
+- 已接入设备中，管理端 `plan_install` 可在请求创建实例时另选 `grant: true`。此决定留在 OIS，主机收到的是普通安装参数。仅显式批准的预览才能签发绑定设备、主体、包和操作的授权计划。只启动的实例可以登记，但不能凭登记或自报标签获得消费权。
+- [实例与授权测试](../../../internal/ois/instance_test.go)核对两台设备同名应用、指定操作和独立撤销。另见[设备安装与授权](../../../internal/ois/device_operations_test.go)和[真实实例集成](../../../internal/integration/instances_test.go)。切换时应同时构建 OIS、OIC、SDK 与 Worker，旧授权和旧选择需重新核对。
 
 ### 从启动到一次执行
 
@@ -39,7 +46,7 @@
 
 <a id="service-baseline"></a>
 
-## 当前实现对照 · Service 发布与调用
+## 切换前的历史记录 · Service 发布与调用
 
 以下各节仅解释切换前的实现、测试和部署格式，包含旧 vMCP 迁移行为。不能据此在目标协议保留 Service。
 
@@ -98,7 +105,7 @@ service:
 
 ## Event 成员
 
-每个 `events[]` 含 `source.channel`、`source.app`、`source.event` 和可选 `name`，省略 `name` 时使用源事件名。见[Service 结构](../../../internal/ois/service.go)及[事件来源定义](../../../internal/ois/events.go)。完整替换时须核对并提交要保留的所有成员。
+每个 `events[]` 含 `source.channel`、`source.app`、`source.event` 和可选 `name`，省略 `name` 时使用源事件名。见[Service 结构](../../../internal/ois/binding.go)及[事件来源定义](../../../internal/ois/events.go)。完整替换时须核对并提交要保留的所有成员。
 
 | 成员 | 固定来源 | 授权目录与使用方式 |
 | --- | --- | --- |

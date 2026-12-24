@@ -20,18 +20,18 @@ func (c *connection) localRoute(f protocol.Frame, bearer string) *protocol.Execu
 		return nil
 	}
 	consumer := s.state.Channels[c.channel].AppConsumers[f.App]
-	if consumer.token(f.Service) != bearer || !slices.Contains(consumer.Services, f.Service) || !slices.Contains(consumer.LocalActions, f.Service+"/"+f.Action) {
+	if consumer.token(f.InstanceRef) != bearer || !slices.Contains(consumer.Instances, f.InstanceRef) || !slices.Contains(consumer.LocalActions, f.InstanceRef+"/"+f.Action) {
 		return nil
 	}
-	svc, identity, e := s.accessedServiceLocked(f.Service, bearer, true, false)
-	if e != nil || svc.Access.CredentialEnv == "" || s.state.Published[f.Service].Revision != "" {
+	svc, identity, e := s.authorizedBindingLocked(f.InstanceRef, bearer, true, false)
+	if e != nil || svc.Access.CredentialEnv == "" || s.state.Published[f.InstanceRef].Revision != "" {
 		return nil
 	}
-	if _, controller := s.cfg.ExecutionPolicies[f.Service]; controller {
+	if _, controller := s.cfg.ExecutionPolicies[f.InstanceRef]; controller {
 		return nil
 	}
 	for _, p := range s.cfg.ExecutionPolicies {
-		if p.Service == f.Service {
+		if p.InstanceRef == f.InstanceRef {
 			return nil
 		}
 	}
@@ -41,7 +41,7 @@ func (c *connection) localRoute(f protocol.Frame, bearer string) *protocol.Execu
 	}
 	for _, member := range svc.Actions {
 		dst := member.Source
-		if member.Name != f.Action || dst.Channel != c.channel || !s.localMemberLocked(f.Service, dst) || f.ExpectedSource != nil && *f.ExpectedSource != dst {
+		if member.Name != f.Action || dst.Channel != c.channel || !s.localMemberLocked(f.InstanceRef, dst) || f.ExpectedSource != nil && *f.ExpectedSource != dst {
 			continue
 		}
 		info, ok := s.readyActionLocked(dst)
@@ -50,7 +50,7 @@ func (c *connection) localRoute(f protocol.Frame, bearer string) *protocol.Execu
 			return nil
 		}
 		return &protocol.ExecutionRoute{Mode: "ordinary", Controller: src, ControllerWorkers: []string{f.WorkerID},
-			DeviceWorkers: workers, Identity: identity, Service: f.Service, Local: true, Targets: map[string]Source{f.Action: dst},
+			DeviceWorkers: workers, Identity: identity, InstanceRef: f.InstanceRef, Local: true, Targets: map[string]Source{f.Action: dst},
 			LeaseID: protocol.ID("lease_"), ExpiresAtMS: time.Now().Add(2 * time.Second).UnixMilli()}
 	}
 	return nil

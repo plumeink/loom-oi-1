@@ -62,7 +62,7 @@
           "maxLength": 512,
           "description": "与可信调用上下文精确匹配；不支持通配符。"
         },
-        "vmcp_id": {
+        "instance_ref": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
@@ -71,7 +71,7 @@
       },
       "required": [
         "access_identity",
-        "vmcp_id"
+        "instance_ref"
       ],
       "additionalProperties": false
     },

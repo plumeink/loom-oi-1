@@ -20,7 +20,6 @@ type hostPairing struct {
 	Approved    bool
 	Rejected    bool
 	Actions     []string
-	Services    []string
 	ManagedApps []string
 }
 
@@ -109,12 +108,12 @@ var hostPage = template.Must(template.New("Host").Parse(`<!doctype html><html la
 <style>body{max-width:35rem;margin:3rem auto;font:16px system-ui;padding:1rem}label,input{display:block;width:100%}input,button{padding:.6rem;margin:.4rem 0 1rem}</style>
 <h2>批准设备接入</h2><p>{{.Name}} · {{.HostID}}</p>
 <form><label>设备显示的配对码<input name="code" required></label><label>管理员凭据<input name="admin" type="password" required></label>
-<label>允许发布的管理 Action（逗号分隔，可留空）<input name="actions"></label><label>允许发布的 Service 名称（逗号分隔，可留空）<input name="services"></label>
+<label>允许发布的管理 Action（逗号分隔，可留空）<input name="actions"></label>
 <label>信任的管理 App 实例（逗号分隔，可留空）<input name="managed" placeholder="workspace-manager"></label>
-<p>只填写你信任的实例。每个管理 App 可以发布自己的服务和同名前缀的项目服务。</p>
+<p>只填写你信任的实例。管理 App 可以登记已绑定的项目。</p>
 <p>此授权仅允许设备登记并发布指定服务。调用者需要另获使用权。</p><button>批准连接</button></form><output></output>
 <script>document.querySelector('form').onsubmit=async e=>{e.preventDefault();const data=new FormData(e.target),list=k=>data.get(k).split(',').map(x=>x.trim()).filter(Boolean);
-const res=await fetch('/api/v1/host/pairings/'+location.pathname.split('/').pop()+'/approve',{method:'POST',headers:{Authorization:'Bearer '+data.get('admin'),'Content-Type':'application/json'},body:JSON.stringify({code:data.get('code'),management_actions:list('actions'),publish_services:list('services'),managed_apps:list('managed')})});
+const res=await fetch('/api/v1/host/pairings/'+location.pathname.split('/').pop()+'/approve',{method:'POST',headers:{Authorization:'Bearer '+data.get('admin'),'Content-Type':'application/json'},body:JSON.stringify({code:data.get('code'),management_actions:list('actions'),managed_apps:list('managed')})});
 document.querySelector('output').textContent=res.ok?'已批准，请返回设备。':(await res.json()).error.message;if(res.ok)e.target.remove()}</script></html>`))
 
 func (s *Server) hostForm(w http.ResponseWriter, r *http.Request) {
@@ -158,14 +157,13 @@ func (s *Server) approveHost(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Code        string   `json:"code"`
 		Actions     []string `json:"management_actions"`
-		Services    []string `json:"publish_services"`
 		ManagedApps []string `json:"managed_apps"`
 	}
 	if readJSON(w, r, &req) != nil {
 		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "invalid approval"))
 		return
 	}
-	for _, group := range [][]string{req.Actions, req.Services, req.ManagedApps} {
+	for _, group := range [][]string{req.Actions, req.ManagedApps} {
 		seen := map[string]bool{}
 		for _, id := range group {
 			if !validID(id) || seen[id] {
@@ -194,7 +192,6 @@ func (s *Server) approveHost(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Approved = true
 	p.Actions = req.Actions
-	p.Services = req.Services
 	p.ManagedApps = req.ManagedApps
 	if err := s.savePairingLocked(); err != nil {
 		p.Approved = false
@@ -245,7 +242,7 @@ func (s *Server) exchangeHost(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		next := cloneState(s.state)
-		next.Channels[id] = Channel{Description: p.Name, ExpectedHostID: id, ManagementActions: p.Actions, PublishServices: p.Services, ManagedApps: p.ManagedApps}
+		next.Channels[id] = Channel{Description: p.Name, ExpectedHostID: id, ManagementActions: p.Actions, ManagedApps: p.ManagedApps}
 		next.HostTokens[id] = secretDigest(token)
 		if p.Invitation != nil {
 			if next.DeviceEnrollments == nil {

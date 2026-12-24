@@ -14,7 +14,7 @@ import (
 )
 
 // The device credential authenticates the channel. Its application must
-// still have an explicit consumption scope and a separate service grant.
+// still have an explicit consumption scope and a separate instance grant.
 type appOrigin struct {
 	Channel string `json:"channel"`
 	Host    string `json:"host"`
@@ -28,28 +28,28 @@ func (o appOrigin) principal(token string) string {
 
 // The allowlist controls membership. An explicit override with a missing
 // token never widens access by falling back to the default credential.
-func (a AppConsumer) credentialEnv(service string) string {
-	if env, ok := a.Credentials[service]; ok {
+func (a AppConsumer) credentialEnv(instance string) string {
+	if env, ok := a.Credentials[instance]; ok {
 		return env
 	}
 	return a.CredentialEnv
 }
 
-func (a AppConsumer) token(service string) string {
-	return os.Getenv(a.credentialEnv(service))
+func (a AppConsumer) token(instance string) string {
+	return os.Getenv(a.credentialEnv(instance))
 }
 
-func (s *Server) appScopeLocked(o appOrigin, services ...string) (AppConsumer, bool) {
+func (s *Server) appScopeLocked(o appOrigin, instances ...string) (AppConsumer, bool) {
 	ch := s.state.Channels[o.Channel]
 	scope, ok := ch.AppConsumers[o.App]
 	if !ok || ch.ExpectedHostID != o.Host {
 		return AppConsumer{}, false
 	}
-	if len(services) == 0 && !slices.ContainsFunc(scope.Services, func(id string) bool { return scope.token(id) != "" }) {
+	if len(instances) == 0 && !slices.ContainsFunc(scope.Instances, func(id string) bool { return scope.token(id) != "" }) {
 		return AppConsumer{}, false
 	}
-	for _, id := range services {
-		if !slices.Contains(scope.Services, id) || scope.token(id) == "" {
+	for _, id := range instances {
+		if !slices.Contains(scope.Instances, id) || scope.token(id) == "" {
 			return AppConsumer{}, false
 		}
 	}
@@ -75,12 +75,12 @@ func (c *connection) appCatalog(f protocol.Frame) outcome {
 		return appDenied()
 	}
 	rows := []any{}
-	for _, id := range scope.Services {
+	for _, id := range scope.Instances {
 		token := scope.token(id)
 		if token == "" {
 			continue
 		}
-		svc, _, err := s.accessedServiceLocked(id, token, true, false)
+		svc, _, err := s.authorizedBindingLocked(id, token, true, false)
 		if err != nil {
 			continue
 		}
@@ -104,7 +104,7 @@ func (c *connection) appCatalog(f protocol.Frame) outcome {
 		row["ready"], row["actions"] = ready, actions
 		rows = append(rows, row)
 	}
-	return appReply(map[string]any{"instance_id": s.state.InstanceID, "services": rows})
+	return appReply(map[string]any{"instance_id": s.state.InstanceID, "instances": rows})
 }
 func (c *connection) requestKey(f protocol.Frame, token string) string {
 	return storage.RequestKey(wire.Envelope{Realm: c.s.cfg.Core.Realm, From: localSource, To: c.s.cfg.Core.Endpoint, RequestID: f.ChildID}, c.origin(f).principal(token))
@@ -124,8 +124,8 @@ func (c *connection) activeStatus(ctx context.Context, f protocol.Frame) outcome
 	// the current principals before cancelling anything. Different tokens
 	// may legitimately have used the same ID.
 	keys := map[string]bool{}
-	for _, service := range scope.Services {
-		if token := scope.token(service); token != "" && (f.Service == "" || service == f.Service) {
+	for _, instance := range scope.Instances {
+		if token := scope.token(instance); token != "" && (f.InstanceRef == "" || instance == f.InstanceRef) {
 			keys[c.requestKey(f, token)] = true
 		}
 	}
@@ -140,7 +140,7 @@ func (c *connection) activeStatus(ctx context.Context, f protocol.Frame) outcome
 				return outcome{err: protocol.Err("UNAVAILABLE", "cannot access request")}
 			}
 			if key != "" {
-				return outcome{err: protocol.Err("REQUEST_CONFLICT", "request ID matches multiple service credentials")}
+				return outcome{err: protocol.Err("REQUEST_CONFLICT", "request ID matches multiple instance credentials")}
 			}
 		}
 		key = candidate
@@ -160,12 +160,12 @@ func (c *connection) activeCall(ctx context.Context, f protocol.Frame, scope App
 			s.mu.RUnlock()
 		}
 	}()
-	service, _, problem := s.accessedServiceLocked(f.Service, bearer, true, false)
+	instance, _, problem := s.authorizedBindingLocked(f.InstanceRef, bearer, true, false)
 	if problem != nil {
 		return outcome{err: problem}
 	}
 	var src Source
-	for _, member := range service.Actions {
+	for _, member := range instance.Actions {
 		if member.Name == f.Action {
 			src = member.Source
 			break
@@ -176,8 +176,8 @@ func (c *connection) activeCall(ctx context.Context, f protocol.Frame, scope App
 	}
 	principal := origin.principal(bearer)
 	key := c.requestKey(f, bearer)
-	req := execRequest{Service: f.Service, Action: f.Action, ExpectedSource: &src, ExpectedRevision: f.ExpectedRevision, Arguments: f.Input, IdempotencyKey: key}
-	relay := relayScope{Origin: &origin, Host: s.state.Channels[src.Channel].ExpectedHostID, Environment: scope.credentialEnv(f.Service), Access: service.Access, Secure: true}
+	req := execRequest{InstanceRef: f.InstanceRef, Action: f.Action, ExpectedSource: &src, ExpectedRevision: f.ExpectedRevision, Arguments: f.Input, IdempotencyKey: key}
+	relay := relayScope{Origin: &origin, Host: s.state.Channels[src.Channel].ExpectedHostID, Environment: scope.credentialEnv(f.InstanceRef), Access: s.state.Bindings[f.InstanceRef].Access, Secure: true}
 	relay.DeviceRegistry = f.Target == "registry"
 	job := localJob{Request: req, Relay: &relay}
 	fail := func() outcome { return outcome{err: protocol.Err("UNAVAILABLE", "cannot persist active request")} }
@@ -247,21 +247,21 @@ func (c *connection) actionSubscription(f protocol.Frame) outcome {
 			rows = append(rows, map[string]any{"id": id, "source": sub.Source, "target": sub.Target, "input_mapping": sub.InputMapping, "active": active, "revision": s.subscriptionRevisionLocked(sub, src, dst)})
 		}
 		// Workers can inspect only their own subscriptions. The local OIC
-		// command can also see its channel's Apps within its service grant.
+		// command can also see its channel's Apps within its instance grant.
 		runtime := []any{}
 		for _, id := range keys(s.state.AppSubscriptions) {
 			sub := s.state.AppSubscriptions[id]
-			if sub.Channel != origin.Channel || !slices.Contains(scope.Services, sub.Service) {
+			if sub.Channel != origin.Channel || !slices.Contains(scope.Instances, sub.InstanceRef) {
 				continue
 			}
 			if origin.App != "oic" && (origin.App != sub.App || f.WorkerID != sub.Worker) {
 				continue
 			}
-			token := scope.token(sub.Service)
+			token := scope.token(sub.InstanceRef)
 			if token == "" {
 				continue
 			}
-			if source, ok := s.eventSourceLocked(sub.Service, sub.Event, token, true); !ok || source != sub.Source {
+			if source, ok := s.eventSourceLocked(sub.InstanceRef, sub.Event, token, true); !ok || source != sub.Source {
 				continue
 			}
 			runtime = append(runtime, s.appSubscriptionViewLocked(id, sub, false))
@@ -288,11 +288,11 @@ func (c *connection) actionSubscription(f protocol.Frame) outcome {
 		if prior, exists := next.Subscriptions[id]; exists && !mine(prior) {
 			return appDenied()
 		}
-		scope, ok := s.appScopeLocked(origin, sub.Source.Service, sub.Target.Service)
+		scope, ok := s.appScopeLocked(origin, sub.Source.InstanceRef, sub.Target.InstanceRef)
 		if !ok {
 			return appDenied()
 		}
-		sub.CredentialEnv, sub.Origin = scope.credentialEnv(sub.Source.Service), &origin
+		sub.CredentialEnv, sub.Origin = scope.credentialEnv(sub.Source.InstanceRef), &origin
 		if _, _, _, ok := s.bindEventLocked(sub); !sub.valid() || !ok {
 			return appDenied()
 		}

@@ -193,7 +193,7 @@ func run(args []string, out, progress io.Writer) error {
 		return c.consume(out)
 	}
 	switch cmd {
-	case "services", "describe", "call", "listen", "subscriptions", "subscribe", "unsubscribe", "request", "cancel":
+	case "catalog", "describe", "call", "listen", "subscriptions", "subscribe", "unsubscribe", "request", "cancel":
 		return c.consume(out)
 	case "autostart":
 		return c.loginHook(out)
@@ -211,7 +211,7 @@ func run(args []string, out, progress io.Writer) error {
 			if meta, ok := debug.ReadBuildInfo(); ok && meta.Main.Version != "" {
 				version = meta.Main.Version
 			}
-			return json.NewEncoder(out).Encode(map[string]any{"oic": version, "protocol": protocol.Version, "features": []string{"connections", "instances", "bundles", "registry", "events", "services", "join", "app-management"}})
+			return json.NewEncoder(out).Encode(map[string]any{"oic": version, "protocol": protocol.Version, "features": []string{"connections", "instances", "bundles", "registry", "events", "catalog", "join", "app-management"}})
 		}
 		return c.manage(cmd, nil, out)
 	case "test", "validate", "reload":
@@ -273,9 +273,9 @@ oic doctor | logs | version | autostart enable|disable
 oic config get|update | registries | registry add <name> <url> | registry remove <name>
 oic search <keyword> --packages [--registry name]
 oic connections | disconnect <connection> | forget <connection>
-oic services | search <keyword> | describe <service[.action]> [--connection name]
-oic call <service.action> --input <JSON> [--request-id id] [--connection name]
-oic request <id> | cancel <id> | listen <service.event> [--connection name]
+oic catalog | search <keyword> | describe <instance_ref[.action]> [--connection name]
+oic call <instance_ref.action> --input <JSON> [--request-id id] [--connection name]
+oic request <id> | cancel <id> | listen <instance_ref.event> [--connection name]
 oic subscriptions | subscribe <file> | unsubscribe <id> [--connection name]`)
 		return nil
 	case "join":

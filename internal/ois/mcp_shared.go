@@ -18,9 +18,9 @@ type mcpWork struct {
 }
 type mcpWorkKey struct{}
 
-func (s *Server) openMCP(ctx context.Context, id, service, identity string) error {
+func (s *Server) openMCP(ctx context.Context, id, deployment, identity string) error {
 	store := s.native.store
-	r, err := store.DB.ExecContext(ctx, "INSERT INTO loom_ois_mcp(ns,id,service,identity) SELECT $1,$2,$3,$4 WHERE (SELECT count(*) FROM loom_ois_mcp WHERE ns=$1)<4096", store.Namespace, id, service, identity)
+	r, err := store.DB.ExecContext(ctx, "INSERT INTO loom_ois_mcp(ns,id,deployment,identity) SELECT $1,$2,$3,$4 WHERE (SELECT count(*) FROM loom_ois_mcp WHERE ns=$1)<4096", store.Namespace, id, deployment, identity)
 	if err != nil {
 		return err
 	}
@@ -34,7 +34,7 @@ func (s *Server) lookupMCP(ctx context.Context, id string) (*mcpSession, error) 
 	store := s.native.store
 	sess := &mcpSession{requests: map[string]context.CancelFunc{}}
 	var flag int
-	err := store.DB.QueryRowContext(ctx, "SELECT service,identity,initialized FROM loom_ois_mcp WHERE ns=$1 AND id=$2", store.Namespace, id).Scan(&sess.service, &sess.identity, &flag)
+	err := store.DB.QueryRowContext(ctx, "SELECT deployment,identity,initialized FROM loom_ois_mcp WHERE ns=$1 AND id=$2", store.Namespace, id).Scan(&sess.deployment, &sess.identity, &flag)
 	if err != nil {
 		return nil, err
 	}

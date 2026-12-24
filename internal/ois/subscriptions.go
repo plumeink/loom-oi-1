@@ -19,14 +19,14 @@ type appSubscription struct {
 	Channel      string      `json:"channel"`
 	App          string      `json:"app"`
 	Worker       string      `json:"worker"`
-	Service      string      `json:"service"`
+	InstanceRef  string      `json:"instance_ref"`
 	Event        string      `json:"event"`
 	Source       EventSource `json:"source"`
 	Principal    string      `json:"principal"`
 }
 
-func (s *Server) eventSourceLocked(service, event, bearer string, secure bool) (EventSource, bool) {
-	svc, _, err := s.accessedServiceLocked(service, bearer, secure, false)
+func (s *Server) eventSourceLocked(instance, event, bearer string, secure bool) (EventSource, bool) {
+	svc, _, err := s.authorizedBindingLocked(instance, bearer, secure, false)
 	if err == nil {
 		for _, e := range svc.Events {
 			if e.Name == event {
@@ -38,11 +38,11 @@ func (s *Server) eventSourceLocked(service, event, bearer string, secure bool) (
 }
 func (s *Server) subscriberLocked(sub appSubscription) (EventSource, string, bool) {
 	consumer := s.state.Channels[sub.Channel].AppConsumers[sub.App]
-	token := consumer.token(sub.Service)
-	if !slices.Contains(consumer.Services, sub.Service) || token == "" {
+	token := consumer.token(sub.InstanceRef)
+	if !slices.Contains(consumer.Instances, sub.InstanceRef) || token == "" {
 		return EventSource{}, "", false
 	}
-	src, ok := s.eventSourceLocked(sub.Service, sub.Event, token, true)
+	src, ok := s.eventSourceLocked(sub.InstanceRef, sub.Event, token, true)
 	principal := secretDigest(token)
 	// Principal records who registered the subscription. Authority comes
 	// from the current consumer grant, even after a successful key rotation.
@@ -67,13 +67,13 @@ func (c *connection) changeSubscription(f protocol.Frame) outcome {
 		if !s.workerRegisteredLocked(c.channel, f.App, f.WorkerID) {
 			return outcome{err: protocol.Err("FORBIDDEN", "inactive subscription worker")}
 		}
-		sub := appSubscription{Channel: c.channel, App: f.App, Worker: f.WorkerID, Service: f.Service, Event: f.Event}
+		sub := appSubscription{Channel: c.channel, App: f.App, Worker: f.WorkerID, InstanceRef: f.InstanceRef, Event: f.Event}
 		source, principal, ok := s.subscriberLocked(sub)
 		if !ok {
 			return outcome{err: protocol.Err("FORBIDDEN", "event source not granted")}
 		}
 		sub.Source, sub.Principal = source, principal
-		sub.Registration = storage.Digest(c.channel, f.App, f.WorkerID, f.Service, f.Event, f.ChildID)
+		sub.Registration = storage.Digest(c.channel, f.App, f.WorkerID, f.InstanceRef, f.Event, f.ChildID)
 		binding := s.workerCursorBinding(sub)
 		var from int64
 		if f.Cursor != "" {
@@ -155,7 +155,7 @@ func subscriptionResult(id, start string) outcome {
 // Worker IDs and bearer secrets are short-lived. Bind checkpoints to the
 // consuming installation and exact published origin; grants are checked anew.
 func (s *Server) workerCursorBinding(sub appSubscription) string {
-	return storage.Digest("worker", sub.Channel, s.state.Channels[sub.Channel].ExpectedHostID, sub.App, sub.Service, sub.Event, s.originLocked(sub.Source))
+	return storage.Digest("worker", sub.Channel, s.state.Channels[sub.Channel].ExpectedHostID, sub.App, sub.InstanceRef, sub.Event, s.originLocked(sub.Source))
 }
 
 func (s *Server) sourceHead(ctx context.Context, tx *sql.Tx, src EventSource) (int64, error) {
@@ -259,7 +259,7 @@ func (s *Server) dispatchEvent(ctx context.Context, w storage.Work, job localJob
 		s.mu.Unlock()
 		frame := protocol.Frame{Type: "event", CallID: id, EventID: job.EventID, SubscriptionID: job.Subscription,
 			Cursor: job.Cursor, PreviousCursor: job.PreviousCursor,
-			Service: sub.Service, Event: sub.Event, App: sub.App, WorkerID: sub.Worker, Payload: job.Request.Arguments}
+			InstanceRef: sub.InstanceRef, Event: sub.Event, App: sub.App, WorkerID: sub.Worker, Payload: job.Request.Arguments}
 		data, err := protocol.MarshalFrame(frame, false)
 		if err != nil {
 			return reject("RESULT_TOO_LARGE", "event exceeds transport limit")

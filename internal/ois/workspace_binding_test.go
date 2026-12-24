@@ -21,7 +21,7 @@ func testAdminWorkspaceConfirmation(t *testing.T, f *fixture) {
 	const admin = "secret-admin"
 	const manager = "workspace-manager"
 	const project = manager + "-one"
-	const catalog = "/api/v1/consumer/services"
+	const catalog = "/api/v1/consumer/instances"
 	invite := f.must("POST", invitePath, inviteIssuer, map[string]string{"subject": inviteSubject}, 201).data
 	host := invite["host_id"].(string)
 	exchange := "/api/v1/host/pairings/" + invite["pairing_id"].(string) + "/exchange"
@@ -45,7 +45,7 @@ func testAdminWorkspaceConfirmation(t *testing.T, f *fixture) {
 	c := dial()
 	app := fakeApps(manager)[0]
 	app.Package = "workspace"
-	app.Service = &protocol.ServiceDeclaration{Name: manager, Actions: []string{"exec_command"}, AutoPublish: true}
+	app.Exports = &protocol.AppExports{Name: manager, Actions: []string{"exec_command"}}
 	app.Actions[1].Name = "directory_info"
 	read := protocol.PublishedMember{Name: "read", App: "files-1", Action: "exec_command"}
 	write := protocol.PublishedMember{Name: "write", App: "files-1", Action: "write_stdin"}
@@ -53,7 +53,7 @@ func testAdminWorkspaceConfirmation(t *testing.T, f *fixture) {
 	register := func(wid, revision string, members ...protocol.PublishedMember) {
 		t.Helper()
 		p := protocol.Publication{ID: project, Revision: revision, Members: members, Metadata: map[string]any{
-			"workspace_id": wid, "manager_service": manager, "binding_revision": revision,
+			"workspace_id": wid, "manager_ref": manager, "binding_revision": revision,
 			"capabilities": []string{projectCapability},
 		}}
 		other := protocol.Publication{ID: manager + "-two", Revision: revision, Members: []protocol.PublishedMember{write}, Metadata: map[string]any{"capabilities": []string{projectCapability}}}
@@ -67,7 +67,7 @@ func testAdminWorkspaceConfirmation(t *testing.T, f *fixture) {
 	}
 	visible := func(yes bool) {
 		t.Helper()
-		services := f.must("GET", catalog, inviteConsumer, nil, 200).data["services"].([]any)
+		services := f.must("GET", catalog, inviteConsumer, nil, 200).data["instances"].([]any)
 		if !yes && len(services) != 0 || yes && (len(services) != 1 || services[0].(map[string]any)["id"] != project) {
 			t.Fatal("unexpected Service grant", services)
 		}
@@ -78,10 +78,10 @@ func testAdminWorkspaceConfirmation(t *testing.T, f *fixture) {
 	visible(false)
 	review := f.must("GET", path, admin, nil, 200).data
 	if review["active"] != false || review["confirmable"] != true || review["old_revision"] != "r1" || review["new_revision"] != "r2" ||
-		review["workspace_id"] != "one" || review["service"] != project || len(review["new_members"].([]any)) != 2 {
+		review["workspace_id"] != "one" || review["instance_ref"] != project || len(review["new_members"].([]any)) != 2 {
 		t.Fatal(review)
 	}
-	input := map[string]any{"service": project, "old_revision": "r1", "new_revision": "r2", "review_id": review["review_id"]}
+	input := map[string]any{"instance_ref": project, "old_revision": "r1", "new_revision": "r2", "review_id": review["review_id"]}
 	for k := range input {
 		bad := maps.Clone(input)
 		delete(bad, k)

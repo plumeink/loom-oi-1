@@ -9,7 +9,7 @@ type ExecutionGrant struct {
 	ExpiresAtMS          int64    `json:"expires_at_ms"`
 	ProgramID            string   `json:"program_id"`
 	Revision             string   `json:"revision"`
-	Service              string   `json:"service"`
+	InstanceRef          string   `json:"instance_ref"`
 	SurfaceID            string   `json:"surface_id"`
 	Actions              []string `json:"actions"`
 	Keys                 []string `json:"keys"`
@@ -31,7 +31,7 @@ type ExecutionRoute struct {
 	DeviceWorkers     []string          `json:"device_workers"`
 	Targets           map[string]Source `json:"targets"`
 	Identity          string            `json:"identity"`
-	Service           string            `json:"service"`
+	InstanceRef       string            `json:"instance_ref"`
 	ExpiresAtMS       int64             `json:"expires_at_ms"`
 	Local             bool              `json:"local"`
 	ReleaseActions    []string          `json:"release_actions,omitempty"`

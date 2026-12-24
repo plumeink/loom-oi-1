@@ -46,7 +46,7 @@ func TestWorkerUsesProtocolNegotiationAndRecoversFromInvalidCommands(t *testing.
 	if read()["type"] != "error" {
 		t.Fatal("duplicate names must be rejected")
 	}
-	send(map[string]any{"type": "invoke", "call_id": "abc", "handler": "list_directory", "input": map[string]any{}, "context": map[string]string{"access_identity": "one", "vmcp_id": "scope"}})
+	send(map[string]any{"type": "invoke", "call_id": "abc", "handler": "list_directory", "input": map[string]any{}, "context": map[string]string{"access_identity": "one", "instance_ref": "scope"}})
 	result := read()
 	if result["type"] != "result" || result["call_id"] != "abc" || result["result_format"] != nil {
 		t.Fatal(result)

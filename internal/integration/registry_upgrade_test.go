@@ -33,21 +33,18 @@ func TestDeviceRegistryUpgrade(t *testing.T) {
 	t.Setenv("OI_UPGRADE_DEVICE", "device-channel")
 	t.Setenv("OI_UPGRADE_READ", "catalog-reader")
 	t.Setenv("OI_UPGRADE_AUTHOR", "local-author")
-	d, ca := testOIS(t, `device_registry: registry
+	d, ca := testOIS(t, `device_registry: {channel: publisher, app: registry, credential_env: OI_UPGRADE_READ}
 channels:
   publisher: {expected_host_id: publisher, credential_env: OI_UPGRADE_PUBLISHER}
   canfuu-windows:
     expected_host_id: canfuu-windows
     credential_env: OI_UPGRADE_DEVICE
-    publish_credential_env: OI_UPGRADE_AUTHOR
+    project_credential_env: OI_UPGRADE_AUTHOR
+    management_credential_env: OI_UPGRADE_AUTHOR
     managed_apps: [workspace-manager]
-    publish_services: [code-mode]
-services:
-  registry:
-    access: {credential_env: OI_UPGRADE_READ}
-    actions:
-      - {name: search_packages, source: {channel: publisher, app: registry, action: search_packages}}
-      - {name: resolve_package, source: {channel: publisher, app: registry, action: resolve_package}}
+instance_grants:
+  - {channel: publisher, app: registry, access: {credential_env: OI_UPGRADE_READ}, actions: [search_packages,resolve_package]}
+  - {channel: canfuu-windows, app: code-mode, access: {credential_env: OI_UPGRADE_AUTHOR}, actions: [execute]}
 `)
 	check := func(err error) {
 		t.Helper()
@@ -93,7 +90,7 @@ services:
 		check(yaml.Unmarshal(data, &definition))
 		definition[kind].(obj)["version"] = version
 		if name == "code-mode" {
-			definition["service"] = obj{"name": name, "actions": []string{"execute"}}
+			definition["exports"] = obj{"actions": []string{"execute"}}
 		}
 		data, err = yaml.Marshal(definition)
 		check(err)
@@ -107,7 +104,7 @@ services:
 		ref := obj{"store": "releases", "file_id": sum, "size_bytes": buf.Len(), "sha256": sum}
 		r := d.host.Invoke(t.Context(), protocol.Frame{
 			CallID: protocol.ID("release_"), App: "registry", Action: action,
-			Context: protocol.Context{VMCPID: "publisher", AccessIdentity: "consumer:publisher:OI_PUBLISHER"},
+			Context: protocol.Context{InstanceRef: "publisher", AccessIdentity: "consumer:publisher:OI_PUBLISHER"},
 			Input:   obj{"manifest": manifest, "artifact_ref": obj{"url": issuer.URL + "/" + sum + ".zip", "file_ref": ref}},
 		})
 		if r.Error != nil {
@@ -177,7 +174,7 @@ services:
 		}
 	}
 	original := project()
-	service := manager + "-" + original["workspace_id"].(string)
+	projectRef := manager + "-" + original["workspace_id"].(string)
 	children := map[string]string{}
 	for _, child := range original["instances"].([]any) {
 		view := child.(obj)
@@ -186,7 +183,7 @@ services:
 	file := func(action string, args obj) obj {
 		t.Helper()
 		return d.post("/api/v1/exec", author, obj{
-			"service": service, "action": action, "arguments": args, "expected_revision": original["binding_revision"],
+			"instance_ref": projectRef, "action": action, "arguments": args, "expected_revision": original["binding_revision"],
 			"expected_source": obj{"channel": "canfuu-windows", "app": children["filesystem"], "action": action},
 		})["result"].(obj)
 	}
@@ -225,7 +222,7 @@ services:
 	if got := run("test", "code-mode.get_program", "--input", `{"id":"answer"}`)["result"].(obj); got["revision"] == nil || got["revision"] != saved["revision"] {
 		t.Fatal("lost saved program after upgrade", got)
 	}
-	if result := d.call(author, "code-mode", "code-mode", "execute", obj{"code": "return {answer=6*7}"}); result["answer"] != float64(42) {
+	if result := d.call(author, d.instance(author, "canfuu-windows", "code-mode")["id"].(string), "code-mode", "execute", obj{"code": "return {answer=6*7}"}); result["answer"] != float64(42) {
 		t.Fatal(result)
 	}
 }

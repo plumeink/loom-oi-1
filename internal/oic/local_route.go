@@ -19,21 +19,21 @@ type localRoute struct {
 
 func (p *connection) cacheRoute(w *worker, f protocol.Frame, r *protocol.ExecutionRoute) {
 	ttl := time.Until(time.UnixMilli(r.ExpiresAtMS))
-	if !r.Local || r.Mode != "ordinary" || r.LeaseID == "" || ttl <= 0 || ttl > 2*time.Second || r.Service != f.Service ||
+	if !r.Local || r.Mode != "ordinary" || r.LeaseID == "" || ttl <= 0 || ttl > 2*time.Second || r.InstanceRef != f.InstanceRef ||
 		!slices.Contains(r.ControllerWorkers, w.identity) || r.Controller.App != f.App || r.Targets[f.Action].Channel != r.Controller.Channel {
 		return
 	}
-	k := localRouteKey{w.identity, f.Service, f.Action}
+	k := localRouteKey{w.identity, f.InstanceRef, f.Action}
 	lease := &localRoute{route: r, deadline: time.Now().Add(ttl)}
 	p.localRoutes.Store(k, lease)
 	time.AfterFunc(ttl, func() { p.localRoutes.CompareAndDelete(k, lease) })
 }
 
 func (h *Host) tryLocal(ctx context.Context, p *connection, w *worker, f protocol.Frame, sent func()) (protocol.Frame, bool) {
-	if f.Type != "request" || f.Target != "service" || f.ParentCallID != "" || f.ExpectedRevision != "" || f.OperationID != "" {
+	if f.Type != "request" || f.Target != "instance" || f.ParentCallID != "" || f.ExpectedRevision != "" || f.OperationID != "" {
 		return protocol.Frame{}, false
 	}
-	key := localRouteKey{w.identity, f.Service, f.Action}
+	key := localRouteKey{w.identity, f.InstanceRef, f.Action}
 	raw, ok := p.localRoutes.Load(key)
 	if !ok {
 		return protocol.Frame{}, false
@@ -56,9 +56,9 @@ func (h *Host) tryLocal(ctx context.Context, p *connection, w *worker, f protoco
 	}
 	// Preserve the target's idempotency scope from both layers of OIS dispatch.
 	childID := storage.Digest(source.Channel, f.App, "", f.ChildID)
-	idem := storage.Digest("oi.app.idempotency.v1", r.Identity, f.Service, childID)
+	idem := storage.Digest("oi.app.idempotency.v1", r.Identity, f.InstanceRef, childID)
 	request := protocol.Frame{Type: "invoke", App: source.App, Action: source.Action, CallID: protocol.ID("local_"), Input: f.Input,
-		Context: protocol.Context{AccessIdentity: r.Identity, VMCPID: f.Service, IdempotencyKey: idem}}
+		Context: protocol.Context{AccessIdentity: r.Identity, InstanceRef: f.InstanceRef, IdempotencyKey: idem}}
 	if request.Input == nil {
 		request.Input = map[string]any{}
 	}

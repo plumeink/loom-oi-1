@@ -93,7 +93,7 @@ func (s *Server) openShared(ctx context.Context) error {
 		"CREATE TABLE IF NOT EXISTS loom_ois_app_calls(ns TEXT NOT NULL,slot TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(ns,slot))",
 		"CREATE TABLE IF NOT EXISTS loom_ois_deliveries(ns TEXT NOT NULL,event_id TEXT NOT NULL,subscription TEXT NOT NULL,revision TEXT NOT NULL,request_id TEXT NOT NULL,code TEXT NOT NULL,PRIMARY KEY(ns,event_id,subscription,revision))",
 		"CREATE INDEX IF NOT EXISTS loom_ois_subscription_progress ON loom_ois_deliveries(ns,subscription,event_id)",
-		"CREATE TABLE IF NOT EXISTS loom_ois_mcp(ns TEXT NOT NULL,id TEXT NOT NULL,service TEXT NOT NULL,identity TEXT NOT NULL,initialized INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(ns,id))",
+		"CREATE TABLE IF NOT EXISTS loom_ois_mcp(ns TEXT NOT NULL,id TEXT NOT NULL,deployment TEXT NOT NULL,identity TEXT NOT NULL,initialized INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(ns,id))",
 		"CREATE TABLE IF NOT EXISTS loom_ois_mcp_work(ns TEXT NOT NULL,sid TEXT NOT NULL,request_id TEXT NOT NULL,attempt TEXT NOT NULL,cancelled INTEGER NOT NULL DEFAULT 0,expires BIGINT NOT NULL,PRIMARY KEY(ns,sid,request_id))",
 		"CREATE TABLE IF NOT EXISTS loom_ois_event_head(ns TEXT PRIMARY KEY,seq BIGINT NOT NULL)",
 		"CREATE TABLE IF NOT EXISTS loom_ois_replay(ns TEXT NOT NULL,subscription TEXT NOT NULL,after_seq BIGINT NOT NULL,through_seq BIGINT NOT NULL,PRIMARY KEY(ns,subscription))",
@@ -127,7 +127,7 @@ func (s *Server) openShared(ctx context.Context) error {
 }
 
 // saveLocked compares the authoritative revision. A stale administrative
-// writer cannot replace a newer grant, device identity or service definition.
+// writer cannot replace a newer grant, device identity or deployment definition.
 func (s *Server) saveLocked(next persisted) error {
 	return s.saveCatalogLocked(next, nil)
 }

@@ -81,7 +81,7 @@ func New(configPath string) (*Server, error) {
 	s.mux.HandleFunc("/api/v1/exec", s.restExec)
 	s.mux.HandleFunc("GET /api/v1/consumer/events", s.eventStream)
 	s.mux.HandleFunc("/api/v1/", s.admin)
-	s.mux.HandleFunc("/mcp/", s.mcp)
+	s.mux.HandleFunc("/mcp", s.mcp)
 	return s, nil
 }
 
@@ -115,8 +115,8 @@ func (s *Server) Handler() http.Handler {
 		expected := r.Header.Get("Loom-Expected-Instance")
 		wrongInstance := expected != "" && expected != s.state.InstanceID
 		_, pattern := s.mux.Handler(r)
-		dav := pattern == "/api/v1/dav/{service}/{mapping}/{path...}"
-		if !closed && (dav || pattern == registryDownloadPattern || pattern == deviceActionRoute || r.Method == http.MethodPost && (r.URL.Path == "/api/v1/exec" || strings.HasPrefix(r.URL.Path, "/mcp/"))) {
+		dav := pattern == "/api/v1/dav/{instance_ref}/{mapping}/{path...}"
+		if !closed && (dav || pattern == registryDownloadPattern || pattern == deviceActionRoute || r.Method == http.MethodPost && (r.URL.Path == "/api/v1/exec" || r.URL.Path == "/mcp")) {
 			s.httpCalls++
 			defer func() { s.mu.Lock(); s.httpCalls--; s.mu.Unlock() }()
 		}
@@ -133,15 +133,15 @@ func (s *Server) Handler() http.Handler {
 		if strings.HasPrefix(token(r), pairedPrefix) {
 			path := r.URL.Path
 			execution := pattern == "GET /api/v1/executions/{operation}" || pattern == "DELETE /api/v1/executions/{operation}"
-			if !dav && !execution && path != "/api/v1/consumer/services" && path != "/api/v1/consumer/core" && path != "/api/v1/consumer/events" && path != "/api/v1/exec" && !strings.HasPrefix(path, "/mcp/") {
-				writeError(w, http.StatusForbidden, "", protocol.Err("FORBIDDEN", "credential is restricted to Service consumption"))
+			if !dav && !execution && path != "/api/v1/consumer/instances" && path != "/api/v1/consumer/core" && path != "/api/v1/consumer/events" && path != "/api/v1/exec" && path != "/mcp" {
+				writeError(w, http.StatusForbidden, "", protocol.Err("FORBIDDEN", "credential is restricted to instance consumption"))
 				return
 			}
 			if !s.pairingTransport(w, r) {
 				return
 			}
 		}
-		if (s.workspaceCredential(token(r)) || s.managementCredential(token(r))) && (r.URL.Path == "/api/v1/consumer/services" || r.URL.Path == "/api/v1/exec") && !s.pairingTransport(w, r) {
+		if (s.workspaceCredential(token(r)) || s.managementCredential(token(r))) && (r.URL.Path == "/api/v1/consumer/instances" || r.URL.Path == "/api/v1/exec") && !s.pairingTransport(w, r) {
 			return
 		}
 		if closed {
@@ -369,10 +369,10 @@ func (s *Server) catalogActionLocked(src Source) (protocol.ActionInfo, bool) {
 
 func authorizeAccess(id string, access Access, bearer string, secure bool) (string, *protocol.Error) {
 	if access.RequireHTTPS && !secure {
-		return "", protocol.Err("HTTPS_REQUIRED", "this service requires an HTTPS connection")
+		return "", protocol.Err("HTTPS_REQUIRED", "this instance requires an HTTPS connection")
 	}
 	if !matchesEnv(bearer, access.CredentialEnv) {
-		return "", protocol.Err("UNAUTHENTICATED", "valid service credentials are required")
+		return "", protocol.Err("UNAUTHENTICATED", "valid instance credentials are required")
 	}
 	if access.CredentialEnv == "" {
 		return "anonymous:" + id, nil

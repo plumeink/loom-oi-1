@@ -301,7 +301,7 @@ func (h *Host) operatorRegistries(ctx context.Context) map[string]any {
 	if src, err := h.operatorSource(ctx); err == nil {
 		name = src.name
 		registries[name] = src.endpoint
-		automatic[name] = map[string]string{"connection": name, "instance_id": src.instance, "service": src.binding.Service, "publisher": deviceGrantFor(ctx).Publisher}
+		automatic[name] = map[string]string{"connection": name, "instance_id": src.instance, "instance_ref": src.binding.InstanceRef, "publisher": deviceGrantFor(ctx).Publisher}
 	}
 	return map[string]any{"registries": registries, "automatic": automatic, "default": name}
 }
@@ -326,7 +326,7 @@ func operatorResult(out map[string]any) {
 	if instances, ok := out["instances"].([]deviceInstance); ok {
 		rows := []map[string]any{}
 		for _, v := range instances {
-			rows = append(rows, map[string]any{"name": v.Name, "instance_id": v.Name, "package": v.Package, "autostart": v.Desired, "service": v.Service})
+			rows = append(rows, map[string]any{"name": v.Name, "instance_id": v.Name, "package": v.Package, "autostart": v.Desired, "exports": v.Exports})
 		}
 		out["instances"] = rows
 	}

@@ -17,18 +17,20 @@ func TestEmbeddedGoOIC(t *testing.T) {
 	t.Setenv("GO_PEER", "embedded-host-token")
 	t.Setenv("GO_CONSUMER", "embedded-consumer-token")
 	t.Setenv("GO_REDIS", "redis://"+miniredis.RunT(t).Addr())
+	ref := instanceRef("host", "embedded", "bridge", "")
 	d, ca := testOIS(t, `core: {realm: embedded, endpoint: ois, redis_url_env: GO_REDIS}
 channels:
  host:
   expected_host_id: embedded
   credential_env: GO_PEER
   app_consumers:
-   bridge: {credential_env: GO_CONSUMER, services: [echo]}
-services:
- echo:
-  access: {credential_env: GO_CONSUMER}
-  actions: [{name: echo, source: {channel: host, app: bridge, action: echo}}]
-  events: [{name: changed, source: {channel: host, app: bridge, event: changed}}]
+   bridge: {credential_env: GO_CONSUMER, instances: [`+ref+`]}
+instance_grants:
+ - channel: host
+   app: bridge
+   access: {credential_env: GO_CONSUMER}
+   actions: [echo]
+   events: [changed]
 `)
 	res, err := d.server.Client().Get(d.server.URL + "/.well-known/loom-oi")
 	if err != nil {
@@ -56,7 +58,7 @@ services:
 		finished <- s.Serve(ctx, oic.Handlers{
 			Invoke: func(_ context.Context, f oic.Frame) oic.Frame {
 				calls.Add(1)
-				if f.Context.VMCPID != "echo" || f.Context.AccessIdentity == "" || f.Context.ActionRevision != "v1" || f.Action != "echo" {
+				if f.Context.InstanceRef != ref || f.Context.AccessIdentity == "" || f.Context.ActionRevision != "v1" || f.Action != "echo" {
 					return oic.Failure("DENIED", "unexpected caller or operation")
 				}
 				return oic.Result(f.Input)
@@ -85,19 +87,19 @@ services:
 	register([]oic.AppInfo{{App: "bridge", Ready: true, Actions: []oic.ActionInfo{{Name: "echo", Ready: true, Revision: "v1", InputSchema: schema}}, Events: []oic.EventInfo{{Name: "changed", Schema: schema}}}})
 	src := oic.Source{Channel: "host", App: "bridge", Action: "echo"}
 	payload := map[string]any{"value": "accepted"}
-	reply, err := s.Call(ctx, "bridge", "call1", "echo", "echo", src, "", payload)
+	reply, err := s.Call(ctx, "bridge", "call1", ref, "echo", src, "", payload)
 	if err != nil || string(reply.Result) != `{"value":"accepted"}` {
 		t.Fatalf("call: %s %v", reply.Result, err)
 	}
 	drift := src
 	drift.Channel = "other"
-	if _, err = s.Call(ctx, "bridge", "call2", "echo", "echo", drift, "", payload); err == nil {
+	if _, err = s.Call(ctx, "bridge", "call2", ref, "echo", drift, "", payload); err == nil {
 		t.Fatal("accepted source drift")
 	}
 	if _, err = s.Call(ctx, "bridge", "call3", "other", "echo", src, "", payload); err == nil {
-		t.Fatal("accepted ungranted service")
+		t.Fatal("accepted ungranted instance")
 	}
-	sub, err := s.Subscribe(ctx, "bridge", "embedded-worker", "sub1", "echo", "changed", "")
+	sub, err := s.Subscribe(ctx, "bridge", "embedded-worker", "sub1", ref, "changed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +130,7 @@ services:
 	if _, err = s.Publish(ctx, "bridge", "changed", "event2", map[string]any{"value": "missed"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Subscribe(ctx, "bridge", "replacement", "sub2", "echo", "changed", subscription.Cursor); err != nil {
+	if _, err = s.Subscribe(ctx, "bridge", "replacement", "sub2", ref, "changed", subscription.Cursor); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -140,7 +142,7 @@ services:
 		t.Fatal(ctx.Err())
 	}
 	register(nil)
-	if _, err = s.Call(ctx, "bridge", "call4", "echo", "echo", src, "", payload); err == nil {
+	if _, err = s.Call(ctx, "bridge", "call4", ref, "echo", src, "", payload); err == nil {
 		t.Fatal("accepted an inactive app")
 	}
 	if n := calls.Load(); n != 1 {

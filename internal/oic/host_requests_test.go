@@ -103,7 +103,7 @@ func TestDelegatedInstancesAndPublications(t *testing.T) {
 	if _, err := h.LocalManage(context.Background(), "stop_instance", in); err == nil {
 		t.Fatal("delegated instance taken over")
 	}
-	publication := map[string]any{"id": "service", "name": "example", "revision": "1", "members": []any{map[string]any{"name": "hello", "app": "one", "action": "echo"}}}
+	publication := map[string]any{"id": "instance_ref", "name": "example", "revision": "1", "members": []any{map[string]any{"name": "hello", "app": "one", "action": "echo"}}}
 	resultMap(t, request("apply_publication", publication))
 	if pubs := registeredApps(h)["manager"].Publications; len(pubs) != 1 || pubs[0].Members[0].App != "one" {
 		t.Fatal(pubs)
@@ -117,6 +117,18 @@ func TestDelegatedInstancesAndPublications(t *testing.T) {
 	if len(registeredApps(h)["manager"].Publications) != 0 {
 		t.Fatal("orphan publication")
 	}
-	resultMap(t, request("withdraw_publication", map[string]any{"id": "service"}))
+	resultMap(t, request("withdraw_publication", map[string]any{"id": "instance_ref"}))
 	resultMap(t, request("remove_instance", in))
+}
+
+func TestPublicationAckSeparatesInstanceFromProjection(t *testing.T) {
+	app := &loadedApp{publications: map[string]protocol.Publication{"project": {ID: "project"}}}
+	published := map[string]string{"project": "manager", "inst-a": "another"}
+	if app.confirmedInstance("manager", published) {
+		t.Fatal("a project or another instance was mistaken for the manager")
+	}
+	published["inst-b"] = "manager"
+	if !app.confirmedInstance("manager", published) {
+		t.Fatal("missing instance acknowledgment")
+	}
 }

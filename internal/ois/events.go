@@ -21,26 +21,26 @@ type EventSource struct {
 	App     string `json:"app" yaml:"app"`
 	Event   string `json:"event" yaml:"event"`
 }
-type ServiceEvent struct {
+type BoundEvent struct {
 	Name   string      `json:"name" yaml:"name"`
 	Source EventSource `json:"source" yaml:"source"`
 }
 type ActionSubscription struct {
 	Origin *appOrigin `json:"origin,omitempty" yaml:"-"`
 	Source struct {
-		Service string `json:"service" yaml:"service"`
-		Event   string `json:"event" yaml:"event"`
+		InstanceRef string `json:"instance_ref" yaml:"instance_ref"`
+		Event       string `json:"event" yaml:"event"`
 	} `json:"source" yaml:"source"`
 	Target struct {
-		Service string `json:"service" yaml:"service"`
-		Action  string `json:"action" yaml:"action"`
+		InstanceRef string `json:"instance_ref" yaml:"instance_ref"`
+		Action      string `json:"action" yaml:"action"`
 	} `json:"target" yaml:"target"`
 	InputMapping  map[string]string `json:"input_mapping,omitempty" yaml:"input_mapping,omitempty"`
 	CredentialEnv string            `json:"credential_env" yaml:"credential_env"`
 }
 
 func (sub ActionSubscription) valid() bool {
-	if !validID(sub.Source.Service) || !validID(sub.Source.Event) || !validID(sub.Target.Service) || !validID(sub.Target.Action) || sub.CredentialEnv == "" {
+	if !validID(sub.Source.InstanceRef) || !validID(sub.Source.Event) || !validID(sub.Target.InstanceRef) || !validID(sub.Target.Action) || sub.CredentialEnv == "" {
 		return false
 	}
 	for k, v := range sub.InputMapping {
@@ -59,20 +59,20 @@ func (s *Server) bindEventLocked(sub ActionSubscription) (EventSource, Source, s
 	sourceToken := os.Getenv(sub.CredentialEnv)
 	targetToken := sourceToken
 	if sub.Origin != nil {
-		scope, allowed := s.appScopeLocked(*sub.Origin, sub.Source.Service, sub.Target.Service)
-		if !allowed || scope.credentialEnv(sub.Source.Service) != sub.CredentialEnv {
+		scope, allowed := s.appScopeLocked(*sub.Origin, sub.Source.InstanceRef, sub.Target.InstanceRef)
+		if !allowed || scope.credentialEnv(sub.Source.InstanceRef) != sub.CredentialEnv {
 			return source, target, "", false
 		}
-		targetToken = scope.token(sub.Target.Service)
+		targetToken = scope.token(sub.Target.InstanceRef)
 	}
 	if sourceToken == "" || targetToken == "" {
 		return source, target, "", false
 	}
-	from, _, err := s.accessedServiceLocked(sub.Source.Service, sourceToken, true, false)
+	from, _, err := s.authorizedBindingLocked(sub.Source.InstanceRef, sourceToken, true, false)
 	if err != nil {
 		return source, target, "", false
 	}
-	to, _, err := s.accessedServiceLocked(sub.Target.Service, targetToken, true, false)
+	to, _, err := s.authorizedBindingLocked(sub.Target.InstanceRef, targetToken, true, false)
 	if err != nil {
 		return source, target, "", false
 	}
@@ -119,7 +119,7 @@ func (s *Server) queueLocal(ctx context.Context, tx *sql.Tx, job localJob, princ
 }
 
 func (s *Server) subscriptionRevisionLocked(sub ActionSubscription, src EventSource, dst Source) string {
-	data, _ := json.Marshal([]any{sub, src, dst, s.state.Services[sub.Source.Service].Access, s.state.Services[sub.Target.Service].Access, s.state.Channels[src.Channel].ExpectedHostID, s.state.Channels[dst.Channel].ExpectedHostID})
+	data, _ := json.Marshal([]any{sub, src, dst, s.state.Bindings[sub.Source.InstanceRef].Access, s.state.Bindings[sub.Target.InstanceRef].Access, s.state.Channels[src.Channel].ExpectedHostID, s.state.Channels[dst.Channel].ExpectedHostID})
 	return storage.Digest(string(data))
 }
 
@@ -144,8 +144,8 @@ func (s *Server) publishEvent(ctx context.Context, c *connection, channel, host 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	allowed := false
-	for _, service := range s.state.Services {
-		for _, event := range service.Events {
+	for _, binding := range s.state.Bindings {
+		for _, event := range binding.Events {
 			if event.Source == src {
 				allowed = true
 			}
@@ -216,7 +216,7 @@ func (s *Server) publishEvent(ctx context.Context, c *connection, channel, host 
 				}
 			}
 			decision := storage.Digest(id, slug, rev)
-			job.Request = execRequest{Service: sub.Target.Service, Action: sub.Target.Action, ExpectedSource: &target, Arguments: args, IdempotencyKey: decision, ExpectedRevision: s.state.Published[sub.Target.Service].Revision}
+			job.Request = execRequest{InstanceRef: sub.Target.InstanceRef, Action: sub.Target.Action, ExpectedSource: &target, Arguments: args, IdempotencyKey: decision, ExpectedRevision: s.state.Published[sub.Target.InstanceRef].Revision}
 			_, err = s.queueLocal(ctx, tx, job, secretDigest(credential), decision)
 			if err == nil {
 				err = s.stageDelivery(ctx, tx, id, slug, rev, decision, "")
@@ -266,5 +266,5 @@ func (s *Server) executeLocal(ctx context.Context, w storage.Work) (string, outc
 	defer cancel()
 	ctx = context.WithValue(ctx, nativeCommandKey{}, w)
 	req := job.Request
-	return s.invoke(ctx, req.Service, req.Action, req.Arguments, credential, true, "", req.ExpectedSource, nil, req.IdempotencyKey, req.ExpectedRevision)
+	return s.invoke(ctx, req.InstanceRef, req.Action, req.Arguments, credential, true, "", req.ExpectedSource, req.IdempotencyKey, req.ExpectedRevision)
 }

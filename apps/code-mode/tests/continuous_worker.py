@@ -19,7 +19,7 @@ DEVICE = PROGRAM.parent / "computer-use"
 ACTIONS = ("capture_surface", "input_step", "get_input_state", "stop_input")
 DEPS = {
     name: {
-        "service": "device",
+        "instance_ref": "device",
         "action": name,
         "expected_source": {"channel": "host", "app": "computer-use", "action": name},
     }
@@ -138,7 +138,7 @@ class WorkerCase(unittest.TestCase):
             "controller_generation": 123,
             "intent_revision": 1,
             "expires_at_ms": int(time.time() * 1000) + 7000,
-            "service": "device",
+            "instance_ref": "device",
             "surface_id": self.surface,
             "actions": ACTIONS,
             "keys": ["a", "d"],
@@ -171,7 +171,7 @@ class WorkerCase(unittest.TestCase):
             self.lua.send({"type": "result", "call_id": packet["call_id"], "result": {"registered": True}})
             return
         self.assertEqual(packet["type"], "request")
-        self.assertEqual(packet["target"], "service")
+        self.assertEqual(packet["target"], "instance")
         self.assertEqual(packet["operation_id"], self.op)
         name = packet["action"]
         self.assertEqual(packet["expected_source"], DEPS[name]["expected_source"])
@@ -186,7 +186,7 @@ class WorkerCase(unittest.TestCase):
                 "call_id": packet["call_id"],
                 "context": {
                     "access_identity": "device-user",
-                    "vmcp_id": "device",
+                    "instance_ref": "device",
                     "execution_grant": self.grant,
                 },
             }
@@ -206,7 +206,7 @@ class WorkerCase(unittest.TestCase):
                 "call_id": token,
                 "handler": method,
                 "input": args or {"operation_id": self.op},
-                "context": {"access_identity": actor, "vmcp_id": "programs", "execution_grant": self.grant},
+                "context": {"access_identity": actor, "instance_ref": "programs", "execution_grant": self.grant},
             }
         )
         while True:
@@ -509,7 +509,7 @@ class Visual(WorkerCase):
                     },
                     "context": {
                         "access_identity": "device-user",
-                        "vmcp_id": "device",
+                        "instance_ref": "device",
                         "execution_grant": grant,
                     },
                 }

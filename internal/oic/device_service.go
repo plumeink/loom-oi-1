@@ -23,14 +23,14 @@ func (h *Host) approveDeviceService(ctx context.Context, plan *installPlan) erro
 		return errors.New("device publication cannot grant management or workspace access")
 	}
 	actions := pkg.Actions
-	if i.Service != nil {
-		actions = i.Service.Actions
+	if i.Exports != nil {
+		actions = i.Exports.Actions
 	}
 	if len(actions) == 0 {
 		return errors.New("no static actions to publish")
 	}
 	i.DevicePublisher = plan.Registry.Publisher
-	i.Service = &protocol.ServiceDeclaration{Name: protocol.DeviceServiceID(plan.Host, i.Name), Actions: slices.Clone(actions)}
+	i.Exports = &protocol.AppExports{Name: protocol.DeviceInstanceRef(plan.Host, i.Name), Actions: slices.Clone(actions)}
 	i.Revision = hashValue(*i)
 	return nil
 }
@@ -43,18 +43,18 @@ func (a *loadedApp) operatorAllows(profile ConnectionConfig, action string) bool
 	if a.devicePublisher == "" {
 		return true
 	}
-	s := a.spec.definition.Service
+	s := a.spec.definition.Exports
 	return profile.AppManagement != nil && profile.AppManagement.Publisher == a.devicePublisher &&
 		a.deviceOperator == operatorID(profile) && s != nil && (action == "" || slices.Contains(s.Actions, action))
 }
 
 func (i deviceInstance) checkDeviceUpgrade(next devicePackage) error {
 	if next.Registry == nil || next.Registry.Publisher != i.DevicePublisher || next.Registry.Kind != "app" ||
-		next.Name != i.Package || next.Contracts["workspace"] != nil || i.Service == nil {
-		return errors.New("device service source changed")
+		next.Name != i.Package || next.Contracts["workspace"] != nil || i.Exports == nil {
+		return errors.New("device instance source changed")
 	}
-	for _, name := range i.Service.Actions {
-		if !slices.Contains(next.Actions, name) || next.Service != nil && !slices.Contains(next.Service.Actions, name) {
+	for _, name := range i.Exports.Actions {
+		if !slices.Contains(next.Actions, name) || next.Exports != nil && !slices.Contains(next.Exports.Actions, name) {
 			return errors.New("new package does not implement the approved device Service")
 		}
 	}

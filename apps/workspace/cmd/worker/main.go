@@ -356,7 +356,7 @@ func (m *manager) publicationMetadata(d workspace.Definition, path string, membe
 	metadata := map[string]any{
 		"capabilities":     []string{"loom.workspace.v1"},
 		"workspace_id":     d.ID,
-		"manager_service":  m.name,
+		"manager_ref":      m.name,
 		"alias":            d.Alias,
 		"name":             d.Name,
 		"binding_revision": revision,
@@ -441,7 +441,7 @@ func run() error {
 		if slices.Contains(handlers, f.Handler) {
 			value, err = m.app.Call(context.Background(), f)
 		} else {
-			id, _ := strings.CutPrefix(f.Context.VMCPID, m.name+"-")
+			id, _ := strings.CutPrefix(f.Context.InstanceRef, m.name+"-")
 			value, err = m.app.Directory(id, m.revisions[id], f)
 		}
 		if m.setupErr != nil && f.Action == "list_workspaces" && err == nil {

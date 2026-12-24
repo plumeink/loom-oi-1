@@ -60,7 +60,7 @@ func TestNativeExec(t *testing.T) {
 		}
 	}
 	deadline := time.Now().UTC().Add(5 * time.Second)
-	cmd := wire.Envelope{V: 1, Realm: realm, From: "sender", To: "ois", Kind: "command", Type: "oi.invoke", SchemaVersion: 1, MessageID: "first", RequestID: "read", CreatedAt: time.Now().UTC(), Deadline: &deadline, RoutingKey: "channel:windows-local", Payload: json.RawMessage(`{"service":"workbench","action":"windows_exec_command","arguments":{"cmd":"read"},"expected_source":{"channel":"windows-local","app":"powershell","action":"exec_command"}}`)}
+	cmd := wire.Envelope{V: 1, Realm: realm, From: "sender", To: "ois", Kind: "command", Type: "oi.invoke", SchemaVersion: 1, MessageID: "first", RequestID: "read", CreatedAt: time.Now().UTC(), Deadline: &deadline, RoutingKey: "channel:windows-local", Payload: json.RawMessage(`{"instance_ref":"` + testRef("windows-local", "powershell") + `","action":"exec_command","arguments":{"cmd":"read"},"expected_source":{"channel":"windows-local","app":"powershell","action":"exec_command"}}`)}
 	send := func() {
 		t.Helper()
 		if err := in.Send(ctx, cmd); err != nil {
@@ -73,8 +73,8 @@ func TestNativeExec(t *testing.T) {
 	}
 	payload["tools"] = []protocol.ToolDescriptor{{Name: "allowed_tool", Description: "read a file", InputSchema: map[string]any{"type": "object"}}, {Name: "local", InputSchema: map[string]any{"type": "object"}}}
 	payload["local_bindings"] = map[string]localBinding{"local": {Selector: "target", Required: true, Choices: map[string]localBinding{
-		"desktop": {Service: "workbench", Action: "windows_exec_command", Source: Source{Channel: "windows-local", App: "powershell", Action: "exec_command"}},
-		"laptop":  {Service: "workbench", Action: "linux_exec_command", Source: Source{Channel: "linux-151", App: "bash", Action: "exec_command"}},
+		"desktop": {InstanceRef: testRef("windows-local", "powershell"), Action: "exec_command", Source: Source{Channel: "windows-local", App: "powershell", Action: "exec_command"}},
+		"laptop":  {InstanceRef: testRef("linux-151", "bash"), Action: "exec_command", Source: Source{Channel: "linux-151", App: "bash", Action: "exec_command"}},
 	}}}
 	cmd.Payload, _ = json.Marshal(payload)
 	send()
@@ -187,7 +187,7 @@ func TestNativeExec(t *testing.T) {
 		t.Fatalf("duplicate changed reply %s", r.Payload)
 	}
 	cmd.MessageID = "conflict"
-	cmd.Payload = json.RawMessage(`{"service":"workbench","action":"windows_exec_command","arguments":{}}`)
+	cmd.Payload = json.RawMessage(`{"instance_ref":"` + testRef("windows-local", "powershell") + `","action":"exec_command","arguments":{}}`)
 	send()
 	if r := receive(); r.Status != "rejected" {
 		t.Fatalf("conflict %s", r.Payload)
@@ -235,14 +235,14 @@ func TestNativeExec(t *testing.T) {
 }
 
 func TestCallerChoicePreservesOriginalBusinessInput(t *testing.T) {
-	leaf := localBinding{Service: "web", Action: "click", Source: Source{Channel: "desktop", App: "browser", Action: "click"}}
+	leaf := localBinding{InstanceRef: "web", Action: "click", Source: Source{Channel: "desktop", App: "browser", Action: "click"}}
 	selector := localBinding{Selector: "target", Wrapped: true, Choices: map[string]localBinding{"lab/browser": leaf}}
 	if !leaf.valid() || !selector.valid() {
 		t.Fatal("valid binding rejected")
 	}
 	for _, args := range []map[string]any{{"arguments": map[string]any{"target": "link"}}, {"target": "lab/browser", "arguments": map[string]any{"target": "link"}}} {
 		picked, input, ok := selector.selectInput(args)
-		if !ok || picked.Service != "web" || input["target"] != "link" || len(input) != 1 {
+		if !ok || picked.InstanceRef != "web" || input["target"] != "link" || len(input) != 1 {
 			t.Fatalf("lost app input %+v", input)
 		}
 	}
@@ -257,7 +257,7 @@ func TestCallerChoicePreservesOriginalBusinessInput(t *testing.T) {
 
 func TestLocalBindingMixedDestinations(t *testing.T) {
 	b := localBinding{Selector: "target", Required: true, Choices: map[string]localBinding{
-		"near": {Service: "docs", Action: "read", Source: Source{Channel: "local", App: "files", Action: "read"}},
+		"near": {InstanceRef: "docs", Action: "read", Source: Source{Channel: "local", App: "files", Action: "read"}},
 	}, Forward: []string{"far"}}
 	if !b.valid() || !b.forward(map[string]any{"target": "far"}) || b.forward(map[string]any{"target": "near"}) || b.forward(map[string]any{"target": "unknown"}) || b.forward(nil) {
 		t.Fatal("mixed binding must only forward explicitly listed destinations")

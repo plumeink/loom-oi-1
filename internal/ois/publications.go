@@ -15,10 +15,11 @@ import (
 const pairedOnly = "@pairing"
 
 type hostPublication struct {
+	Automatic         bool   `json:"automatic,omitempty"`
 	DeviceApp         bool   `json:"device_app,omitempty"`
 	EnrollmentSubject string `json:"enrollment_subject,omitempty"`
 	// DeclaredID is present only when an authorized manager's local name
-	// differs from its deployment-wide Service ID.
+	// differs from its deployment-wide instance ID.
 	DeclaredID string         `json:"declared_id,omitempty"`
 	Revision   string         `json:"revision,omitempty"`
 	Name       string         `json:"name,omitempty"`
@@ -46,13 +47,13 @@ func (p hostPublication) sameSource(other hostPublication) bool {
 // Only an approved manager's own declaration and its delegated publications
 // may be disambiguated. Name-scoped publish_services grants remain literal.
 // Prefer the persisted assignment even when the original name becomes free.
-func managedServiceID(st persisted, cfg Channel, seen map[string]bool, name string, pub hostPublication) string {
+func managedInstanceRef(st persisted, cfg Channel, seen map[string]bool, name string, pub hostPublication) string {
 	if !slices.Contains(cfg.ManagedApps, pub.App) || pub.Management ||
 		!(name == pub.App && !pub.Aggregate || pub.Aggregate && strings.HasPrefix(name, pub.App+"-")) {
 		return name
 	}
 	if b := st.DeviceEnrollments[pub.Channel].Binding; b != nil && pub.Aggregate && b.DeclaredID == name {
-		return b.Service
+		return b.InstanceRef
 	}
 	for id, previous := range st.Published {
 		if previous.sameSource(pub) && previous.localID(id) == name {
@@ -60,13 +61,13 @@ func managedServiceID(st persisted, cfg Channel, seen map[string]bool, name stri
 		}
 	}
 	free := func(id string) bool {
-		if _, exists := st.Services[id]; exists || seen[id] {
+		if _, exists := st.Bindings[id]; exists || seen[id] {
 			return false
 		}
 		// A temporary withdrawal must not let a second device take the
-		// enrolled Service's public name while the first one is stopped.
+		// enrolled instance's public name while the first one is stopped.
 		for _, enrollment := range st.DeviceEnrollments {
-			if b := enrollment.Binding; b != nil && b.Service == id {
+			if b := enrollment.Binding; b != nil && b.InstanceRef == id {
 				return false
 			}
 		}
@@ -122,35 +123,35 @@ func (s *Server) hostMatchesLocked(id, t string) bool {
 	if want := s.state.HostTokens[id]; want != "" {
 		return t != "" && subtle.ConstantTimeCompare([]byte(secretDigest(t)), []byte(want)) == 1
 	}
-	if cfg.CredentialEnv == "" && (len(cfg.ManagementActions) > 0 || len(cfg.ManagedApps) > 0 || len(cfg.PublishServices) > 0 || len(cfg.AppConsumers) > 0 || len(cfg.DelegateActions) > 0) {
+	if cfg.CredentialEnv == "" && (len(cfg.ManagementActions) > 0 || len(cfg.ManagedApps) > 0 || len(cfg.AppConsumers) > 0 || len(cfg.DelegateActions) > 0) {
 		return false
 	}
 	return matchesEnv(t, cfg.CredentialEnv)
 }
 func withdraw(st *persisted, id string) {
 	delete(st.Published, id)
-	delete(st.Services, id)
+	delete(st.Bindings, id)
 	for digest, g := range st.ConsumerGrants {
-		if _, ok := g.Services[id]; !ok {
+		if _, ok := g.Instances[id]; !ok {
 			continue
 		}
-		delete(g.Services, id)
+		delete(g.Instances, id)
 		delete(g.Subjects, id)
-		if len(g.Services) == 0 && !g.Workspaces && len(g.WorkspaceManagers) == 0 {
+		if len(g.Instances) == 0 && !g.Workspaces && len(g.WorkspaceManagers) == 0 {
 			delete(st.ConsumerGrants, digest)
 		}
 	}
 }
-func publicationFor(channel string, cfg Channel, app protocol.AppInfo) (string, hostPublication, Service) {
+func publicationFor(channel string, cfg Channel, app protocol.AppInfo) (string, hostPublication, instanceBinding) {
 	p := hostPublication{Channel: channel, Host: cfg.ExpectedHostID, App: app.App, Package: app.Package}
-	if app.Service == nil || !app.Service.AutoPublish || !validID(app.Service.Name) || app.Workspace != nil {
-		return "", p, Service{}
+	if app.Exports == nil || !validID(app.Exports.Name) || app.Workspace != nil {
+		return "", p, instanceBinding{}
 	}
-	name := app.Service.Name
-	env := cfg.PublishCredentialEnv
+	name := app.Exports.Name
+	env := ""
 	if app.App == "oic" {
 		if name != "oic" || len(cfg.ManagementActions) == 0 {
-			return "", p, Service{}
+			return "", p, instanceBinding{}
 		}
 		p.Management = true
 		name = "oic-" + cfg.ExpectedHostID
@@ -160,8 +161,8 @@ func publicationFor(channel string, cfg Channel, app protocol.AppInfo) (string, 
 		if managed && cfg.ManagementCredentialEnv != "" {
 			env = cfg.ManagementCredentialEnv
 		}
-		if !managed && !slices.Contains(cfg.PublishServices, name) {
-			return "", p, Service{}
+		if !managed && app.DevicePublisher == "" {
+			return "", p, instanceBinding{}
 		}
 		// Platform capabilities are minted by the server, not by arbitrary
 		// metadata on a package claiming to be a trusted management app.
@@ -170,11 +171,11 @@ func publicationFor(channel string, cfg Channel, app protocol.AppInfo) (string, 
 	if env == "" {
 		env = pairedOnly
 	}
-	svc := Service{Access: Access{CredentialEnv: env}}
+	svc := instanceBinding{Access: Access{CredentialEnv: env}}
 	requested := map[string]bool{}
-	for _, member := range app.Service.Actions {
+	for _, member := range app.Exports.Actions {
 		if requested[member] || !validID(member) {
-			return "", p, Service{}
+			return "", p, instanceBinding{}
 		}
 		requested[member] = true
 	}
@@ -182,10 +183,10 @@ func publicationFor(channel string, cfg Channel, app protocol.AppInfo) (string, 
 		if !requested[a.Name] || (p.Management && !slices.Contains(cfg.ManagementActions, a.Name)) {
 			continue
 		}
-		svc.Actions = append(svc.Actions, ServiceAction{Name: a.Name, Source: Source{Channel: channel, App: app.App, Action: a.Name}})
+		svc.Actions = append(svc.Actions, BoundAction{Name: a.Name, Source: Source{Channel: channel, App: app.App, Action: a.Name}})
 	}
 	if !validID(name) || len(svc.Actions) == 0 {
-		return "", p, Service{}
+		return "", p, instanceBinding{}
 	}
 	return name, p, svc
 }
@@ -222,24 +223,24 @@ func publicationMetadata(m map[string]any, managed bool) map[string]any {
 }
 
 // A composed publication cannot synthesize sources on other channels,
-// bypass the host management Service, or expose a workspace component.
-func aggregatePublication(channel string, cfg Channel, a protocol.AppInfo, p protocol.Publication, apps map[string]protocol.AppInfo) (string, hostPublication, Service) {
+// bypass the host management instance, or expose a workspace component.
+func aggregatePublication(channel string, cfg Channel, a protocol.AppInfo, p protocol.Publication, apps map[string]protocol.AppInfo) (string, hostPublication, instanceBinding) {
 	var h hostPublication
-	var svc Service
+	var svc instanceBinding
 	managed := slices.Contains(cfg.ManagedApps, a.App) && strings.HasPrefix(p.ID, a.App+"-")
-	if !validID(p.ID) || len(p.Members) == 0 || (!managed && !slices.Contains(cfg.PublishServices, p.ID)) || a.App == "oic" || p.Revision == "" {
+	if !validID(p.ID) || len(p.Members) == 0 || p.Metadata["workspace_id"] == nil || !managed || a.App == "oic" || p.Revision == "" {
 		return "", h, svc
 	}
 	seen := map[string]bool{}
 	for _, m := range p.Members {
 		source, ok := apps[m.App]
 		if !ok || m.App == "oic" || source.Workspace != nil || !validID(m.Name) || seen[m.Name] || !slices.ContainsFunc(source.Actions, func(x protocol.ActionInfo) bool { return x.Name == m.Action }) {
-			return "", h, Service{}
+			return "", h, instanceBinding{}
 		}
 		seen[m.Name] = true
-		svc.Actions = append(svc.Actions, ServiceAction{Name: m.Name, Source: Source{Channel: channel, App: m.App, Action: m.Action}})
+		svc.Actions = append(svc.Actions, BoundAction{Name: m.Name, Source: Source{Channel: channel, App: m.App, Action: m.Action}})
 	}
-	svc.Access.CredentialEnv = cfg.PublishCredentialEnv
+	svc.Access.CredentialEnv = cfg.ProjectCredentialEnv
 	if svc.Access.CredentialEnv == "" {
 		svc.Access.CredentialEnv = pairedOnly
 	}
@@ -279,11 +280,11 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 	}
 	seen := map[string]bool{}
 	enrollment, invited := s.state.DeviceEnrollments[channel]
-	consider := func(declared string, p hostPublication, svc Service, app protocol.AppInfo, members []protocol.PublishedMember) string {
+	consider := func(declared string, p hostPublication, svc instanceBinding, app protocol.AppInfo, members []protocol.PublishedMember) string {
 		if declared == "" {
 			return ""
 		}
-		name := managedServiceID(s.state, cfg, seen, declared, p)
+		name := managedInstanceRef(s.state, cfg, seen, declared, p)
 		if name == "" || seen[name] {
 			return ""
 		}
@@ -291,7 +292,7 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 			p.DeclaredID = declared
 		}
 		prev, managed := s.state.Published[name]
-		old, exists := s.state.Services[name]
+		old, exists := s.state.Bindings[name]
 		if exists && (!managed || !prev.sameSource(p) || prev.localID(name) != declared) {
 			return ""
 		}
@@ -312,7 +313,7 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 			}
 		}
 		seen[name] = true
-		edit().Services[name] = svc
+		edit().Bindings[name] = svc
 		next.Published[name] = p
 		return name
 	}
@@ -338,7 +339,7 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 	}
 	for _, a := range apps {
 		if a.DevicePublisher != "" {
-			if id, pub, svc, scope := s.devicePublicationLocked(channel, enrollment, index["oic"], a); id != "" && consider(id, pub, svc, a, nil) != "" && enrollment.Apps[a.App] != scope {
+			if id, pub, svc, scope := s.devicePublicationLocked(channel, enrollment, index["oic"], a); id != "" && consider(id, pub, svc, a, nil) != "" && scope != "" && enrollment.Apps[a.App] != scope {
 				enrollment.Apps = maps.Clone(enrollment.Apps)
 				if enrollment.Apps == nil {
 					enrollment.Apps = map[string]string{}
@@ -349,11 +350,14 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 			continue
 		}
 		id, pub, svc := publicationFor(channel, cfg, a)
+		if a.App != "oic" && !slices.Contains(cfg.ManagedApps, a.App) && a.Workspace == nil && !invited {
+			id, pub, svc = s.instanceFor(channel, cfg, a, index)
+		}
 		manager := consider(id, pub, svc, a, nil)
 		for _, p := range a.Publications {
 			id, pub, svc := aggregatePublication(channel, cfg, a, p, index)
-			if manager != "" && manager != a.App && pub.Metadata["manager_service"] == a.App {
-				pub.Metadata["manager_service"] = manager
+			if manager != "" && manager != a.App && pub.Metadata["manager_ref"] == a.App {
+				pub.Metadata["manager_ref"] = manager
 			}
 			consider(id, pub, svc, a, p.Members)
 		}

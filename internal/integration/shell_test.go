@@ -13,13 +13,8 @@ func TestShellPackage(t *testing.T) {
 	const config = `version: 1
 channels:
   local-workstation: {expected_host_id: local-workstation, credential_env: OI_CHANNEL_TOKEN}
-services:
-  workbench:
-    access: {credential_env: OI_WORKBENCH_TOKEN}
-    publish: {mcp: true}
-    actions:
-      - source: {channel: local-workstation, app: shell, action: exec_command}
-      - source: {channel: local-workstation, app: shell, action: write_stdin}
+instance_grants:
+  - {channel: local-workstation, app: shell, access: {credential_env: OI_WORKBENCH_TOKEN}, actions: [exec_command,write_stdin]}
 `
 	exe, dialect := "bash", "Bash"
 	command := `sleep 0.4; [[ -n "$BASH_VERSION" ]] && printf 'shell-ok'`

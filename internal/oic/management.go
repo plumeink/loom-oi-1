@@ -25,7 +25,7 @@ type ManagementConfig struct {
 	Actions             []string                        `yaml:"actions,omitempty" json:"actions,omitempty"`
 	TrustedPackages     map[string]string               `yaml:"trusted_packages,omitempty" json:"-"`
 	RegistryCredentials map[string]string               `yaml:"registry_credentials,omitempty" json:"-"`
-	RegistryServices    map[string]string               `yaml:"registry_services,omitempty" json:"-"`
+	RegistryInstances   map[string]string               `yaml:"registry_instances,omitempty" json:"-"`
 	Registries          map[string]string               `yaml:"registries,omitempty" json:"-"`
 }
 
@@ -49,17 +49,17 @@ func newDeviceState() deviceState {
 		Packages: map[string]devicePackage{}, Plans: map[string]installPlan{}, Instances: map[string]deviceInstance{}, Completed: map[string]string{}, Bundles: map[string][]string{}}
 }
 
-func validatePublication(s *protocol.ServiceDeclaration, actions map[string]ActionDefinition) error {
+func validatePublication(s *protocol.AppExports, actions map[string]ActionDefinition) error {
 	if s == nil {
 		return nil
 	}
-	if !projectID.MatchString(s.Name) || len(s.Actions) == 0 || s.AutoPublish {
-		return errors.New("service needs a name and local actions; auto_publish is reserved for builtins")
+	if len(s.Actions) == 0 {
+		return errors.New("exports must list local actions")
 	}
 	seen := map[string]bool{}
 	for _, k := range s.Actions {
 		if _, ok := actions[k]; !ok || seen[k] {
-			return fmt.Errorf("unknown or duplicate service action %q", k)
+			return fmt.Errorf("unknown or duplicate export %q", k)
 		}
 		seen[k] = true
 	}
@@ -80,9 +80,9 @@ func managementActions() map[string]ActionDefinition {
 			switch k {
 			case "limit":
 				typ = "integer"
-			case "dry_run", "restart", "publish":
+			case "dry_run", "restart":
 				typ = "boolean"
-			case "instance", "inputs", "service", "patch", "config":
+			case "instance", "inputs", "patch", "config":
 				typ = "object"
 			}
 			props[k] = map[string]any{"type": typ}
@@ -94,7 +94,7 @@ func managementActions() map[string]ActionDefinition {
 	add("update_config", "Update permitted preferences at a known revision.", "patch expected_revision")
 	add("list_apps", "List installed packages and versions.", "")
 	add("inspect_app", "Inspect package origin, actions and instance references.", "name")
-	add("plan_install", "Preview a trusted package or bundle. Optional instance: {name,config}; service: {name,actions}. An enrolled operator can request publish=true for a standalone instance. No worker is started.", "source sha256? version? inputs? instance? service? publish?")
+	add("plan_install", "Preview an App or Bundle installation. Specify instance: {name,config} to start an App. Check the returned exports before confirming device access.", "source sha256? version? inputs? instance?")
 	add("install_app", "Commit the exact approved plan, including requested startup and publication.", "plan_id")
 	add("upgrade_app", "Verify a package or bundle upgrade. Set dry_run=true to preview affected instances without stopping them. With a local lifecycle grant, set restart=true to restart affected instances with the reviewed sha256.", "name source? version? sha256? dry_run? restart?")
 	add("uninstall_app", "Remove a package after checking all references.", "name")
@@ -132,7 +132,7 @@ func (h *Host) openDevice() error {
 
 func (h *Host) setupManagement(c Config) error {
 	allowed := managementActions()
-	d := AppDefinition{Version: 1, Actions: map[string]ActionDefinition{}, Service: &protocol.ServiceDeclaration{Name: "oic", AutoPublish: true}}
+	d := AppDefinition{Version: 1, Actions: map[string]ActionDefinition{}, Exports: &protocol.AppExports{Name: "oic"}}
 	d.App.Code = "oic"
 	for _, p := range c.profiles() {
 		seen := map[string]bool{}
@@ -144,7 +144,7 @@ func (h *Host) setupManagement(c Config) error {
 			seen[name] = true
 			if _, present := d.Actions[name]; !present {
 				d.Actions[name] = a
-				d.Service.Actions = append(d.Service.Actions, name)
+				d.Exports.Actions = append(d.Exports.Actions, name)
 			}
 		}
 	}
@@ -152,8 +152,8 @@ func (h *Host) setupManagement(c Config) error {
 		delete(h.apps, "oic")
 		return nil
 	}
-	slices.Sort(d.Service.Actions)
-	if current := h.apps["oic"]; current != nil && current.management && slices.Equal(current.spec.definition.Service.Actions, d.Service.Actions) {
+	slices.Sort(d.Exports.Actions)
+	if current := h.apps["oic"]; current != nil && current.management && slices.Equal(current.spec.definition.Exports.Actions, d.Exports.Actions) {
 		return nil
 	}
 	h.apps["oic"] = &loadedApp{management: true, spec: &appSpec{definition: d, path: "builtin:oic"}}
@@ -226,10 +226,10 @@ func (h *Host) invokeManagement(ctx context.Context, f protocol.Frame, input map
 	}
 	web := strings.HasPrefix(id, "device:")
 	if !ok || id == "" || !p.allows("oic", f.Action) ||
-		((web || p.AppManagement != nil) && (origin(ctx) == nil || !p.operator(id, f.Context.VMCPID))) {
+		((web || p.AppManagement != nil) && (origin(ctx) == nil || !p.operator(id, f.Context.InstanceRef))) {
 		return workerError(f.CallID, "ACCESS_DENIED", "separate OIC management authorization required")
 	}
-	result, err := h.manage(ctx, hashValue([]string{p.key(), p.ChannelID, f.Context.VMCPID, id}), f.Action, input)
+	result, err := h.manage(ctx, hashValue([]string{p.key(), p.ChannelID, f.Context.InstanceRef, id}), f.Action, input)
 	if err != nil {
 		var pe *protocol.Error
 		if errors.As(err, &pe) {
@@ -255,7 +255,7 @@ func (h *Host) invokeManagement(ctx context.Context, f protocol.Frame, input map
 					a := h.apps[name]
 					registered := a != nil && snap.app == a && snap.ack == a.publication
 					v["registered"] = registered
-					v["published"] = registered && a.spec.definition.Service != nil && peer.published[a.spec.definition.Service.Name] == name
+					v["published"] = registered && a.confirmedInstance(name, peer.published)
 				}
 			}
 			report(obj)

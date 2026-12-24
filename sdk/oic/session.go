@@ -198,7 +198,7 @@ func (s *Session) Call(ctx context.Context, app, requestID, service, action stri
 	if requestID == "" || source.Channel == "" || source.App == "" || source.Action == "" {
 		return Frame{}, errors.New("stable request id and fixed source required")
 	}
-	return s.Request(ctx, Frame{Type: "request", Target: "service", App: app, Service: service, Action: action, Input: input, ExpectedSource: &source, ExpectedRevision: revision, ChildID: requestID})
+	return s.Request(ctx, Frame{Type: "request", Target: "instance", App: app, InstanceRef: service, Action: action, Input: input, ExpectedSource: &source, ExpectedRevision: revision, ChildID: requestID})
 }
 
 // Publish submits a fact with a producer-assigned identity.
@@ -215,7 +215,7 @@ func (s *Session) Subscribe(ctx context.Context, app, worker, id, service, event
 	if worker == "" || id == "" {
 		return Frame{}, errors.New("worker and subscription request id required")
 	}
-	return s.Request(ctx, Frame{Type: "subscribe", App: app, WorkerID: worker, ChildID: id, Service: service, Event: event, Cursor: cursor})
+	return s.Request(ctx, Frame{Type: "subscribe", App: app, WorkerID: worker, ChildID: id, InstanceRef: service, Event: event, Cursor: cursor})
 }
 
 // Unsubscribe uses the opaque subscription_id returned by Subscribe.
@@ -227,7 +227,7 @@ func (s *Session) accept(f Frame) (string, *Error) {
 	if f.Type == "event" {
 		return FormatJSON, nil
 	}
-	if f.Context.AccessIdentity == "" || f.Context.VMCPID == "" {
+	if f.Context.AccessIdentity == "" || f.Context.InstanceRef == "" {
 		return "", protocol.Err("ACCESS_DENIED", "missing caller identity")
 	}
 	s.mu.Lock()

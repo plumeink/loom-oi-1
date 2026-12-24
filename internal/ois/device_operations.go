@@ -2,6 +2,7 @@ package ois
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -17,7 +18,7 @@ const (
 )
 
 // This is a private operator scope. The OIC App remains unpublished for
-// enrolled channels. Neither the workspace grant nor Service discovery
+// enrolled channels. Neither the workspace grant nor instance discovery
 // gives an agent the ability to install software.
 var operatorFields = map[string][]string{
 	"get_host":        {},
@@ -25,7 +26,7 @@ var operatorFields = map[string][]string{
 	"list_instances":  {"package"},
 	"list_registries": {},
 	"search_packages": {"keyword", "limit", "cursor"},
-	"plan_install":    {"source", "version", "sha256", "inputs", "instance", "publish"},
+	"plan_install":    {"source", "version", "sha256", "inputs", "instance", "grant"},
 	"install_app":     {"plan_id"},
 	"upgrade_app":     {"name", "version", "sha256", "dry_run", "restart"},
 	"uninstall_app":   {"name"},
@@ -47,13 +48,13 @@ func deviceArgumentsAllowed(action string, args map[string]any) bool {
 		}
 	}
 	if action == "plan_install" {
-		source, _ := args["source"].(string)
-		parts := strings.Split(source, "/")
-		if v, ok := args["publish"]; ok {
-			if _, ok := v.(bool); !ok || v == true && (args["instance"] == nil || parts[0] != "app") {
+		if value, ok := args["grant"]; ok {
+			if _, boolean := value.(bool); !boolean || args["instance"] == nil {
 				return false
 			}
 		}
+		source, _ := args["source"].(string)
+		parts := strings.Split(source, "/")
 		return len(parts) == 3 && (parts[0] == "app" || parts[0] == "bundle") && validID(parts[1]) && validID(parts[2])
 	}
 	return true
@@ -80,7 +81,7 @@ func (s *Server) enrolledHostLocked(channel, recipient string) (enrolledHost, bo
 	snap := s.snapshots[channel]
 	row := enrolledHost{Host: channel, Channel: channel, Name: snap.Host.Name, Platform: snap.Host.OS, Arch: snap.Host.Arch, Actions: []string{}}
 	if d.Binding != nil {
-		if p := s.state.Published[d.Binding.Service]; p.Channel == channel && p.EnrollmentSubject == recipient && p.Name != "" {
+		if p := s.state.Published[d.Binding.InstanceRef]; p.Channel == channel && p.EnrollmentSubject == recipient && p.Name != "" {
 			row.Name = p.Name
 		}
 	}
@@ -100,11 +101,11 @@ func (s *Server) enrolledHostLocked(channel, recipient string) (enrolledHost, bo
 		return row, true
 	}
 	for _, app := range snap.Apps {
-		if app.App != "oic" || !app.Ready || app.Service == nil || app.Service.Name != "oic" || !app.Service.AutoPublish {
+		if app.App != "oic" || !app.Ready || app.Exports == nil || app.Exports.Name != "oic" {
 			continue
 		}
 		for _, a := range app.Actions {
-			if _, allowed := operatorFields[a.Name]; allowed && a.Ready && slices.Contains(app.Service.Actions, a.Name) {
+			if _, allowed := operatorFields[a.Name]; allowed && a.Ready && slices.Contains(app.Exports.Actions, a.Name) {
 				row.Actions = append(row.Actions, a.Name)
 			}
 		}
@@ -177,7 +178,7 @@ func matchesIssuerDigest(cfg *DeviceInviteConfig, digest string) bool {
 }
 
 // Dispatch exclusively to the authenticated built-in App for this recipient.
-// Keep this out of execRequest's externally selectable Service namespace.
+// Keep this out of execRequest's externally selectable instance namespace.
 // The local transport and the Core ownership relay are shared with exec.
 func (s *Server) invokeDevice(ctx context.Context, recipient string, src Source, arguments map[string]any, issuer string) (string, outcome) {
 	if src.App != "oic" || !deviceArgumentsAllowed(src.Action, arguments) {
@@ -198,13 +199,13 @@ func (s *Server) invokeDevice(ctx context.Context, recipient string, src Source,
 	if !slices.Contains(row.Actions, src.Action) {
 		return reject("FORBIDDEN", "device owner has not enabled this action")
 	}
-	service := "oic-" + src.Channel
+	instance := "oic-" + src.Channel
 	c := s.live[src.Channel]
 	if c == nil {
 		if _, relayed := ctx.Value(nativeCommandKey{}).(storage.Work); relayed || issuer == "" || s.native == nil {
 			return reject("OWNERSHIP_CHANGED", "device changed owner")
 		}
-		req := execRequest{Service: service, Action: src.Action, Arguments: arguments, ExpectedSource: &src}
+		req := execRequest{InstanceRef: instance, Action: src.Action, Arguments: arguments, ExpectedSource: &src}
 		scope := relayScope{Host: src.Channel, DeviceRecipient: recipient}
 		s.mu.Unlock()
 		return s.relay(ctx, req, scope, issuer)
@@ -225,19 +226,24 @@ func (s *Server) invokeDevice(ctx context.Context, recipient string, src Source,
 			arguments = map[string]any{"plan_id": raw}
 		}
 	}
-	frame := protocol.Frame{Type: "invoke", CallID: id, App: src.App, Action: src.Action, Input: arguments,
-		Context: protocol.Context{AccessIdentity: "oic-manager:device:" + src.Channel, VMCPID: service, ActionRevision: action.Revision}}
+	// The issuer approves consumption separately. The Host only receives
+	// installation parameters and cannot add a grant to its own preview.
+	grant := arguments["grant"] == true
+	input := maps.Clone(arguments)
+	delete(input, "grant")
+	frame := protocol.Frame{Type: "invoke", CallID: id, App: src.App, Action: src.Action, Input: input,
+		Context: protocol.Context{AccessIdentity: "oic-manager:device:" + src.Channel, InstanceRef: instance, ActionRevision: action.Revision}}
 	s.pending[id] = p
 	s.mu.Unlock()
 	call, result := s.deliverPending(ctx, p, frame)
 	if result.err == nil {
 		switch {
-		case src.Action == "plan_install" && arguments["publish"] == true:
+		case src.Action == "plan_install" && grant:
 			result = s.sealDevicePlan(src.Channel, recipient, arguments, result)
 		case src.Action == "remove_instance":
 			instance, _ := arguments["instance_id"].(string)
-			if err := s.forgetDeviceService(src.Channel, recipient, instance); err != nil {
-				return call, outcome{err: protocol.Err("CALL_RESULT_UNKNOWN", "device service withdrawal could not be confirmed")}
+			if err := s.forgetDeviceInstance(src.Channel, recipient, instance); err != nil {
+				return call, outcome{err: protocol.Err("CALL_RESULT_UNKNOWN", "device instance withdrawal could not be confirmed")}
 			}
 		}
 	}

@@ -33,9 +33,9 @@ type rootConfig struct {
 	Path    string `json:"path"`
 }
 type readerGrant struct {
-	Service  string    `json:"service"`
-	Identity string    `json:"identity"`
-	Roots    *[]string `json:"root_ids"`
+	InstanceRef string    `json:"instance_ref"`
+	Identity    string    `json:"identity"`
+	Roots       *[]string `json:"root_ids"`
 }
 type library struct {
 	bases     map[string]string
@@ -97,8 +97,8 @@ func configure(raw json.RawMessage) (*library, error) {
 		return nil, err
 	}
 	for _, r := range cfg.Readers {
-		key := caller{r.Service, r.Identity}
-		if !tag.MatchString(r.Service) || r.Identity == "" {
+		key := caller{r.InstanceRef, r.Identity}
+		if !tag.MatchString(r.InstanceRef) || r.Identity == "" {
 			return nil, fmt.Errorf("invalid allowed caller")
 		}
 		if _, exists := lib.readers[key]; exists {
@@ -262,7 +262,7 @@ func (l *library) entries(ctx context.Context, r rootConfig, after string, limit
 }
 func (l *library) seal(c caller, purpose, product, ref string) string {
 	mac := hmac.New(sha256.New, l.cursorKey)
-	fmt.Fprintf(mac, "%s\x00%s\x00%s\x00%s\x00%s", purpose, c.Service, c.Identity, product, ref)
+	fmt.Fprintf(mac, "%s\x00%s\x00%s\x00%s\x00%s", purpose, c.InstanceRef, c.Identity, product, ref)
 	return base64.RawURLEncoding.EncodeToString([]byte(ref)) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 func (l *library) unseal(c caller, purpose, product, token string) (string, bool) {
@@ -468,20 +468,20 @@ func (l *library) grant(c caller) (readerGrant, bool) {
 		return r, ok
 	}
 	root, identity, ok := strings.Cut(scope, ":")
-	if !l.managed || !ok || !rootDigest.MatchString(root) || !tag.MatchString(c.Service) {
+	if !l.managed || !ok || !rootDigest.MatchString(root) || !tag.MatchString(c.InstanceRef) {
 		return readerGrant{}, false
 	}
 	// OIS supplies the authenticated caller and OIC verifies the root before
-	// dispatch. Never grant anonymous users by Service name.
+	// dispatch. Never grant anonymous users by InstanceRef name.
 	fields := strings.SplitN(identity, ":", 3)
 	if len(fields) != 3 || fields[1] == "" || fields[2] == "" ||
-		!((fields[0] == "consumer" && fields[1] == c.Service) || (fields[0] == "paired" && fields[2] == c.Service)) {
+		!((fields[0] == "consumer" && fields[1] == c.InstanceRef) || (fields[0] == "paired" && fields[2] == c.InstanceRef)) {
 		return readerGrant{}, false
 	}
-	if grant, exists := l.readers[caller{c.Service, identity}]; exists {
+	if grant, exists := l.readers[caller{c.InstanceRef, identity}]; exists {
 		return grant, true
 	}
-	return readerGrant{Service: c.Service, Identity: identity}, true
+	return readerGrant{InstanceRef: c.InstanceRef, Identity: identity}, true
 }
 
 func (l *library) call(ctx context.Context, c caller, action string, raw json.RawMessage) (any, error) {

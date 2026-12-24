@@ -34,15 +34,15 @@ type ToolDescriptor struct {
 // Subject is added by the authorizing server, never decoded from tool input.
 // Issuer includes the deployment. The principal is independent of the subject.
 type Subject struct {
-	Host      string   `json:"host"`
-	Issuer    string   `json:"issuer"`
-	Namespace string   `json:"namespace"`
-	Kind      string   `json:"kind"`
-	ID        string   `json:"id"`
-	Principal string   `json:"principal"`
-	Service   string   `json:"service"`
-	Actions   []string `json:"actions"`
-	Expires   int64    `json:"expires_at_ms"`
+	Host        string   `json:"host"`
+	Issuer      string   `json:"issuer"`
+	Namespace   string   `json:"namespace"`
+	Kind        string   `json:"kind"`
+	ID          string   `json:"id"`
+	Principal   string   `json:"principal"`
+	InstanceRef string   `json:"instance_ref"`
+	Actions     []string `json:"actions"`
+	Expires     int64    `json:"expires_at_ms"`
 }
 
 type Context struct {
@@ -54,8 +54,10 @@ type Context struct {
 	BindingRevision string             `json:"binding_revision,omitempty"`
 	ActionRevision  string             `json:"action_revision,omitempty"`
 	AccessIdentity  string             `json:"access_identity"`
-	VMCPID          string             `json:"vmcp_id"`
-	IdempotencyKey  string             `json:"idempotency_key,omitempty"`
+	// V1 worker ABI field. The value is the selected instance reference.
+	// There is no separate virtual endpoint, fallback or second field.
+	InstanceRef    string `json:"instance_ref"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
 type HostInfo struct {
@@ -88,43 +90,43 @@ type WorkspaceRole struct {
 	LegacyProject string `json:"legacy_project,omitempty"`
 }
 
-type ServiceDeclaration struct {
-	Name        string   `json:"name" yaml:"name"`
-	Actions     []string `json:"actions" yaml:"actions"`
-	AutoPublish bool     `json:"auto_publish" yaml:"auto_publish"`
+type AppExports struct {
+	Name    string   `json:"instance_ref,omitempty" yaml:"-"`
+	Actions []string `json:"actions" yaml:"actions"`
 }
 
-// A device instance cannot pick or shadow a deployment-wide Service ID.
-func DeviceServiceID(host, instance string) string {
+// A device instance cannot pick or shadow a deployment-wide instance reference.
+func DeviceInstanceRef(host, instance string) string {
 	h := sha256.Sum256([]byte(host + "\x00" + instance))
 	return "device-" + instance[:min(len(instance), 32)] + "-" + hex.EncodeToString(h[:10])
 }
 
 type AppInfo struct {
+	ProjectBound    bool   `json:"project_bound,omitempty"`
 	DevicePublisher string `json:"device_publisher,omitempty"`
 	DeviceRevision  string `json:"device_revision,omitempty"`
 	// Process hosts send the complete live set (including []). Embedded
 	// clients without process workers may omit it and manage logical IDs.
-	WorkerIDs    []string            `json:"worker_ids,omitzero"`
-	Publications []Publication       `json:"publications,omitempty"`
-	Metadata     map[string]any      `json:"metadata,omitempty"`
-	Service      *ServiceDeclaration `json:"service,omitempty"`
-	Events       []EventInfo         `json:"events,omitempty"`
-	App          string              `json:"app"`
-	Package      string              `json:"package,omitempty"`
-	Ready        bool                `json:"ready"`
-	Actions      []ActionInfo        `json:"actions"`
-	Workspace    *WorkspaceRole      `json:"workspace,omitempty"`
+	WorkerIDs    []string       `json:"worker_ids,omitzero"`
+	Publications []Publication  `json:"publications,omitempty"`
+	Metadata     map[string]any `json:"metadata,omitempty"`
+	Exports      *AppExports    `json:"exports,omitempty"`
+	Events       []EventInfo    `json:"events,omitempty"`
+	App          string         `json:"app"`
+	Package      string         `json:"package,omitempty"`
+	Ready        bool           `json:"ready"`
+	Actions      []ActionInfo   `json:"actions"`
+	Workspace    *WorkspaceRole `json:"workspace,omitempty"`
 }
 
 // DeviceBindingRevision pins both the installed artifact and the reviewed
 // actions without changing across reconnects, worker IDs or readiness updates.
 func (a AppInfo) DeviceBindingRevision() string {
-	if a.Service == nil || a.DevicePublisher == "" || a.DeviceRevision == "" {
+	if a.Exports == nil || a.DevicePublisher == "" || a.DeviceRevision == "" {
 		return ""
 	}
-	actions := make(map[string]string, len(a.Service.Actions))
-	for _, name := range a.Service.Actions {
+	actions := make(map[string]string, len(a.Exports.Actions))
+	for _, name := range a.Exports.Actions {
 		actions[name] = ""
 	}
 	for _, action := range a.Actions {
@@ -132,7 +134,7 @@ func (a AppInfo) DeviceBindingRevision() string {
 			actions[action.Name] = action.Revision
 		}
 	}
-	payload, _ := json.Marshal([]any{"device-binding/v1", a.App, a.Package, a.DevicePublisher, a.DeviceRevision, a.Service.Name, actions})
+	payload, _ := json.Marshal([]any{"device-binding/v1", a.App, a.Package, a.DevicePublisher, a.DeviceRevision, a.Exports.Name, actions})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
 }
@@ -180,7 +182,7 @@ type Frame struct {
 	ChildID              string            `json:"child_id,omitempty"`
 	ParentCallID         string            `json:"parent_call_id,omitempty"`
 	Target               string            `json:"target,omitempty"`
-	Service              string            `json:"service,omitempty"`
+	InstanceRef          string            `json:"instance_ref,omitempty"`
 	Actions              []ActionInfo      `json:"actions,omitempty"`
 	ExpectedSource       *Source           `json:"expected_source,omitempty"`
 	Event                string            `json:"event,omitempty"`

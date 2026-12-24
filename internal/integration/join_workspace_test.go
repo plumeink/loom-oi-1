@@ -138,7 +138,7 @@ func TestJoinWorkspaceCLI(t *testing.T) {
 				}
 				call := func(name string, args map[string]any) map[string]any {
 					t.Helper()
-					v := d.post("/api/v1/exec", token, map[string]any{"service": svc, "action": name, "arguments": args, "expected_source": actions[name], "expected_revision": row["revision"]})
+					v := d.post("/api/v1/exec", token, map[string]any{"instance_ref": svc, "action": name, "arguments": args, "expected_source": actions[name], "expected_revision": row["revision"]})
 					result, ok := v["result"].(map[string]any)
 					if !ok {
 						t.Fatalf("%s failed: %v", name, v["error"])

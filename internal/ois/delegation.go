@@ -15,24 +15,24 @@ import (
 // Only an authenticated program parent may nominate local bindings. Never
 // forward the binding table or its principal to the device running the code.
 type localBinding struct {
-	Service  string                  `json:"service"`
-	Action   string                  `json:"action"`
-	Source   Source                  `json:"expected_source"`
-	Selector string                  `json:"selector,omitempty"`
-	Required bool                    `json:"required,omitempty"`
-	Wrapped  bool                    `json:"wrapped,omitempty"`
-	Forward  []string                `json:"forward,omitempty"`
-	Choices  map[string]localBinding `json:"choices,omitempty"`
-	Revision string                  `json:"expected_revision,omitempty"`
+	InstanceRef string                  `json:"instance_ref"`
+	Action      string                  `json:"action"`
+	Source      Source                  `json:"expected_source"`
+	Selector    string                  `json:"selector,omitempty"`
+	Required    bool                    `json:"required,omitempty"`
+	Wrapped     bool                    `json:"wrapped,omitempty"`
+	Forward     []string                `json:"forward,omitempty"`
+	Choices     map[string]localBinding `json:"choices,omitempty"`
+	Revision    string                  `json:"expected_revision,omitempty"`
 }
 
 // A caller can pre-bind a finite choice of destinations. Labels are opaque to
-// OIS. No service, source or revision ever comes from the program arguments.
+// OIS. No instance, source or revision ever comes from the program arguments.
 func (b localBinding) valid() bool {
 	if b.Selector == "" {
-		return len(b.Forward) == 0 && len(b.Choices) == 0 && !b.Required && !b.Wrapped && validID(b.Service) && validID(b.Action) && b.Source.Channel != "" && b.Source.App != "" && b.Source.Action != ""
+		return len(b.Forward) == 0 && len(b.Choices) == 0 && !b.Required && !b.Wrapped && validID(b.InstanceRef) && validID(b.Action) && b.Source.Channel != "" && b.Source.App != "" && b.Source.Action != ""
 	}
-	if b.Service != "" || b.Action != "" || b.Source != (Source{}) || b.Revision != "" || len(b.Choices) == 0 || (len(b.Choices)+len(b.Forward) > 1 && !b.Required) {
+	if b.InstanceRef != "" || b.Action != "" || b.Source != (Source{}) || b.Revision != "" || len(b.Choices) == 0 || (len(b.Choices)+len(b.Forward) > 1 && !b.Required) {
 		return false
 	}
 	seen := make(map[string]bool, len(b.Forward))
@@ -125,11 +125,11 @@ func (s *Server) localMemberLocked(id string, src Source) bool {
 		(role != nil && (role.Role == "manager" || role.Role == "member" || role.WorkspaceID != "")) {
 		return false
 	}
-	for service, publication := range s.state.Published {
+	for instance, publication := range s.state.Published {
 		if !publication.Aggregate {
 			continue
 		}
-		for _, member := range s.state.Services[service].Actions {
+		for _, member := range s.state.Bindings[instance].Actions {
 			if member.Source == src {
 				return false
 			}
@@ -178,7 +178,7 @@ func (d *localDirectory) invoke(ctx context.Context, s *Server, parent *nativePa
 	defer stop()
 	ctx = context.WithValue(ctx, localMemberKey{}, true)
 	stable := storage.Digest(parent.peer, parent.request, f.ChildID)
-	id, res := s.invoke(ctx, binding.Service, binding.Action, args, bearer, true, "", &binding.Source, nil, stable, binding.Revision)
+	id, res := s.invoke(ctx, binding.InstanceRef, binding.Action, args, bearer, true, "", &binding.Source, stable, binding.Revision)
 	data, _ := json.Marshal(res.mcpBody(id))
 	status := "succeeded"
 	if res.err != nil {

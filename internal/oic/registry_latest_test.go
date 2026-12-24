@@ -69,7 +69,7 @@ func TestLatestRegistryRelease(t *testing.T) {
 		h := &Host{device: newDeviceState()}
 		h.device.Registries["store"] = server.URL
 		h.device.RegistryIDs["store"] = "test"
-		h.device.RegistryBindings["store"] = registryBinding{Service: "registry", Sources: map[string]protocol.Source{
+		h.device.RegistryBindings["store"] = registryBinding{InstanceRef: "registry", Sources: map[string]protocol.Source{
 			"resolve_package": {Channel: "store", App: "registry", Action: "resolve_package"},
 			"search_packages": {Channel: "store", App: "registry", Action: "search_packages"},
 		}}
@@ -102,4 +102,46 @@ func TestLatestRegistryRelease(t *testing.T) {
 	check("demo", "latest", "changed")
 	first, second = []any{deprecated}, []any{}
 	check("demo", "latest", "no non-deprecated")
+}
+
+func TestRegistryDiscoverySelectsOneConcreteInstance(t *testing.T) {
+	type row = map[string]any
+	candidate := func(id string) row {
+		var actions []row
+		for _, name := range []string{"resolve_package", "search_packages"} {
+			actions = append(actions, row{"name": name, "source": protocol.Source{Channel: id, App: "market", Action: name}})
+		}
+		return row{"id": id, "package": "registry", "actions": actions}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/consumer/instances" || r.Header.Get("Loom-Expected-Instance") != "fixture" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		result := row{"instance_id": "fixture", "instances": []row{candidate("inst-b")}}
+		if r.URL.Query().Get("cursor") == "" {
+			unrelated := candidate("registry")
+			unrelated["package"] = "demo"
+			result["instances"] = []row{unrelated, candidate("inst-a")}
+			result["next_cursor"] = "page2"
+		}
+		_ = json.NewEncoder(w).Encode(result)
+	}))
+	defer server.Close()
+	h := &Host{}
+	if _, err := h.discoverRegistry(t.Context(), "main", server.URL, "fixture"); err == nil || !strings.Contains(err.Error(), "multiple Registry") {
+		t.Fatal("ambiguous discovery", err)
+	}
+	h.config.Management.RegistryInstances = map[string]string{"main": "inst-b"}
+	binding, err := h.discoverRegistry(t.Context(), "main", server.URL, "fixture")
+	if err != nil || binding.InstanceRef != "inst-b" || binding.Sources["resolve_package"].Channel != "inst-b" {
+		t.Fatal(binding, err)
+	}
+	h.config.Management.RegistryInstances["main"] = "inst-c"
+	if h.registryRefAllowed("main", binding.InstanceRef) {
+		t.Fatal("accepted a stale binding after pin changed")
+	}
+	if _, err := h.discoverRegistry(t.Context(), "main", server.URL, "fixture"); err == nil {
+		t.Fatal("missing pin must not select another instance")
+	}
 }

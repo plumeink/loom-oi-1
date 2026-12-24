@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -16,11 +17,11 @@ import (
 // An MCP session identifies a protocol conversation, not an operating-system
 // shell. Execution sessions belong to the selected application.
 type mcpSession struct {
-	service, identity string
-	mu                sync.Mutex
-	initialized       bool
-	closed            bool
-	requests          map[string]context.CancelFunc
+	deployment, identity string
+	mu                   sync.Mutex
+	initialized          bool
+	closed               bool
+	requests             map[string]context.CancelFunc
 }
 
 type rpcRequest struct {
@@ -81,14 +82,75 @@ func acceptsMCP(header string) bool {
 	return jsonOK && streamOK
 }
 
-func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
-	serviceID := strings.TrimPrefix(r.URL.Path, "/mcp/")
-	if !validID(serviceID) {
-		http.NotFound(w, r)
-		return
+// The public MCP session is bound to one authenticated principal. Each
+// request resolves a fresh view, so a revocation never waits for a refresh.
+type mcpBinding struct {
+	ref, identity, revision string
+	member                  BoundAction
+}
+
+func (s *Server) mcpCatalogLocked(bearer string, secure bool) (map[string]mcpBinding, *protocol.Error) {
+	out := map[string]mcpBinding{}
+	if bearer == "" {
+		return nil, protocol.Err("UNAUTHENTICATED", "consumer credentials required")
 	}
+	grant, ok := s.state.ConsumerGrants[secretDigest(bearer)]
+	recognized := ok || s.workspaceCredential(bearer) || s.managementCredential(bearer)
+	for _, g := range s.cfg.InstanceGrants {
+		if matchesEnv(bearer, g.Access.CredentialEnv) && (!g.Access.RequireHTTPS || secure) {
+			recognized = true
+		}
+	}
+	for _, id := range keys(s.state.Bindings) {
+		svc, identity, err := s.authorizedBindingLocked(id, bearer, secure, true)
+		if err != nil {
+			continue
+		}
+		recognized = true
+		if s.subjectKindLocked(id) != "" && !s.subjectGrantValidLocked(id, grant.Subjects[id]) {
+			continue
+		}
+		revision := s.state.Published[id].Revision
+		if p, ok := s.state.WorkspacePublications[id]; ok {
+			if p.Withdrawn {
+				continue
+			}
+			revision = p.Revision
+		}
+		for _, m := range svc.Actions {
+			if subject, ok := grant.Subjects[id]; ok && (m.Name == "webdav_read" || !slices.Contains(subject.Actions, m.Name)) {
+				continue
+			}
+			if !s.availableLocked(m.Source) {
+				continue
+			}
+			member := s.resolveMemberLocked(m)
+			if member.InputSchema == nil {
+				continue
+			}
+			// Keep the hint readable. The fixed suffix also pins contract and
+			// revision so a stale tool can never retarget to a replacement.
+			host := s.state.Channels[m.Source.Channel].ExpectedHostID
+			hint := host + "__" + m.Source.App + "__" + m.Name
+			data, _ := json.Marshal([]any{id, revision, member})
+			label := hint[:min(47, len(hint))] + "_" + secretDigest(string(data))[:16]
+			if _, duplicate := out[label]; duplicate {
+				return nil, protocol.Err("BINDING_CHANGED", "ambiguous MCP target")
+			}
+			out[label] = mcpBinding{ref: id, identity: identity, revision: revision, member: member}
+		}
+	}
+	if !recognized {
+		return nil, protocol.Err("UNAUTHENTICATED", "no active consumer grant")
+	}
+	return out, nil
+}
+
+func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	_, identity, authErr := s.accessedServiceLocked(serviceID, token(r), r.TLS != nil, true)
+	deploymentID := s.state.InstanceID
+	identity := secretDigest(token(r))
+	bindings, authErr := s.mcpCatalogLocked(token(r), r.TLS != nil)
 	s.mu.RUnlock()
 	if authErr != nil {
 		writeError(w, errorStatus(authErr), "", authErr)
@@ -112,7 +174,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		sess, ok := s.mcpLookup(w, r, serviceID, identity)
+		sess, ok := s.mcpLookup(w, r, deploymentID, identity)
 		if !ok {
 			return
 		}
@@ -173,7 +235,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		id := protocol.ID("mcp_")
 		if s.native != nil {
-			if err := s.openMCP(r.Context(), id, serviceID, identity); err != nil {
+			if err := s.openMCP(r.Context(), id, deploymentID, identity); err != nil {
 				writeError(w, 503, "", protocol.Err("UNAVAILABLE", "MCP session unavailable"))
 				return
 			}
@@ -184,7 +246,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 503, "", protocol.Err("CAPACITY_EXCEEDED", "too many MCP sessions"))
 				return
 			}
-			s.sessions[id] = &mcpSession{service: serviceID, identity: identity, requests: make(map[string]context.CancelFunc)}
+			s.sessions[id] = &mcpSession{deployment: deploymentID, identity: identity, requests: make(map[string]context.CancelFunc)}
 			s.mu.Unlock()
 		}
 		w.Header().Set("MCP-Session-Id", id)
@@ -195,7 +257,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "MCP-Protocol-Version is required after initialization"))
 		return
 	}
-	sess, ok := s.mcpLookup(w, r, serviceID, identity)
+	sess, ok := s.mcpLookup(w, r, deploymentID, identity)
 	if !ok {
 		return
 	}
@@ -248,27 +310,15 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.Method {
 	case "tools/list":
-		s.mu.RLock()
-		svc, currentIdentity, err := s.accessedServiceLocked(serviceID, token(r), r.TLS != nil, true)
-		if err == nil && currentIdentity != sess.identity {
-			err = protocol.Err("FORBIDDEN", "service access changed during this request")
+		listed := make([]map[string]any, 0, len(bindings))
+		for _, label := range keys(bindings) {
+			b := bindings[label]
+			m := b.member
+			listed = append(listed, map[string]any{"name": label, "description": m.Description, "inputSchema": m.InputSchema, "_meta": map[string]any{"loom.instance_ref": b.ref, "loom.expected_source": m.Source, "loom.expected_revision": b.revision}})
 		}
-		if err != nil {
-			s.mu.RUnlock()
-			writeError(w, errorStatus(err), "", err)
-			return
+		if !writeBoundedJSON(w, 200, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": listed}}) {
+			rpcError(w, req.ID, -32603, "tool catalog exceeds response limit")
 		}
-		listed := make([]map[string]any, 0, len(svc.Actions))
-		for _, m := range svc.Actions {
-			member := s.resolveMemberLocked(m)
-			schema := member.InputSchema
-			if schema == nil {
-				schema = map[string]any{"type": "object"}
-			}
-			listed = append(listed, map[string]any{"name": member.Name, "description": member.Description, "inputSchema": schema})
-		}
-		s.mu.RUnlock()
-		rpcResult(w, req.ID, map[string]any{"tools": listed})
 	case "tools/call":
 		var p struct {
 			Name      string                     `json:"name"`
@@ -281,14 +331,22 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 			rpcError(w, req.ID, -32602, "name and an arguments object are required")
 			return
 		}
-		var expected *Source
+		binding, ok := bindings[p.Name]
+		if !ok {
+			rpcError(w, req.ID, -32602, "unknown or no longer authorized instance action")
+			return
+		}
+		expected := &binding.member.Source
 		if raw, ok := p.Meta["loom.expected_source"]; ok {
 			var source Source
 			if json.Unmarshal(raw, &source) != nil || !validID(source.Channel) || !validID(source.App) || !validID(source.Action) {
 				rpcError(w, req.ID, -32602, "invalid expected source")
 				return
 			}
-			expected = &source
+			if source != *expected {
+				rpcError(w, req.ID, -32602, "expected source mismatch")
+				return
+			}
 		}
 		arguments := make(map[string]any)
 		if p.Arguments != nil {
@@ -327,7 +385,7 @@ func (s *Server) mcp(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		id, result := s.invoke(ctx, serviceID, p.Name, arguments, token(r), r.TLS != nil, sess.identity, expected, nil, "", "")
+		id, result := s.invoke(ctx, binding.ref, binding.member.Name, arguments, token(r), r.TLS != nil, binding.identity, expected, "", binding.revision)
 		cancelled := ctx.Err() == context.Canceled
 		if finish != nil {
 			revoked, err := finish()
@@ -397,7 +455,7 @@ func (value outcome) mcpBody(id string) map[string]any {
 	return body
 }
 
-func (s *Server) mcpLookup(w http.ResponseWriter, r *http.Request, serviceID, identity string) (*mcpSession, bool) {
+func (s *Server) mcpLookup(w http.ResponseWriter, r *http.Request, deploymentID, identity string) (*mcpSession, bool) {
 	id := r.Header.Get("MCP-Session-Id")
 	if id == "" {
 		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "MCP-Session-Id is required"))
@@ -413,7 +471,7 @@ func (s *Server) mcpLookup(w http.ResponseWriter, r *http.Request, serviceID, id
 		writeError(w, 404, "", protocol.Err("NOT_FOUND", "MCP session does not exist"))
 		return nil, false
 	}
-	if sess.service != serviceID || sess.identity != identity {
+	if sess.deployment != deploymentID || sess.identity != identity {
 		writeError(w, 403, "", protocol.Err("FORBIDDEN", "MCP session belongs to another consumer"))
 		return nil, false
 	}

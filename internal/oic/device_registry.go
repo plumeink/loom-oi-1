@@ -42,7 +42,7 @@ func (h *Host) registrySources(ctx context.Context) map[string]registrySource {
 			continue
 		}
 		r := peer.registry
-		binding := registryBinding{Channel: peer.profile.ChannelID, SourceHost: r.SourceHost, Service: r.Service, Sources: r.Sources}
+		binding := registryBinding{Channel: peer.profile.ChannelID, SourceHost: r.SourceHost, InstanceRef: r.InstanceRef, Sources: r.Sources}
 		sources[key] = registrySource{key, peer.profile.baseURL(), r.InstanceID, binding, peer}
 	}
 	return sources
@@ -60,12 +60,12 @@ func (h *Host) selectRegistry(ctx context.Context, key string) registrySource {
 
 func (h *Host) registryMatches(r *RegistryOrigin) bool {
 	s := h.registrySources(context.Background())[r.Name]
-	return s.matches(r) && (s.peer != nil || h.registryService(r.Name) == r.Service)
+	return s.matches(r) && (s.peer != nil || h.registryRefAllowed(r.Name, r.InstanceRef))
 }
 
 func (s registrySource) matches(r *RegistryOrigin) bool {
 	return s.name != "" && s.name == r.Name && s.endpoint == r.Endpoint && s.instance == r.Instance &&
-		s.binding.Service == r.Service && r.Binding == hashValue(s.binding)
+		s.binding.InstanceRef == r.InstanceRef && r.Binding == hashValue(s.binding)
 }
 
 func (h *Host) listRegistries(ctx context.Context) map[string]any {
@@ -74,7 +74,7 @@ func (h *Host) listRegistries(ctx context.Context) map[string]any {
 	for name, s := range h.registrySources(ctx) {
 		endpoints[name] = s.endpoint
 		if s.peer != nil {
-			automatic[name] = map[string]string{"connection": name, "instance_id": s.instance, "service": s.binding.Service}
+			automatic[name] = map[string]string{"connection": name, "instance_id": s.instance, "instance_ref": s.binding.InstanceRef}
 		}
 	}
 	return map[string]any{"registries": endpoints, "automatic": automatic, "default": str(h.device.Settings, "default_registry")}
@@ -88,7 +88,7 @@ func (s registrySource) callDevice(ctx context.Context, action string, input map
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	response, err := s.peer.Request(ctx, protocol.Frame{
-		Type: "request", Target: "registry", App: "oic", Service: s.binding.Service,
+		Type: "request", Target: "registry", App: "oic", InstanceRef: s.binding.InstanceRef,
 		Action: action, ExpectedSource: &source, Input: input,
 	})
 	if err != nil {

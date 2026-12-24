@@ -9,38 +9,34 @@ import (
 	"github.com/wyw-ai/loom-oi/internal/protocol"
 )
 
-func TestAppCredentialsPerService(t *testing.T) {
+func TestAppCredentialsPerInstance(t *testing.T) {
 	t.Setenv("APP_CRED_REDIS", "redis://"+miniredis.RunT(t).Addr())
 	t.Setenv("APP_FIRST", "secret-first")
 	t.Setenv("APP_SECOND", "secret-second")
 	t.Setenv("SERVICE_FIRST", "secret-first")
 	t.Setenv("SERVICE_SECOND", "secret-second")
+	first, second := testRef("windows-local", "first"), testRef("windows-local", "second")
 	scope := AppConsumer{
-		Services:    []string{"first", "second"},
-		Credentials: map[string]string{"first": "APP_FIRST", "second": "APP_SECOND"},
+		Instances:   []string{first, second},
+		Credentials: map[string]string{first: "APP_FIRST", second: "APP_SECOND"},
 	}
 	f := testFixture(t, func(cfg *Config) {
 		cfg.Core = &CoreConfig{Realm: protocol.ID("cred_"), Endpoint: "ois", RedisURLEnv: "APP_CRED_REDIS"}
 		ch := cfg.Channels["linux-151"]
 		ch.AppConsumers = map[string]AppConsumer{"rules": scope, "oic": scope}
 		cfg.Channels["linux-151"] = ch
-		cfg.Services = map[string]Service{}
-		for _, name := range scope.Services {
-			cfg.Services[name] = Service{
-				Access:  Access{CredentialEnv: "SERVICE_" + strings.ToUpper(name)},
-				Actions: []ServiceAction{{Name: "record", Source: Source{Channel: "windows-local", App: "store", Action: name}}},
-				Events:  []ServiceEvent{{Name: "change", Source: EventSource{"linux-151", "producer", name}}},
-			}
+		for _, name := range []string{"first", "second"} {
+			g := testGrant("windows-local", name)
+			g.Access.CredentialEnv = "SERVICE_" + strings.ToUpper(name)
+			cfg.InstanceGrants = append(cfg.InstanceGrants, g)
 		}
 	})
-	caller := f.connectWithApps("linux-151", []protocol.AppInfo{
-		{App: "rules", Ready: true, WorkerIDs: []string{"worker"}},
-		{App: "producer", Ready: true, Events: []protocol.EventInfo{{Name: "first"}, {Name: "second"}}},
-	})
-	target := f.connectWithApps("windows-local", []protocol.AppInfo{{App: "store", Ready: true, Actions: []protocol.ActionInfo{
-		{Name: "first", Ready: true, InputSchema: map[string]any{"type": "object"}},
-		{Name: "second", Ready: true, InputSchema: map[string]any{"type": "object"}},
-	}}})
+	caller := f.connectWithApps("linux-151", []protocol.AppInfo{{App: "rules", Ready: true, WorkerIDs: []string{"worker"}}})
+	var stores []protocol.AppInfo
+	for _, name := range []string{"first", "second"} {
+		stores = append(stores, protocol.AppInfo{App: name, Ready: true, Actions: []protocol.ActionInfo{{Name: "record", Ready: true, InputSchema: map[string]any{"type": "object"}}}, Events: []protocol.EventInfo{{Name: "change"}}})
+	}
+	target := f.connectWithApps("windows-local", stores)
 	send := func(frame protocol.Frame) {
 		t.Helper()
 		frame.CallID = protocol.ID("call_")
@@ -61,7 +57,7 @@ func TestAppCredentialsPerService(t *testing.T) {
 	accept := func(name string) {
 		t.Helper()
 		invoke := readTestFrame(t, target)
-		if invoke.Action != name || invoke.Context.VMCPID != name || !strings.Contains(invoke.Context.AccessIdentity, "SERVICE_"+strings.ToUpper(name)) {
+		if invoke.Action != "record" || invoke.App != name || invoke.Context.InstanceRef != testRef("windows-local", name) || !strings.Contains(invoke.Context.AccessIdentity, "SERVICE_"+strings.ToUpper(name)) {
 			t.Fatalf("wrong delivery: %+v", invoke)
 		}
 		if err := target.WriteJSON(protocol.ResultFrame(invoke.CallID, "done")); err != nil {
@@ -70,14 +66,14 @@ func TestAppCredentialsPerService(t *testing.T) {
 	}
 	call := func(app, service, id string) {
 		t.Helper()
-		send(protocol.Frame{Type: "request", Target: "service", App: app, Service: service, Action: "record", ChildID: id})
+		send(protocol.Frame{Type: "request", Target: "instance", App: app, InstanceRef: testRef("windows-local", service), ExpectedSource: &Source{"windows-local", service, "record"}, Action: "record", ChildID: id})
 		accept(service)
 		if reply := readTestFrame(t, caller); reply.Error != nil || string(reply.Result) != `"done"` {
 			t.Fatalf("failed %s call: %+v", service, reply)
 		}
 	}
 	catalog := protocol.Frame{Type: "catalog", App: "oic"}
-	if rows := ask(catalog)["services"].([]any); len(rows) != 2 {
+	if rows := ask(catalog)["instances"].([]any); len(rows) != 2 {
 		t.Fatal(rows)
 	}
 	call("rules", "first", "one")
@@ -89,7 +85,7 @@ func TestAppCredentialsPerService(t *testing.T) {
 	if r := readTestFrame(t, caller); r.Error == nil || r.Error.Code != "REQUEST_CONFLICT" {
 		t.Fatalf("ambiguous cancellation: %+v", r)
 	}
-	sub := ask(protocol.Frame{Type: "subscribe", App: "rules", WorkerID: "worker", ChildID: "listen", Service: "first", Event: "change"})
+	sub := ask(protocol.Frame{Type: "subscribe", App: "rules", WorkerID: "worker", ChildID: "listen", InstanceRef: first, Event: "change"})
 	f.s.mu.RLock()
 	principal := f.s.state.AppSubscriptions[sub["subscription_id"].(string)].Principal
 	f.s.mu.RUnlock()
@@ -101,15 +97,20 @@ func TestAppCredentialsPerService(t *testing.T) {
 	}
 	ask(protocol.Frame{Type: "unsubscribe", App: "rules", WorkerID: "worker", SubscriptionID: sub["subscription_id"].(string)})
 	ask(protocol.Frame{Type: "subscribe_action", App: "oic", Input: map[string]any{
-		"id": "forward", "source": map[string]any{"service": "first", "event": "change"},
-		"target": map[string]any{"service": "second", "action": "record"},
+		"id": "forward", "source": map[string]any{"instance_ref": first, "event": "change"},
+		"target": map[string]any{"instance_ref": second, "action": "record"},
 	}})
-	ask(protocol.Frame{Type: "publish", App: "producer", Event: "first", EventID: "event"})
+	if e := target.WriteJSON(protocol.Frame{Type: "publish", CallID: "pub", App: "first", Event: "change", EventID: "event"}); e != nil {
+		t.Fatal(e)
+	}
+	if f := readTestFrame(t, target); f.Error != nil {
+		t.Fatal(f.Error)
+	}
 	accept("second")
 
 	t.Setenv("APP_SECOND", "")
 	call("rules", "first", "still-works")
-	if rows := ask(catalog)["services"].([]any); len(rows) != 1 || rows[0].(map[string]any)["id"] != "first" {
+	if rows := ask(catalog)["instances"].([]any); len(rows) != 1 || rows[0].(map[string]any)["id"] != first {
 		t.Fatal(rows)
 	}
 	if rows := ask(protocol.Frame{Type: "subscriptions", App: "oic"})["items"].([]any); rows[0].(map[string]any)["active"] != false {
@@ -122,11 +123,11 @@ func TestAppCredentialsPerService(t *testing.T) {
 		f.must("PUT", path, "secret-admin", ch, 200)
 	}
 	update()
-	send(protocol.Frame{Type: "request", Target: "service", App: "rules", Service: "second", Action: "record", ChildID: "missing"})
+	send(protocol.Frame{Type: "request", Target: "instance", App: "rules", InstanceRef: second, Action: "record", ChildID: "missing"})
 	if r := readTestFrame(t, caller); r.Error == nil || r.Error.Code != "FORBIDDEN" {
 		t.Fatal("missing override fell back to the default credential")
 	}
-	delete(scope.Credentials, "second")
+	delete(scope.Credentials, second)
 	update()
 	call("rules", "second", "default")
 }

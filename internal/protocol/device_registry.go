@@ -3,16 +3,16 @@ package protocol
 // DeviceRegistry is a fixed read contract on the registered OIS connection.
 // No endpoint or credential is supplied by the advertisement.
 type DeviceRegistry struct {
-	InstanceID string            `json:"instance_id"`
-	Service    string            `json:"service"`
-	SourceHost string            `json:"source_host"`
-	Sources    map[string]Source `json:"sources"`
+	InstanceID  string            `json:"instance_id"`
+	InstanceRef string            `json:"instance_ref"`
+	SourceHost  string            `json:"source_host"`
+	Sources     map[string]Source `json:"sources"`
 }
 
 // Valid permits a subset of the read API, always including discovery and
 // resolution. Reject aliases and mixed origins, including write aliases.
 func (r *DeviceRegistry) Valid() bool {
-	if r == nil || r.InstanceID == "" || r.Service == "" || r.SourceHost == "" {
+	if r == nil || r.InstanceID == "" || r.InstanceRef == "" || r.SourceHost == "" {
 		return false
 	}
 	channel := r.Sources["resolve_package"].Channel

@@ -478,7 +478,7 @@ func (a *App) Call(ctx context.Context, f protocol.Frame) (any, error) {
 	if key == "" || len(key) > 256 {
 		return nil, invalid("invalid idempotency key")
 	}
-	request := digest([]string{f.Context.AccessIdentity, f.Context.VMCPID, f.Action, key})
+	request := digest([]string{f.Context.AccessIdentity, f.Context.InstanceRef, f.Action, key})
 	fingerprint := digest(in)
 	if saved, ok := a.state.Requests[request]; ok {
 		if saved.Fingerprint != fingerprint {

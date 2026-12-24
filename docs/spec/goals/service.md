@@ -2,7 +2,7 @@
 
 <a id="instance-acceptance"></a>
 
-## 独立部署验收（目标，待实现）
+## 独立部署验收
 
 一次安装并启动后，获准使用该实例的人可以直接发现和操作它。OIS 自动核验并发布真实成员。移除 Service、vMCP 和单独的发布编排，独立使用 OI 无需 RA、Env 或人为拼装工具。见[实例契约与切换](../reference/service.md#instance-publication)。
 

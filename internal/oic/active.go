@@ -14,7 +14,7 @@ func waitsForRegistration(f protocol.Frame) bool {
 		return false
 	}
 	return f.ParentCallID == "" && (f.Type == "subscribe" || f.Type == "unsubscribe" ||
-		f.Type == "catalog" || f.Type == "publish" || f.Type == "request" && f.Target == "service")
+		f.Type == "catalog" || f.Type == "publish" || f.Type == "request" && f.Target == "instance")
 }
 
 // Called in stdout order after taking one of the worker's 64 active slots.

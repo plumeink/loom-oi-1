@@ -36,7 +36,7 @@ func (q *invocation) webDAVInfo() map[string]string {
 	if mapping == "" {
 		return map[string]string{"state": "unavailable"}
 	}
-	return map[string]string{"state": "available", "mode": "read_only", "href": "/api/v1/dav/" + url.PathEscape(q.f.Context.Subject.Service) + "/" + mapping + "/"}
+	return map[string]string{"state": "available", "mode": "read_only", "href": "/api/v1/dav/" + url.PathEscape(q.f.Context.Subject.InstanceRef) + "/" + mapping + "/"}
 }
 
 // The authenticated OIS gateway calls the same pinned publication for every

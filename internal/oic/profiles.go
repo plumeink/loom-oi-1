@@ -146,9 +146,9 @@ func (p ConnectionConfig) filter(info protocol.AppInfo) (protocol.AppInfo, bool)
 	}
 	if info.App == "oic" {
 		info.Actions = slices.DeleteFunc(slices.Clone(info.Actions), func(a protocol.ActionInfo) bool { return !p.allows(info.App, a.Name) })
-		svc := *info.Service
+		svc := *info.Exports
 		svc.Actions = slices.Clone(p.managementActions())
-		info.Service = &svc
+		info.Exports = &svc
 	}
 	info.Publications = slices.DeleteFunc(slices.Clone(info.Publications), func(pub protocol.Publication) bool {
 		return slices.ContainsFunc(pub.Members, func(m protocol.PublishedMember) bool { return !p.allows(m.App, m.Action) })

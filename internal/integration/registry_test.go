@@ -134,11 +134,11 @@ instances:
 	p := manage(d.host, "plan_install", map[string]any{"source": src, "instance": map[string]any{"name": "registry", "config": cfg}})
 	manage(d.host, "install_app", map[string]any{"plan_id": p["plan_id"]})
 	d.waitFor("registry")
-	token := d.grant("registry")
+	token := d.grant(instanceRef("canfuu-windows", "canfuu-windows", "registry", "registry"))
 	manifest := map[string]any{"name": "fixture", "platform": runtime.GOOS, "arch": runtime.GOARCH, "version": "1.0.1"}
 	ref := map[string]any{"store": "releases", "file_id": "original", "size_bytes": len(artifact), "sha256": fmt.Sprintf("%x", sha256.Sum256(artifact))}
 	publish := func(subject string) protocol.Frame {
-		return d.host.Invoke(ctx, protocol.Frame{CallID: protocol.ID("p_"), App: "registry", Action: "publish_package", Context: protocol.Context{VMCPID: "publisher", AccessIdentity: subject}, Input: map[string]any{"manifest": manifest, "artifact_ref": map[string]any{"url": issuer.URL + "/package.zip", "file_ref": ref}}})
+		return d.host.Invoke(ctx, protocol.Frame{CallID: protocol.ID("p_"), App: "registry", Action: "publish_package", Context: protocol.Context{InstanceRef: "publisher", AccessIdentity: subject}, Input: map[string]any{"manifest": manifest, "artifact_ref": map[string]any{"url": issuer.URL + "/package.zip", "file_ref": ref}}})
 	}
 	if r := publish("consumer:ordinary:OI_READER"); r.Error == nil || r.Error.Code != "FORBIDDEN" {
 		t.Fatal("unauthorized publication", r)
@@ -205,7 +205,7 @@ instances:
 				m["packages"] = []any{map[string]any{"name": "filesystem", "version": "1", "publisher": "official", "sha256": fmt.Sprintf("%x", sha256.Sum256(artifacts["/app.zip"]))}}
 			}
 			file := map[string]any{"store": "releases", "file_id": kind, "size_bytes": len(content), "sha256": fmt.Sprintf("%x", sha256.Sum256(content))}
-			r := d.host.Invoke(ctx, protocol.Frame{CallID: protocol.ID("release_"), App: "registry", Action: action, Context: protocol.Context{VMCPID: "publisher", AccessIdentity: "consumer:publisher:OI_PUBLISHER"}, Input: map[string]any{"manifest": m, "artifact_ref": map[string]any{"url": issuer.URL + "/" + kind + ".zip", "file_ref": file}}})
+			r := d.host.Invoke(ctx, protocol.Frame{CallID: protocol.ID("release_"), App: "registry", Action: action, Context: protocol.Context{InstanceRef: "publisher", AccessIdentity: "consumer:publisher:OI_PUBLISHER"}, Input: map[string]any{"manifest": m, "artifact_ref": map[string]any{"url": issuer.URL + "/" + kind + ".zip", "file_ref": file}}})
 			if r.Error != nil {
 				t.Fatal(r.Error)
 			}

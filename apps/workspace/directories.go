@@ -105,7 +105,7 @@ func (a *App) Directory(id, revision string, f protocol.Frame) (any, error) {
 		}
 	}
 	s := f.Context.Subject
-	if s == nil || s.Kind != d.Policy.SubjectKind || s.ID == "" || s.Issuer == "" || s.Namespace == "" || s.Principal == "" || s.Service == "" || s.Host == "" ||
+	if s == nil || s.Kind != d.Policy.SubjectKind || s.ID == "" || s.Issuer == "" || s.Namespace == "" || s.Principal == "" || s.InstanceRef == "" || s.Host == "" ||
 		!slices.Contains(s.Actions, action) || s.Expires <= time.Now().UnixMilli() {
 		return nil, protocol.Err("SUBJECT_REQUIRED", "return through the approved session before accessing this directory")
 	}

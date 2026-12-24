@@ -21,7 +21,7 @@ func TestPublicationIsBindingMetadataOnly(t *testing.T) {
 	members := []protocol.PublishedMember{{Name: "find_files", Action: "find_files", App: "private-worker"}}
 	revision, meta := m.publicationMetadata(d, d.Root, members)
 	want := map[string]any{
-		"capabilities": []string{"loom.workspace.v1"}, "workspace_id": "w1", "manager_service": "manager",
+		"capabilities": []string{"loom.workspace.v1"}, "workspace_id": "w1", "manager_ref": "manager",
 		"alias": "design", "name": "Design", "binding_revision": revision,
 		"directory_policy": d.Policy, "subject_kind": "session",
 	}

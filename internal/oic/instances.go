@@ -16,24 +16,24 @@ import (
 )
 
 type deviceInstance struct {
-	DeviceInstallID string                       `json:"device_install_id,omitempty"`
-	DevicePublisher string                       `json:"device_publisher,omitempty"`
-	Delegation      *InstanceManagerGrant        `json:"delegation,omitempty"`
-	Name            string                       `json:"name"`
-	Package         string                       `json:"package"`
-	Owner           string                       `json:"owner"`
-	Bundle          string                       `json:"bundle,omitempty"`
-	Desired         bool                         `json:"autostart"`
-	Config          map[string]any               `json:"config,omitempty"`
-	Service         *protocol.ServiceDeclaration `json:"service,omitempty"`
-	Revision        string                       `json:"revision"`
+	DeviceInstallID string                `json:"device_install_id,omitempty"`
+	DevicePublisher string                `json:"device_publisher,omitempty"`
+	Delegation      *InstanceManagerGrant `json:"delegation,omitempty"`
+	Name            string                `json:"name"`
+	Package         string                `json:"package"`
+	Owner           string                `json:"owner"`
+	Bundle          string                `json:"bundle,omitempty"`
+	Desired         bool                  `json:"autostart"`
+	Config          map[string]any        `json:"config,omitempty"`
+	Exports         *protocol.AppExports  `json:"exports,omitempty"`
+	Revision        string                `json:"revision"`
 }
 
 func validInstanceName(s string) bool {
 	return projectID.MatchString(s) && s != "workspace" && s != "oic"
 }
 func (h *Host) instanceView(i deviceInstance) map[string]any {
-	out := map[string]any{"owner": i.Owner, "name": i.Name, "instance_id": i.Name, "package": i.Package, "revision": i.Revision, "autostart": i.Desired, "ready": false, "registered": false, "published": false, "service": i.Service, "device_service": i.DevicePublisher != ""}
+	out := map[string]any{"owner": i.Owner, "name": i.Name, "instance_id": i.Name, "package": i.Package, "revision": i.Revision, "autostart": i.Desired, "ready": false, "registered": false, "published": false, "exports": i.Exports, "device_app": i.DevicePublisher != ""}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if a := h.apps[i.Name]; a != nil {
@@ -41,9 +41,7 @@ func (h *Host) instanceView(i deviceInstance) map[string]any {
 
 		out["ready"] = s.Ready
 		out["registered"] = s.Registered
-		if i.Service != nil {
-			out["published"] = s.Registered && a.publishedIDs[i.Service.Name] == i.Name
-		}
+		out["published"] = s.Registered && a.confirmedInstance(i.Name, a.publishedIDs)
 		if s.Error != "" {
 			out["error"] = s.Error
 		}
@@ -137,9 +135,9 @@ func (h *Host) instanceAction(ctx context.Context, actor, action string, in map[
 		if err := h.validateSettings(actor, pkg, cfg); err != nil {
 			return nil, err
 		}
-		x := deviceInstance{Name: id, Package: pkg, Owner: actor, Config: cfg, Service: p.Service}
+		x := deviceInstance{Name: id, Package: pkg, Owner: actor, Config: cfg, Exports: p.Exports}
 		if strings.HasPrefix(actor, "manager:") {
-			x.Service = nil
+			x.Exports = nil
 		}
 		x.Revision = hashValue(x)
 		if old, exists := h.device.Instances[id]; exists {
@@ -263,7 +261,7 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 	if spec.definition.App.Code != i.Package {
 		return nil, errors.New("package identity changed")
 	}
-	spec.definition.Service = i.Service
+	spec.definition.Exports = i.Exports
 	settings, stateDir, manager := h.instanceSettings(i)
 	if strings.HasPrefix(i.Owner, "manager:") && manager == "" {
 		return nil, errors.New("instance owner missing")
@@ -291,7 +289,7 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		a.devicePublisher, a.deviceOperator = i.DevicePublisher, i.Owner
 		// i.Revision also changes on a stop/start, which is not a rebind.
 		a.deviceRevision = hashValue([]any{i.DeviceInstallID, i.Config, p.Version, p.SHA256, p.Tree})
-		info := protocol.AppInfo{App: i.Name, Package: i.Package, DevicePublisher: i.DevicePublisher, DeviceRevision: a.deviceRevision, Service: i.Service, Actions: statusOf(a).Actions}
+		info := protocol.AppInfo{App: i.Name, Package: i.Package, DevicePublisher: i.DevicePublisher, DeviceRevision: a.deviceRevision, Exports: i.Exports, Actions: statusOf(a).Actions}
 		a.deviceBinding = info.DeviceBindingRevision()
 	}
 	a.delegatedBy = manager
@@ -306,9 +304,7 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		err = errors.New("worker exited during initialization")
 	default:
 		h.apps[i.Name] = a
-		if i.Service != nil {
-			ack = h.markChangedLocked(a)
-		}
+		ack = h.markChangedLocked(a)
 		err = h.checkRegistrationLocked()
 		if err != nil {
 			delete(h.apps, i.Name)
@@ -319,11 +315,7 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		_ = stopApp(a)
 		return nil, err
 	}
-	if ack != nil {
-		h.requestPublication(ctx, i.Name, i.Service.Name, ack)
-	} else {
-		h.publishRegistration()
-	}
+	h.requestPublication(ctx, i.Name, "", ack)
 	return h.instanceView(i), nil
 }
 

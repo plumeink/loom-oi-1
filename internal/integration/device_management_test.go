@@ -52,15 +52,19 @@ func (d deviceTrial) post(path, token string, in any) map[string]any {
 	}
 	return v
 }
-func (d deviceTrial) grant(services ...string) string {
+func (d deviceTrial) grant(instances ...string) string {
 	d.t.Helper()
 	p := d.post("/api/v1/consumer/pairings", "", map[string]any{})
-	d.post(p["verification_path"].(string)+"/approve", "admin-secret", map[string]any{"user_code": p["user_code"], "services": services})
+	d.post(p["verification_path"].(string)+"/approve", "admin-secret", map[string]any{"user_code": p["user_code"], "instances": instances})
 	return d.post("/api/v1/consumer/pairings/"+p["id"].(string)+"/token", "", map[string]any{"device_code": p["device_code"]})["access_token"].(string)
 }
 func (d deviceTrial) call(token, svc, app, action string, args map[string]any) map[string]any {
 	d.t.Helper()
-	v := d.post("/api/v1/exec", token, map[string]any{"service": svc, "action": action, "arguments": args, "expected_source": map[string]string{"channel": "canfuu-windows", "app": app, "action": action}})
+	row := d.instance(token, "canfuu-windows", app)
+	if row["id"] != svc {
+		d.t.Fatalf("unexpected instance for %s: %v, want %s", app, row["id"], svc)
+	}
+	v := d.post("/api/v1/exec", token, boundInput(row, action, args))
 	r, ok := v["result"].(map[string]any)
 	if !ok {
 		d.t.Fatalf("no %s result: %v", action, v["error"])
@@ -114,7 +118,7 @@ func pairConfiguredDevice(t *testing.T, settings map[string]map[string]any) devi
 		t.Fatal(e)
 	}
 	d := deviceTrial{t: t, server: server}
-	d.post("/api/v1/host/pairings/"+p["pairing_id"].(string)+"/approve", "admin-secret", map[string]any{"code": p["code"], "management_actions": []string{"get_host", "list_apps", "plan_install", "install_app", "list_instances"}, "publish_services": []string{"browser", "registry"}, "managed_apps": []string{"workspace-manager"}})
+	d.post("/api/v1/host/pairings/"+p["pairing_id"].(string)+"/approve", "admin-secret", map[string]any{"code": p["code"], "management_actions": []string{"get_host", "list_apps", "plan_install", "install_app", "list_instances"}, "managed_apps": []string{"workspace-manager"}})
 	if changed, e := oic.Pair(ctx, c, server.URL, options); e != nil || !changed {
 		t.Fatal(e)
 	}
@@ -186,19 +190,25 @@ func TestDeviceInstallManagedBrowser(t *testing.T) {
 	}
 	const svc = "oic-canfuu-windows"
 	token := d.grant(svc)
-	plan := d.call(token, svc, "oic", "plan_install", map[string]any{"source": source, "sha256": digest, "instance": map[string]any{"name": "browser-a", "config": map[string]any{"state_dir": state}}, "service": map[string]any{"name": "browser", "actions": []string{"create_session", "open_tab"}}})
+	plan := d.call(token, svc, "oic", "plan_install", map[string]any{"source": source, "sha256": digest, "instance": map[string]any{"name": "browser-a", "config": map[string]any{"state_dir": state}}})
 	result := d.call(token, svc, "oic", "install_app", map[string]any{"plan_id": plan["plan_id"]})
 	if result["installed"] != true || result["instances"].([]any)[0].(map[string]any)["published"] != true {
 		t.Fatalf("installation did not complete: %v", result)
 	}
 	d.waitFor("browser-a")
-	grant := d.grant("browser")
-	session := d.call(grant, "browser", "browser-a", "create_session", map[string]any{})
-	page := d.call(grant, "browser", "browser-a", "open_tab", map[string]any{"session_id": session["session_id"], "url": "https://github.com/"})
+	ref := instanceRef("canfuu-windows", "canfuu-windows", "browser-a", "browser")
+	grant := d.grant(ref)
+	session := d.call(grant, ref, "browser-a", "create_session", map[string]any{})
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<title>Installed browser</title>"))
+	}))
+	defer site.Close()
+	page := d.call(grant, ref, "browser-a", "open_tab", map[string]any{"session_id": session["session_id"], "url": site.URL + "/"})
 	data, _ := json.Marshal(page)
 	navigation, _ := page["result"].(map[string]any)
-	if page["status"] != "completed" || page["tab_id"] == nil || page["session_id"] != session["session_id"] || navigation["committed"] != true || navigation["actual_url"] != "https://github.com/" || navigation["http_status"] != float64(200) {
+	if page["status"] != "completed" || page["tab_id"] == nil || page["session_id"] != session["session_id"] || navigation["committed"] != true || navigation["actual_url"] != site.URL+"/" || navigation["http_status"] != float64(200) {
 		t.Fatalf("unexpected response %s", data)
 	}
+	d.call(grant, ref, "browser-a", "close_session", map[string]any{"session_id": session["session_id"]})
 	t.Logf("verified managed browser package SHA-256 %s, host canfuu-windows, app browser-a, page %s", digest, data)
 }

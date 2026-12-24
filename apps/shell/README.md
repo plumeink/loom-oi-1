@@ -57,6 +57,6 @@ app_config:
 
 `shell_kind` 可省略，也可显式设为目标平台的 `bash` 或 `powershell`。`shell_path` 默认在 PATH 查找 `bash` 或 `pwsh`。在 Windows 上可将 `default_cwd` 设为已有的 `C:\work`，`shell_path` 设为 `C:\Program Files\PowerShell\7\pwsh.exe`。省略 `default_cwd` 时使用 worker 工作目录，相对的执行参数 `workdir` 基于 `default_cwd` 解析。进程以 worker 的系统权限运行。`env` 中的条目覆盖允许继承的环境变量。
 
-示例中的限制和终端尺寸为默认值。各项限额须为正数，输出缓冲范围为 4–67108864 字节，输出预算上限为 40000，行列各为 1–32767。闲置超时由会话操作续期。协议使用 UTF-8 JSON Lines，首帧为 `start`。会话范围来自可信的 `context.access_identity` 和 `context.vmcp_id`。
+示例中的限制和终端尺寸为默认值。各项限额须为正数，输出缓冲范围为 4–67108864 字节，输出预算上限为 40000，行列各为 1–32767。闲置超时由会话操作续期。协议使用 UTF-8 JSON Lines，首帧为 `start`。会话范围来自可信的 `context.access_identity` 和 `context.instance_ref`。
 
 从旧 App 迁移时，将原 Host 配置 `app_config.bash` 或 `app_config.powershell` 下的字段移到 `app_config.shell`。完成旧会话后卸载旧 App，重启 OIC 并加载新包。将 Service 成员的 `source.app` 改为 `shell`，原有工具发布名和 Action 名可以继续使用。

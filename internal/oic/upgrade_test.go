@@ -130,7 +130,7 @@ func TestUpgradeRestartPreservesIntentAndRestoresFailedWorker(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.yaml")
 	app := fixtureDefinition(t)
 	app.App.Version = "1"
-	app.Service = &protocol.ServiceDeclaration{Name: "sample", Actions: []string{"echo"}}
+	app.Exports = &protocol.AppExports{Name: "sample", Actions: []string{"echo"}}
 	writeYAML(t, path, app)
 	plan := mustLocal(t, h, "plan_install", map[string]any{
 		"source": path, "instance": map[string]any{"name": "live", "config": map[string]any{"setting": "edited"}},
@@ -188,7 +188,7 @@ func TestUpgradeDryRunKeepsInstalledInstanceServing(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.yaml")
 	app := fixtureDefinition(t)
 	app.App.Version = "1"
-	app.Service = &protocol.ServiceDeclaration{Name: "sample", Actions: []string{"echo"}}
+	app.Exports = &protocol.AppExports{Name: "sample", Actions: []string{"echo"}}
 	writeYAML(t, path, app)
 	p := mustLocal(t, h, "plan_install", map[string]any{
 		"source": path, "instance": map[string]any{"name": "live", "config": map[string]any{"setting": "private-value"}},
@@ -207,7 +207,7 @@ func TestUpgradeDryRunKeepsInstalledInstanceServing(t *testing.T) {
 	preview := mustLocal(t, h, "upgrade_app", upgrade)
 	body, _ := json.Marshal(preview)
 	if preview["version"] != "2" || !validDigest(str(preview, "sha256")) || preview["plan_id"] != nil ||
-		preview["service_compatible"] != true || preview["config_check"] != "host_validated" || preview["worker_started"] != false ||
+		preview["exports_compatible"] != true || preview["config_check"] != "host_validated" || preview["worker_started"] != false ||
 		len(preview["requires_stop"].([]any)) != 1 || preview["requires_stop"].([]any)[0] != "live" || strings.Contains(string(body), "private-value") {
 		t.Fatalf("unexpected preview: %s", body)
 	}
@@ -224,11 +224,11 @@ func TestUpgradeDryRunKeepsInstalledInstanceServing(t *testing.T) {
 	h.config.AppConfig = map[string]map[string]any{"fixture": {"oversized": strings.Repeat("x", protocol.MaxFrameBytes)}}
 	reject(upgrade, "invalid startup configuration")
 	h.config.AppConfig = nil
-	app.Service.Actions = []string{"wait"}
+	app.Exports.Actions = []string{"wait"}
 	writeYAML(t, path, app)
 	reject(upgrade, "current Service")
 	reject(map[string]any{"name": "fixture", "sha256": preview["sha256"], "dry_run": true}, "SHA-256 mismatch")
-	app.Service.Actions = []string{"echo"}
+	app.Exports.Actions = []string{"echo"}
 	writeYAML(t, path, app)
 	instance := map[string]any{"instance_id": "live"}
 	mustLocal(t, h, "stop_instance", instance)

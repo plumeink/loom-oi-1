@@ -41,7 +41,7 @@ func main() {
             }},
         }}
         handlers := oic.Handlers{Invoke: func(ctx context.Context, f oic.Frame) oic.Frame {
-            if f.Context.VMCPID != "echo" || f.App != "bridge" || f.Action != "echo" {
+            if f.Context.InstanceRef != "echo" || f.App != "bridge" || f.Action != "echo" {
                 return oic.Failure("ACCESS_DENIED", "unexpected binding")
             }
             return oic.Result(f.Input)
@@ -59,7 +59,7 @@ func main() {
 
 - 每个 OIS 独立运行 `Run`。生产连接使用 HTTPS 或 WSS 并核实 `InstanceID`。SDK 先核对部署身份，再向宿主索取本次连接的凭据。`Dial` 只建立单次连接。每条连接运行一个 `Serve` 读取循环。
 - `Register` 发送完整快照，传入空应用列表撤回登记。可通过第三个参数接收 `registered` 回执。回调在读取循环内运行，应立即返回。宿主通过缓冲通道或另一个 goroutine 在回执后发起请求。实际发布结果见 `PublishedApps`，消费授权仍由 OIS 单独核验。
-- 处理函数可并发执行。`Invoke` 读取 `f.Context.AccessIdentity`、`VMCPID` 和修订信息，按本地权限处理。`Event` 应核实订阅、目标实例和 worker 身份，接收持久化后再答复。`Serve` 关联回执并通过处理函数的 `ctx` 传递取消。已经发生的操作仍需按幂等键对账。
+- 处理函数可并发执行。`Invoke` 读取 `f.Context.AccessIdentity`、`InstanceRef` 和修订信息，按本地权限处理。`Event` 应核实订阅、目标实例和 worker 身份，接收持久化后再答复。`Serve` 关联回执并通过处理函数的 `ctx` 传递取消。已经发生的操作仍需按幂等键对账。
 - `Call` 指定已授权的本机 App、请求 ID、目标 Service 与 Action、已确认的 `Source` 以及适用的绑定修订。`Publish` 使用稳定事件 ID。`Subscribe(ctx, app, worker, id, service, event, cursor)` 的最后一项传 `""` 从当前开始，传已落盘的游标从该点之后补投。重试同一次登记沿用 worker 和请求 ID，`Unsubscribe` 使用收到的 `subscription_id`。消费方按 `EventID` 去重，落盘后确认，按 `PreviousCursor` 连续推进 `Cursor`。详见[运行时订阅](../../docs/spec/reference/app-events.md#worker-delivery)。
 - 重连会重新协商并再次进入 `Run` 回调。宿主重新登记当前快照，确认后恢复订阅。SDK 不会重放已发出的业务请求。出现 `CALL_RESULT_UNKNOWN` 时先根据原请求 ID 核实实际结果。
 

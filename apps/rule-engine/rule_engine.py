@@ -48,7 +48,7 @@ def select(row, *keys):
 
 
 def source_ref(s):
-    return key(s["service"], s["event"])
+    return key(s["instance_ref"], s["event"])
 
 
 REVIEW = {"builtin": "review", "revision": "1"}
@@ -129,7 +129,7 @@ class Rules:
         return self.db.execute(sql, args).fetchone()
 
     def bound(self, role, raw):
-        fields = ("service", "event", "view_id", "scope_id") if role == "sources" else ("service", "action")
+        fields = ("instance_ref", "event", "view_id", "scope_id") if role == "sources" else ("instance_ref", "action")
         check(isinstance(raw, dict))
         wanted = select(raw, *fields)
         for v in wanted.values():
@@ -385,8 +385,8 @@ class Rules:
         return self.rpc(
             {
                 "type": "request",
-                "target": "service",
-                "service": binding["service"],
+                "target": "instance",
+                "instance_ref": binding["instance_ref"],
                 "action": action,
                 "input": args,
                 "expected_source": target,
@@ -410,15 +410,15 @@ class Rules:
             if field == "target" and "call_agent" not in spec["effects"]:
                 continue
             binding = self.bound(role, spec[field])
-            service = catalog.get(binding["service"])
-            check(service and service.get("ready"), "service unavailable")
+            instance = catalog.get(binding["instance_ref"])
+            check(instance and instance.get("ready"), "instance unavailable")
             base = select(binding, "channel", "app")
             if field == "source":
                 check(
                     any(
                         e["name"] == binding["event"]
-                        and e["source"] == dict(base, event=binding["source_event"])
-                        for e in service.get("events") or []
+                        and e["source"] == dict(base, event=binding["event"])
+                        for e in instance.get("events") or []
                     ),
                     "source changed",
                 )
@@ -432,14 +432,14 @@ class Rules:
                     else (binding["action"],)
                 )
             for name in names:
-                item = next((x for x in service["actions"] if x["name"] == name), None)
+                item = next((x for x in instance["actions"] if x["name"] == name), None)
                 check(item and item["source"] == dict(base, action=name), "action changed")
                 if field == "handler":
                     check(item.get("action_revision") == spec[field]["revision"], "handler changed")
 
     def catalog(self):
         response = self.rpc({"type": "catalog"})
-        return {s["id"]: s for s in response["services"]}
+        return {s["id"]: s for s in response["instances"]}
 
     def tick(self):
         self.recover()
@@ -478,7 +478,7 @@ class Rules:
                     s = spec["source"]
                     packet = {
                         "type": "subscribe",
-                        "service": s["service"],
+                        "instance_ref": s["instance_ref"],
                         "event": s["event"],
                         "call_id": self.registrations.setdefault(src, uuid.uuid4().hex),
                     }
@@ -868,10 +868,10 @@ class Rules:
         source = spec["source"]
         # Stable across history repair, delivery attempts and method changes.
         decision = key(
-            select(source, "service", "view_id", "scope_id"),
+            select(source, "instance_ref", "view_id", "scope_id"),
             loc["message_id"],
             spec["purpose_ref"],
-            select(spec["target"], "service", "action") if "call_agent" in spec["effects"] else None,
+            select(spec["target"], "instance_ref", "action") if "call_agent" in spec["effects"] else None,
         )
         old = self.one("SELECT * FROM decisions WHERE id=?", decision)
         try:
@@ -984,7 +984,7 @@ class Rules:
         with self.db:
             self.db.execute("UPDATE dispatch SET attempts=attempts+1 WHERE decision=?", (decision,))
         try:
-            # The proposal never chooses service, target, occasion or evidence.
+            # The proposal never chooses instance, target, occasion or evidence.
             receipt = self.request(
                 target,
                 target["action"],

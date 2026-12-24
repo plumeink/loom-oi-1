@@ -144,8 +144,8 @@ func serve(input io.Reader, output, diagnostics io.Writer) error {
 		}
 		scope, _ := obj["context"].(map[string]any)
 		identity, _ := scope["access_identity"].(string)
-		vmcp, _ := scope["vmcp_id"].(string)
-		if identity == "" || vmcp == "" || args == nil {
+		instanceRef, _ := scope["instance_ref"].(string)
+		if identity == "" || instanceRef == "" || args == nil {
 			reject(id, "INVALID_ARGUMENT", "trusted context and input object required", handler)
 			continue
 		}
@@ -174,7 +174,7 @@ func serve(input io.Reader, output, diagnostics io.Writer) error {
 		ctx, cancel := context.WithTimeout(context.Background(), svc.Timeout())
 		calls[id] = pending{string(signature), cancel}
 		callsMu.Unlock()
-		q := fs.Request{ID: id, Handler: handler, Identity: identity, VMCP: vmcp, Input: args}
+		q := fs.Request{ID: id, Handler: handler, Identity: identity, InstanceRef: instanceRef, Input: args}
 		execution, scoped := scope["scope"]
 		wg.Add(1)
 		go func() {

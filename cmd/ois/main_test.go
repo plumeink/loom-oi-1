@@ -37,10 +37,15 @@ func testCertificates(t *testing.T, dir string) (string, string, *x509.CertPool)
 	roots.AddCert(fixture.Certificate())
 	return certPath, keyPath, roots
 }
-func testConfig(t *testing.T, dir string, server map[string]any, vmcps map[string]any) string {
+func testConfig(t *testing.T, dir string, server map[string]any, credentials map[string]any) string {
 	t.Helper()
 	server["data_file"] = filepath.Join(dir, "state.json")
-	data, _ := json.Marshal(map[string]any{"version": 1, "server": server, "vmcps": vmcps})
+	spec := map[string]any{"version": 1, "server": server}
+	if credentials != nil {
+		spec["channels"] = map[string]any{"host": map[string]any{"expected_host_id": "host", "credential_env": "TEST_HOST"}}
+		spec["instance_grants"] = []any{map[string]any{"channel": "host", "app": "fixture", "all": true, "access": map[string]any{"credential_env": "HTTPS_CONSUMER", "require_https": true}}}
+	}
+	data, _ := json.Marshal(spec)
 	path := filepath.Join(dir, "ois.yaml")
 	if e := os.WriteFile(path, data, 0600); e != nil {
 		t.Fatal(e)
@@ -50,6 +55,7 @@ func testConfig(t *testing.T, dir string, server map[string]any, vmcps map[strin
 func TestAnonymousHTTPAndOptionalHTTPS(t *testing.T) {
 	dir := t.TempDir()
 	cert, key, roots := testCertificates(t, dir)
+	t.Setenv("HTTPS_CONSUMER", "secure")
 	path := testConfig(t, dir, map[string]any{"listen": "127.0.0.1:0", "public_url": "http://localhost:25100", "https": map[string]any{"listen": "localhost:0", "public_url": "https://localhost:25101", "cert_file": cert, "key_file": key}}, map[string]any{"open": map[string]any{"tools": []string{}}, "private": map[string]any{"tools": []string{}, "access": map[string]any{"require_https": true}}})
 	service, e := newBackend(path)
 	if e != nil {
@@ -68,16 +74,19 @@ func TestAnonymousHTTPAndOptionalHTTPS(t *testing.T) {
 	defer client.CloseIdleConnections()
 	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`)
 	for _, row := range []struct {
-		endpoint int
-		vmcp     string
-		want     int
-	}{{0, "open", 200}, {0, "private", 403}, {1, "open", 200}, {1, "private", 200}} {
+		endpoint   int
+		credential string
+		want       int
+	}{{0, "", 401}, {0, "secure", 401}, {1, "", 401}, {1, "secure", 200}} {
 		ep := b.listeners[row.endpoint]
 		scheme := "http"
 		if ep.tls {
 			scheme = "https"
 		}
-		req, _ := http.NewRequest("POST", fmt.Sprintf("%s://%s/mcp/%s", scheme, ep.listener.Addr(), row.vmcp), bytes.NewReader(body))
+		req, _ := http.NewRequest("POST", fmt.Sprintf("%s://%s/mcp", scheme, ep.listener.Addr()), bytes.NewReader(body))
+		if row.credential != "" {
+			req.Header.Set("Authorization", "Bearer "+row.credential)
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		response, e := client.Do(req)
@@ -86,7 +95,7 @@ func TestAnonymousHTTPAndOptionalHTTPS(t *testing.T) {
 		}
 		response.Body.Close()
 		if response.StatusCode != row.want {
-			t.Fatalf("%s %s: %d", scheme, row.vmcp, response.StatusCode)
+			t.Fatalf("%s %s: %d", scheme, row.credential, response.StatusCode)
 		}
 	}
 }

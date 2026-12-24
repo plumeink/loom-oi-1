@@ -103,7 +103,7 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 		t.Helper()
 		var apps []protocol.AppInfo
 		if len(actions) > 0 {
-			app := protocol.AppInfo{App: "oic", Ready: true, Service: &protocol.ServiceDeclaration{Name: "oic", Actions: actions, AutoPublish: true}}
+			app := protocol.AppInfo{App: "oic", Ready: true, Exports: &protocol.AppExports{Name: "oic", Actions: actions}}
 			for _, a := range actions {
 				app.Actions = append(app.Actions, protocol.ActionInfo{Name: a, Ready: true, InputSchema: map[string]any{"type": "object"}})
 			}
@@ -129,7 +129,7 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 	}
 	// Device management must not become a published Service that can be
 	// selected by a workspace, agent, or unrelated paired consumer.
-	ingress.must("GET", "/api/v1/services/oic-"+host, "secret-admin", nil, 404)
+	ingress.must("GET", "/api/v1/instances/oic-"+host, "secret-admin", nil, 404)
 	ingress.must("POST", "/api/v1/exec", inviteIssuer, body, 403)
 	if r := call("another", "list_apps", map[string]any{}); r.status != 404 {
 		t.Fatal("wrong recipient could dispatch", r.status)
@@ -152,7 +152,7 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 	}()
 	frame := readTestFrame(t, conn)
 	if frame.Type != "invoke" || frame.App != "oic" || frame.Action != "plan_install" || frame.Input["source"] != "app/lab/fixture" ||
-		frame.Context.AccessIdentity != "oic-manager:device:"+host || frame.Context.VMCPID != "oic-"+host {
+		frame.Context.AccessIdentity != "oic-manager:device:"+host || frame.Context.InstanceRef != "oic-"+host {
 		t.Fatalf("invalid operator dispatch: %+v", frame)
 	}
 	if err := conn.WriteJSON(protocol.ResultFrame(frame.CallID, map[string]any{"plan_id": "p1"})); err != nil {
@@ -164,12 +164,12 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 	// Authorization is an issuer decision, not a property of the package,
 	// registration metadata, or the remote Host's own claims.
 	type obj = map[string]any
-	serviceID := protocol.DeviceServiceID(host, "active")
+	instanceRef := protocol.DeviceInstanceRef(host, "active")
 	app := fakeApps("active")[0]
 	app.Package = "fixture"
 	app.DevicePublisher = "lab"
 	app.DeviceRevision = "release-a"
-	app.Service = &protocol.ServiceDeclaration{Name: serviceID, Actions: []string{"exec_command"}, AutoPublish: true}
+	app.Exports = &protocol.AppExports{Name: instanceRef, Actions: []string{"exec_command"}}
 	app.Metadata = obj{"enrollment_subject": "forged", "device_app": true, "capabilities": []string{"loom.oic.v1"}}
 	show := func(apps ...protocol.AppInfo) {
 		extra = apps
@@ -177,8 +177,8 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 	}
 	check := func(want bool) {
 		t.Helper()
-		reply := ingress.must("GET", "/api/v1/consumer/services", inviteConsumer, nil, 200)
-		rows := reply.data["services"].([]any)
+		reply := ingress.must("GET", "/api/v1/consumer/instances", inviteConsumer, nil, 200)
+		rows := reply.data["instances"].([]any)
 		if !want {
 			if len(rows) != 0 {
 				t.Fatal("unexpected service", rows)
@@ -193,7 +193,7 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 		if row["revision"] != app.DeviceBindingRevision() || row["revision"] == "" {
 			t.Fatal("missing or outdated device revision", row)
 		}
-		if row["id"] != serviceID || row["ready"] != true || row["channel"] != host || row["host_id"] != host || meta["enrollment_subject"] != inviteSubject || meta["device_app"] != true || meta["instance"] != "active" || meta["publisher"] != "lab" || meta["package"] != "fixture" || meta["capabilities"] != nil || len(row["actions"].([]any)) != 1 {
+		if row["id"] != instanceRef || row["ready"] != true || row["channel"] != host || row["host_id"] != host || meta["enrollment_subject"] != inviteSubject || meta["device_app"] != true || meta["instance"] != "active" || meta["publisher"] != "lab" || meta["package"] != "fixture" || meta["capabilities"] != nil || len(row["actions"].([]any)) != 1 {
 			t.Fatal(row)
 		}
 	}
@@ -202,12 +202,42 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 	raw := strings.Repeat("a", 64)
 	digest := strings.Repeat("b", 64)
 	go func() {
-		replies <- call(inviteSubject, "plan_install", obj{"source": "app/lab/fixture", "instance": obj{"name": "active"}, "publish": true, "version": "1", "sha256": digest})
+		replies <- call(inviteSubject, "plan_install", obj{"source": "app/lab/fixture", "instance": obj{"name": "active"}, "version": "1", "sha256": digest})
 	}()
 	frame = readTestFrame(t, conn)
 	payload := obj{"plan_id": raw, "host": host, "channel": host, "sha256": digest, "version": "1",
 		"packages":  []obj{{"name": "fixture", "registry": obj{"publisher": "lab", "kind": "app", "package": "fixture"}, "actions": []string{"exec_command", "write_stdin"}}},
-		"instances": []obj{{"instance_id": "active", "package": "fixture", "service": app.Service}}}
+		"instances": []obj{{"instance_id": "active", "package": "fixture", "exports": app.Exports}}}
+	if err := conn.WriteJSON(protocol.ResultFrame(frame.CallID, payload)); err != nil {
+		t.Fatal(err)
+	}
+	// Starting the instance alone does not give the enrollment consumer access.
+	if first := awaitReply(t, replies); first.status != 200 || first.data["result"].(obj)["plan_id"] != raw {
+		t.Fatalf("unexpected grant without consent: %s", first.raw)
+	}
+	go func() { replies <- call(inviteSubject, "install_app", obj{"plan_id": raw}) }()
+	frame = readTestFrame(t, conn)
+	show(app)
+	if err := conn.WriteJSON(protocol.ResultFrame(frame.CallID, obj{"installed": true})); err != nil {
+		t.Fatal(err)
+	}
+	if r := awaitReply(t, replies); r.status != 200 {
+		t.Fatal(r.raw)
+	}
+	owner.s.mu.RLock()
+	registered := owner.s.state.Published[instanceRef].DeviceApp
+	owner.s.mu.RUnlock()
+	if !registered {
+		t.Fatal("ready instance missing from operator catalog")
+	}
+	check(false)
+	go func() {
+		replies <- call(inviteSubject, "plan_install", obj{"source": "app/lab/fixture", "instance": obj{"name": "active"}, "version": "1", "sha256": digest, "grant": true})
+	}()
+	frame = readTestFrame(t, conn)
+	if _, forwarded := frame.Input["grant"]; forwarded {
+		t.Fatal("grant reached device")
+	}
 	if err := conn.WriteJSON(protocol.ResultFrame(frame.CallID, payload)); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +259,7 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 		t.Fatal("incorrect plan dispatched")
 	}
 	broader := app
-	broader.Service = &protocol.ServiceDeclaration{Name: serviceID, Actions: []string{"exec_command", "write_stdin"}, AutoPublish: true}
+	broader.Exports = &protocol.AppExports{Name: instanceRef, Actions: []string{"exec_command", "write_stdin"}}
 	show(broader)
 	check(false)
 	show(app)
@@ -240,14 +270,14 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 		t.Fatal(r.raw)
 	}
 	check(true)
-	execBody := obj{"service": serviceID, "action": "exec_command", "arguments": obj{}}
+	execBody := obj{"expected_source": Source{host, "active", "exec_command"}, "instance_ref": instanceRef, "action": "exec_command", "arguments": obj{}}
 	ingress.must("POST", "/api/v1/exec", inviteConsumer, execBody, 409)
 	execBody["expected_revision"] = app.DeviceBindingRevision()
 	ingress.must("POST", "/api/v1/exec", inviteIssuer, execBody, 403)
 	ingress.must("POST", "/api/v1/exec", "other", execBody, 401)
 	go func() { replies <- ingress.request("POST", "/api/v1/exec", inviteConsumer, execBody, nil) }()
 	frame = readTestFrame(t, conn)
-	if frame.App != "active" || frame.Action != "exec_command" || frame.Context.VMCPID != serviceID || frame.Context.BindingRevision != app.DeviceBindingRevision() {
+	if frame.App != "active" || frame.Action != "exec_command" || frame.Context.InstanceRef != instanceRef || frame.Context.BindingRevision != app.DeviceBindingRevision() {
 		t.Fatal("incorrect device invocation", frame)
 	}
 	if err := conn.WriteJSON(protocol.ResultFrame(frame.CallID, obj{"done": true})); err != nil {

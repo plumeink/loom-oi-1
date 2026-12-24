@@ -14,10 +14,10 @@ import (
 	"github.com/wyw-ai/loom-oi/internal/protocol"
 )
 
-// A controller Service needs an explicit policy and the principal needs
-// simultaneous access to both the controller and device Services.
+// A controller instance needs an explicit policy and the principal needs
+// simultaneous access to both the controller and device instances.
 type ExecutionPolicy struct {
-	Service            string   `yaml:"service" json:"service"`
+	InstanceRef        string   `yaml:"instance_ref" json:"instance_ref"`
 	Start              string   `yaml:"start" json:"start"`
 	Update             string   `yaml:"update" json:"update"`
 	Status             string   `yaml:"status" json:"status"`
@@ -73,7 +73,7 @@ func (s *Server) validateExecutionPolicies() error {
 			}
 			seen[name] = true
 		}
-		if !validID(id) || !validID(p.Service) || id == p.Service || p.SurfaceID == "" || len(p.Actions) == 0 || p.MaxSteps < 1 || p.MaxSteps > 1000000 ||
+		if !validID(id) || !validID(p.InstanceRef) || id == p.InstanceRef || p.SurfaceID == "" || len(p.Actions) == 0 || p.MaxSteps < 1 || p.MaxSteps > 1000000 ||
 			p.MaxDurationMS < 1 || p.MaxDurationMS > 1000 || p.TTLMS < p.MaxDurationMS || p.TTLMS > 60000 ||
 			p.MaxMove < 0 || p.MaxMove > 1024 || p.MaxObservations < 1 || p.MaxObservations > 1000000 || len(p.ObservationActions) == 0 {
 			return fmt.Errorf("invalid execution policy for %q", id)
@@ -102,14 +102,14 @@ func (s *Server) validateExecutionPolicies() error {
 }
 
 func (s *Server) executionRouteLocked(ctl Source, p ExecutionPolicy, bearer string, secure bool, digest string) (protocol.ExecutionRoute, *connection, *protocol.Error) {
-	svc, identity, err := s.accessedServiceForGrantLocked(p.Service, bearer, secure, false, digest)
+	svc, identity, err := s.authorizedBindingForGrantLocked(p.InstanceRef, bearer, secure, false, digest)
 	deny := func(msg string) (protocol.ExecutionRoute, *connection, *protocol.Error) {
 		return protocol.ExecutionRoute{}, nil, protocol.Err("FORBIDDEN", msg)
 	}
-	if err != nil || svc.Access.CredentialEnv == "" || s.state.Published[p.Service].Revision != "" {
-		return deny("device requires a fixed authorized Service")
+	if err != nil || svc.Access.CredentialEnv == "" || s.state.Published[p.InstanceRef].Revision != "" {
+		return deny("device requires a fixed authorized instance")
 	}
-	route := protocol.ExecutionRoute{Controller: ctl, ControllerWorkers: s.sourceAppLocked(ctl).WorkerIDs, Service: p.Service, Identity: identity, Targets: map[string]Source{}}
+	route := protocol.ExecutionRoute{Controller: ctl, ControllerWorkers: s.sourceAppLocked(ctl).WorkerIDs, InstanceRef: p.InstanceRef, Identity: identity, Targets: map[string]Source{}}
 	if len(route.ControllerWorkers) == 0 {
 		return deny("controller must have registered process workers")
 	}
@@ -123,7 +123,7 @@ func (s *Server) executionRouteLocked(ctl Source, p ExecutionPolicy, bearer stri
 			}
 		}
 		info, ready := s.readyActionLocked(target)
-		if !ready || info.Revision != "" || !s.localMemberLocked(p.Service, target) || target.Channel != ctl.Channel && !p.AllowRemote {
+		if !ready || info.Revision != "" || !s.localMemberLocked(p.InstanceRef, target) || target.Channel != ctl.Channel && !p.AllowRemote {
 			return deny("target must be a ready fixed member within the allowed processing boundary")
 		}
 		if device.App != "" && (device.App != target.App || device.Channel != target.Channel) {
@@ -143,7 +143,7 @@ func (s *Server) executionRouteLocked(ctl Source, p ExecutionPolicy, bearer stri
 }
 func executionInt(x any) int64 { n, _ := strconv.ParseInt(fmt.Sprint(x), 10, 64); return n }
 
-func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer string, secure bool, src Source, frame *protocol.Frame) *protocol.Error {
+func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer string, secure bool, credentialEnv string, src Source, frame *protocol.Frame) *protocol.Error {
 	deny := func(msg string) *protocol.Error { return protocol.Err("FORBIDDEN", msg) }
 	paired, _ := ctx.Value(relayGrantKey{}).(string)
 	principal := secretDigest(bearer)
@@ -159,7 +159,7 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 			return protocol.Err("INTENT_SUPERSEDED", "discarded before device dispatch")
 		}
 		if x == nil || x.principal != principal || x.grant.IntentRevision != call.Intent || x.grant.ControllerGeneration != call.Generation ||
-			svc != x.grant.Service || x.route.Targets[name] != src || !s.executionMemberLocked(x, name) {
+			svc != x.grant.InstanceRef || x.route.Targets[name] != src || !s.executionMemberLocked(x, name) {
 			return deny("operation or device binding changed")
 		}
 		route, g := x.route, x.grant
@@ -173,7 +173,7 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 		return nil
 	}
 	op, _ := frame.Input["operation_id"].(string)
-	if op == "" || len(op) > 128 || strings.TrimSpace(op) != op || strings.ContainsAny(op, "/\x00") || (bearer == "" && paired == "") || s.state.Services[svc].Access.CredentialEnv == "" {
+	if op == "" || len(op) > 128 || strings.TrimSpace(op) != op || strings.ContainsAny(op, "/\x00") || (bearer == "" && paired == "") || credentialEnv == "" {
 		return deny("authenticated controller and operation ID required")
 	}
 	x := s.executions[op]
@@ -214,12 +214,13 @@ func (s *Server) bindExecutionLocked(ctx context.Context, svc, name, bearer stri
 		now := time.Now()
 		route.ExpiresAtMS = now.UnixMilli() + p.TTLMS
 		grant := protocol.ExecutionGrant{OperationID: op, ControllerGeneration: now.UnixMicro(), IntentRevision: 1, ExpiresAtMS: route.ExpiresAtMS,
-			ProgramID: program, Revision: rev, SurfaceID: p.SurfaceID, Service: p.Service, Actions: p.Actions, Keys: p.Keys, MaxSteps: p.MaxSteps, MaxDurationMS: p.MaxDurationMS,
+			ProgramID: program, Revision: rev, SurfaceID: p.SurfaceID, InstanceRef: p.InstanceRef, Actions: p.Actions, Keys: p.Keys, MaxSteps: p.MaxSteps, MaxDurationMS: p.MaxDurationMS,
 			ReadOnly: readOnly, ObservationActions: p.ObservationActions, MaxObservations: p.MaxObservations, Buttons: p.Buttons, MaxMove: p.MaxMove}
 		if len(s.executions) >= 4096 {
 			return deny("operation history capacity exceeded")
 		}
-		x = &execution{controller: svc, principal: principal, credentialEnv: s.state.Services[svc].Access.CredentialEnv, origin: s.live[src.Channel], device: peer, grant: grant, route: route, startHash: hash}
+		// Use the caller-specific grant selected during authorization. The catalog only holds the paired-only default.
+		x = &execution{controller: svc, principal: principal, credentialEnv: credentialEnv, origin: s.live[src.Channel], device: peer, grant: grant, route: route, startHash: hash}
 		x.releaseUntil = time.UnixMilli(grant.ExpiresAtMS).Add(2 * time.Second)
 		if s.native != nil && !s.admitExecutionLocked(ctx, op, x) {
 			return deny("operation already consumed or ownership unavailable")
@@ -298,8 +299,8 @@ func (s *Server) executionMemberLocked(x *execution, member string) bool {
 	if b == "" && d == "" {
 		return false
 	}
-	for _, svc := range []string{x.controller, x.grant.Service} {
-		service, identity, e := s.accessedServiceForGrantLocked(svc, b, true, false, d)
+	for _, svc := range []string{x.controller, x.grant.InstanceRef} {
+		service, identity, e := s.authorizedBindingForGrantLocked(svc, b, true, false, d)
 		if e != nil || service.Access.CredentialEnv == "" || s.state.Published[svc].Revision != "" {
 			return false
 		}
@@ -311,7 +312,7 @@ func (s *Server) executionMemberLocked(x *execution, member string) bool {
 		}
 		for name, src := range targets {
 			a, ok := s.readyActionLocked(src)
-			if !ok || a.Revision != "" || !slices.ContainsFunc(service.Actions, func(m ServiceAction) bool { return m.Name == name && m.Source == src }) {
+			if !ok || a.Revision != "" || !slices.ContainsFunc(service.Actions, func(m BoundAction) bool { return m.Name == name && m.Source == src }) {
 				return false
 			}
 			workers := x.route.DeviceWorkers
@@ -396,10 +397,29 @@ func (s *Server) authorizedExecution(r *http.Request) (string, *execution, execu
 	if x == nil || x.principal != secretDigest(token(r)) {
 		return op, nil, executionReport{}
 	}
-	if _, _, e := s.accessedServiceLocked(x.controller, token(r), r.TLS != nil, false); e != nil {
-		return op, nil, executionReport{}
+	if _, _, e := s.authorizedBindingLocked(x.controller, token(r), r.TLS != nil, false); e != nil {
+		// Losing a controller withdraws its live instance immediately. The same
+		// principal may still observe fencing and release of its own operation
+		// while the explicit status grant remains valid. No invocation is allowed.
+		if e.Code != "NOT_FOUND" || r.Method != http.MethodGet || !s.mayObserveWithdrawnController(r, x) {
+			return op, nil, executionReport{}
+		}
 	}
 	return op, x, report
+}
+func (s *Server) mayObserveWithdrawnController(r *http.Request, x *execution) bool {
+	p, ok := s.cfg.ExecutionPolicies[x.controller]
+	if !ok || p.InstanceRef != x.grant.InstanceRef || p.Start != x.route.Controller.Action {
+		return false
+	}
+	for _, g := range s.cfg.InstanceGrants {
+		if g.Channel != x.route.Controller.Channel || g.App != x.route.Controller.App || g.Access.CredentialEnv != x.credentialEnv || (!g.All && !slices.Contains(g.Actions, p.Status)) {
+			continue
+		}
+		_, err := authorizeAccess(x.controller, g.Access, token(r), r.TLS != nil)
+		return err == nil
+	}
+	return false
 }
 func (s *Server) executionStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
@@ -497,7 +517,7 @@ func (c *connection) executionRequest(ctx context.Context, f protocol.Frame) out
 		s.mu.Unlock()
 		return outcome{err: protocol.Err("INTENT_SUPERSEDED", "discarded before device dispatch")}
 	}
-	if !ok || x.route.Local || f.Target != "service" || f.Service != x.grant.Service || f.ExpectedSource != nil && *f.ExpectedSource != src || !s.executionMemberLocked(x, f.Action) {
+	if !ok || x.route.Local || f.Target != "instance" || f.InstanceRef != x.grant.InstanceRef || f.ExpectedSource != nil && *f.ExpectedSource != src || !s.executionMemberLocked(x, f.Action) {
 		return deny()
 	}
 	b, d := s.executionTokenLocked(x)
@@ -507,6 +527,6 @@ func (c *connection) executionRequest(ctx context.Context, f protocol.Frame) out
 	if d != "" {
 		ctx = context.WithValue(ctx, relayGrantKey{}, d)
 	}
-	_, result := s.invoke(ctx, f.Service, f.Action, f.Input, b, true, "", &src, nil, f.ChildID, "")
+	_, result := s.invoke(ctx, f.InstanceRef, f.Action, f.Input, b, true, "", &src, f.ChildID, "")
 	return result
 }

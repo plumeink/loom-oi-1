@@ -107,7 +107,7 @@ func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob)
 		return s.invokeDevice(ctx, scope.DeviceRecipient, *req.ExpectedSource, req.Arguments, "")
 	}
 	s.mu.RLock()
-	svc, ok := s.state.Services[req.Service]
+	svc, ok := s.state.Bindings[req.InstanceRef]
 	valid := ok && svc.Access == scope.Access && s.state.Channels[req.ExpectedSource.Channel].ExpectedHostID == scope.Host
 	s.mu.RUnlock()
 	bearer := ""
@@ -118,12 +118,12 @@ func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob)
 		var consumer AppConsumer
 		var allowed bool
 		if scope.DeviceRegistry {
-			consumer, allowed = s.registryScopeLocked(*scope.Origin, req.Service, req.Action, req.ExpectedSource)
+			consumer, allowed = s.registryScopeLocked(*scope.Origin, req.InstanceRef, req.Action, req.ExpectedSource)
 		} else {
-			consumer, allowed = s.appScopeLocked(*scope.Origin, req.Service)
+			consumer, allowed = s.appScopeLocked(*scope.Origin, req.InstanceRef)
 		}
 		s.mu.RUnlock()
-		bearer = consumer.token(req.Service)
+		bearer = consumer.token(req.InstanceRef)
 		valid = valid && allowed && scope.Origin.principal(bearer) == w.Principal
 		ctx, stop := s.watchCancellation(ctx, w.ID)
 		defer stop()
@@ -131,7 +131,7 @@ func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob)
 			return "", outcome{err: protocol.Err("FORBIDDEN", "App consumer authorization changed")}
 		}
 		ctx = context.WithValue(ctx, nativeCommandKey{}, w)
-		return s.invoke(ctx, req.Service, req.Action, req.Arguments, bearer, true, "", req.ExpectedSource, nil, req.IdempotencyKey, req.ExpectedRevision)
+		return s.invoke(ctx, req.InstanceRef, req.Action, req.Arguments, bearer, true, "", req.ExpectedSource, req.IdempotencyKey, req.ExpectedRevision)
 	}
 	if scope.Paired {
 		ctx = context.WithValue(ctx, relayGrantKey{}, w.Principal)
@@ -156,5 +156,5 @@ func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob)
 		defer stop()
 		ctx = tracked
 	}
-	return s.invoke(ctx, req.Service, req.Action, req.Arguments, bearer, scope.Secure, scope.MCPIdentity, req.ExpectedSource, req.Workspace, req.IdempotencyKey, req.ExpectedRevision)
+	return s.invoke(ctx, req.InstanceRef, req.Action, req.Arguments, bearer, scope.Secure, scope.MCPIdentity, req.ExpectedSource, req.IdempotencyKey, req.ExpectedRevision)
 }

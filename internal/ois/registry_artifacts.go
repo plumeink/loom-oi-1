@@ -28,7 +28,7 @@ var errRegistryUnavailable = errors.New("unavailable Registry artifact")
 
 func (a *RegistryArtifactsConfig) validate(cfg Config) error {
 	origin, err := url.Parse(a.Origin)
-	if cfg.DeviceRegistry == "" || cfg.Server.httpsURL() == "" || !filepath.IsAbs(a.Directory) ||
+	if cfg.DeviceRegistry == nil || cfg.Server.httpsURL() == "" || !filepath.IsAbs(a.Directory) ||
 		err != nil || origin.Hostname() == "" || origin.User != nil || origin.Path != "" || origin.RawQuery != "" ||
 		origin.Fragment != "" || origin.ForceQuery || (origin.Scheme != "https" && !(origin.Scheme == "http" && (origin.Hostname() == "127.0.0.1" || origin.Hostname() == "::1"))) {
 		return errors.New("registry_artifacts requires device_registry, TLS, an absolute directory and an approved local or HTTPS origin")

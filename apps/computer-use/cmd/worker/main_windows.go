@@ -29,10 +29,10 @@ type frame struct {
 	Handler     string         `json:"handler"`
 	Input       map[string]any `json:"input"`
 	Context     struct {
-		Identity string         `json:"access_identity"`
-		VMCP     string         `json:"vmcp_id"`
-		Service  string         `json:"service_id"`
-		Grant    executionGrant `json:"execution_grant"`
+		Identity    string `json:"access_identity"`
+		InstanceRef string `json:"instance_ref"`
+
+		Grant executionGrant `json:"execution_grant"`
 	} `json:"context"`
 }
 
@@ -188,7 +188,7 @@ func serve(input io.Reader, output io.Writer, capture func() (*image.RGBA, error
 			fail(req.ID, "CONTROL_DENIED", "physical screenshots unavailable on a synthetic surface")
 			continue
 		}
-		if req.Type != "invoke" || req.Handler != "screenshot" || len(req.Input) != 0 || req.Context.Identity == "" || (req.Context.VMCP == "" && req.Context.Service == "") {
+		if req.Type != "invoke" || req.Handler != "screenshot" || len(req.Input) != 0 || req.Context.Identity == "" || req.Context.InstanceRef == "" {
 			fail(req.ID, "INVALID_ARGUMENT", "screenshot requires trusted context and accepts no arguments")
 			continue
 		}

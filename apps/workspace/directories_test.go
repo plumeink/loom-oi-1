@@ -20,7 +20,7 @@ func TestArchiveRecoveryAndGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := App{directories: newDirectories(stateDir), state: state{Projects: map[string]Definition{d.ID: d}}}
-	subject := protocol.Subject{Kind: "agent", Service: "office", Host: "host", Issuer: "ois", Namespace: "tenant", ID: "writer", Principal: "principal", Expires: time.Now().Add(time.Hour).UnixMilli(), Actions: []string{"directory_info", "archive_directory", "start_directory", "read_file", "write_file", "read_archive"}}
+	subject := protocol.Subject{Kind: "agent", InstanceRef: "office", Host: "host", Issuer: "ois", Namespace: "tenant", ID: "writer", Principal: "principal", Expires: time.Now().Add(time.Hour).UnixMilli(), Actions: []string{"directory_info", "archive_directory", "start_directory", "read_file", "write_file", "read_archive"}}
 	call := func(name string, in obj, key string) (any, error) {
 		t.Helper()
 		return a.Directory(d.ID, "p1", protocol.Frame{CallID: "lease", Handler: name, Input: in, Context: protocol.Context{AccessIdentity: "managed:id", Subject: &subject, BindingRevision: "p1", IdempotencyKey: key}})

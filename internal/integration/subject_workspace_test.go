@@ -45,12 +45,12 @@ func TestSubjectWorkspaceBundle(t *testing.T) {
 	if office["status"] != "ready" {
 		t.Fatal(office)
 	}
-	service := manager + "-" + office["workspace_id"].(string)
+	projectRef := manager + "-" + office["workspace_id"].(string)
 	grant := func(id string, extra ...string) (string, string) {
 		p := d.post("/api/v1/consumer/pairings", "", obj{})
 		actions := append([]string{"directory_info", "write_file", "read_file", "list_directory"}, extra...)
-		g := d.post(p["verification_path"].(string)+"/approve", "admin-secret", obj{"user_code": p["user_code"], "services": []string{service},
-			"subjects": obj{service: obj{"kind": "session", "namespace": "tenant", "id": id, "expires_at_ms": time.Now().Add(time.Hour).UnixMilli(), "actions": actions}}})
+		g := d.post(p["verification_path"].(string)+"/approve", "admin-secret", obj{"user_code": p["user_code"], "instances": []string{projectRef},
+			"subjects": obj{projectRef: obj{"kind": "session", "namespace": "tenant", "id": id, "expires_at_ms": time.Now().Add(time.Hour).UnixMilli(), "actions": actions}}})
 		token := d.post("/api/v1/consumer/pairings/"+p["id"].(string)+"/token", "", obj{"device_code": p["device_code"]})
 		return token["access_token"].(string), g["grant_id"].(string)
 	}
@@ -92,7 +92,7 @@ func TestSubjectWorkspaceBundle(t *testing.T) {
 	}
 	call := func(token, action string, input obj, key string, want string) obj {
 		t.Helper()
-		_, b := httpCall("POST", "/api/v1/exec", token, obj{"service": service, "action": action, "arguments": input,
+		_, b := httpCall("POST", "/api/v1/exec", token, obj{"instance_ref": projectRef, "action": action, "arguments": input,
 			"expected_source": members[action], "expected_revision": rows[0]["revision"], "idempotency_key": key})
 		var out struct {
 			Result obj
@@ -125,7 +125,7 @@ func TestSubjectWorkspaceBundle(t *testing.T) {
 	for i, pair := range []string{one, replica} {
 		wg.Go(func() {
 			name := []string{"a.txt", "b.txt"}[i]
-			code, b := httpCall("POST", "/api/v1/exec", pair, obj{"service": service, "action": "write_file", "arguments": obj{"path": name, "content": name},
+			code, b := httpCall("POST", "/api/v1/exec", pair, obj{"instance_ref": projectRef, "action": "write_file", "arguments": obj{"path": name, "content": name},
 				"expected_source": members["write_file"], "expected_revision": rows[0]["revision"]})
 			if code != 200 {
 				errs <- string(b)

@@ -25,9 +25,9 @@ func TestStartupCallerProcess(t *testing.T) {
 		os.Exit(2)
 	}
 	out.Encode(protocol.Frame{Type: "ready", Protocol: 1, Handlers: []string{"probe"}})
-	out.Encode(protocol.Frame{Type: "request", CallID: "one", Target: "service", Service: "svc", Action: "read"})
+	out.Encode(protocol.Frame{Type: "request", CallID: "one", Target: "instance", InstanceRef: "svc", Action: "read"})
 	out.Encode(protocol.Frame{Type: "publish", CallID: "two", Event: "seen"})
-	out.Encode(protocol.Frame{Type: "subscribe", CallID: "three", Service: "svc", Event: "changed"})
+	out.Encode(protocol.Frame{Type: "subscribe", CallID: "three", InstanceRef: "svc", Event: "changed"})
 	for range 3 {
 		var reply protocol.Frame
 		if in.Decode(&reply) != nil || reply.Type != "result" || string(reply.Result) != `"`+reply.CallID+`"` {

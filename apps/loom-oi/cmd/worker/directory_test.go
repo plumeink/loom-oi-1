@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func TestRestrictedDirectoryAndWrites(t *testing.T) {
+func TestRestrictedReadOnlyDirectory(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -26,13 +26,16 @@ func TestRestrictedDirectoryAndWrites(t *testing.T) {
 			}})
 			return
 		}
-		if r.Method == "PUT" {
-			w.WriteHeader(201)
-			json.NewEncoder(w).Encode(object{"id": "owned"})
-			return
+		if r.Method != http.MethodGet {
+			t.Error("expected a read-only request")
 		}
-		if r.Method == "DELETE" {
-			w.WriteHeader(204)
+		visible := object{"id": "owned", "access": object{"credential_env": "PRIVATE"}, "metadata": object{"enrollment_subject": "OWNER"}, "actions": []object{{"name": "read", "source": source{"ca", "skills", "read_skill"}, "description": "Read a skill"}}}
+		switch r.URL.Path {
+		case "/api/v1/instances":
+			json.NewEncoder(w).Encode(object{"items": []object{visible, {"id": "private"}}})
+			return
+		case "/api/v1/instances/owned":
+			json.NewEncoder(w).Encode(visible)
 			return
 		}
 		http.NotFound(w, r)
@@ -43,8 +46,8 @@ func TestRestrictedDirectoryAndWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := caller{"manage", "consumer:manage:TOKEN"}
-	rule := accessRule{c.Service, c.Identity, []string{"a"}, []source{{"ca", "skills", "read_skill"}}, nil, []string{"owned"}}
-	cfg, _ := json.Marshal(object{"base_url": server.URL, "admin_token_file": tokenFile, "callers": []accessRule{rule}})
+	rule := accessRule{c.InstanceRef, c.Identity, []string{"a"}, []source{{"ca", "skills", "read_skill"}}, []string{"owned"}}
+	cfg, _ := json.Marshal(object{"base_url": server.URL, "admin_token_file": tokenFile, "allowed_callers": []accessRule{rule}})
 	m, err := configure(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -61,32 +64,41 @@ func TestRestrictedDirectoryAndWrites(t *testing.T) {
 	if len(items) != 1 || items[0]["source"] != (source{"ca", "skills", "read_skill"}) {
 		t.Fatal(items)
 	}
-	svc := object{"actions": []object{{"name": "read", "source": rule.Sources[0]}}, "access": object{"credential_env": "TEST"}, "publish": object{"mcp": true}}
-	if _, err = request(c, "apply_service", object{"id": "owned", "service": svc}); err != nil {
+	rows, err = request(c, "list_instances", object{})
+	if err != nil {
 		t.Fatal(err)
 	}
+	items = rows.(object)["items"].([]object)
+	if len(items) != 1 || items[0]["instance_ref"] != "owned" || items[0]["access"] != nil || items[0]["metadata"] != nil {
+		t.Fatal(items)
+	}
+	detail, err := request(c, "get_instance", object{"instance_ref": "owned"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.(object)["actions"].([]object)[0]["description"] != "Read a skill" || detail.(object)["access"] != nil || detail.(object)["metadata"] != nil {
+		t.Fatal(detail)
+	}
 	before := calls
-	svc["actions"] = []object{{"source": source{"cb", "skills", "read_skill"}}}
 	for _, tc := range []struct {
 		act  string
 		args object
 	}{
-		{"apply_service", object{"id": "owned", "service": svc}}, {"get_service", object{"id": "another"}}, {"delete_service", object{"id": "another"}},
-		{"list_apps", object{"host_id": "b"}}, {"apply_service", object{"id": "../outside", "service": svc}},
-		{"list_services", object{"identity": "spoof"}},
+		{"get_instance", object{"instance_ref": "another"}},
+		{"get_instance", object{"instance_ref": "../outside"}},
+		{"list_apps", object{"host_id": "b"}},
+		{"list_instances", object{"identity": "spoof"}},
+		{"delete_instance", object{"instance_ref": "owned"}},
 	} {
-		if _, err = request(c, tc.act, tc.args); err == nil {
-			t.Fatal(tc.act, "unexpected success")
+		if _, err := request(c, tc.act, tc.args); err == nil {
+			t.Fatal("unexpected success", tc)
 		}
 	}
-	if _, err = request(caller{"other", c.Identity}, "list_services", object{}); err == nil {
-		t.Fatal("accepted mismatched service")
+	if _, err := request(caller{"other", c.Identity}, "list_instances", object{}); err == nil {
+		t.Fatal("mismatched instance")
 	}
 	if calls != before {
 		t.Fatal("out of scope HTTP request")
-	}
-	if _, err = request(c, "delete_service", object{"id": "owned"}); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -112,12 +124,12 @@ func TestManagementUpstreamDoesNotForwardTokenOrDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := caller{"catalog", "consumer:catalog:READ"}
-	cfg, _ := json.Marshal(object{"base_url": ois.URL, "admin_token_file": tokenFile, "callers": []object{{"service": c.Service, "identity": c.Identity}}})
+	cfg, _ := json.Marshal(object{"base_url": ois.URL, "admin_token_file": tokenFile, "allowed_callers": []object{{"instance_ref": c.InstanceRef, "identity": c.Identity}}})
 	m, err := configure(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, action := range []string{"list_hosts", "list_services"} {
+	for _, action := range []string{"list_hosts", "list_instances"} {
 		if _, err := m.call(context.Background(), c, action, json.RawMessage("{}")); err == nil || strings.Contains(err.Error(), secret) {
 			t.Fatal("expected a sanitized management error")
 		}

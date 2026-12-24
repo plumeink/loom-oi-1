@@ -333,7 +333,7 @@ Go encoding/json 会替换非法 UTF-8 或孤立的 UTF-16 surrogate 转义，�
 
 range 的坐标基于剥离文件开头 BOM 后的文本视图，第一处正文为 (1,0)，内部文件偏移仍包含 BOM；search_content 采用同一视图。空文件或仅有 BOM 时，text=""、start=end=(1,0)、eof=true、next_cursor=null，revision 分别计算各自原始字节。start_line 超过 EOF 时返回空正文，位置为实际 EOF，不伪造请求行号。LF 推进行号并清零列，CRLF 不拆分，孤立 CR 计作正文；从长行中间续读时剩余部分计为本页第一行。
 
-cursor 使用随机 worker 实例标识及 HMAC，绑定 handler、归一化路径、access_identity、vmcp_id、续读位置、观察值和到期时间。路径及身份以固定长度摘要绑定，不能把允许的长路径直接 Base64 后塞进 4096 字符的令牌；调用仍传 path 供核对。重启后密钥变化，旧 cursor 返回 CURSOR_EXPIRED；无需每页持有文件句柄或永久缓存正文。cursor 不能被当作写入授权。
+cursor 使用随机 worker 实例标识及 HMAC，绑定 handler、归一化路径、access_identity、instance_ref、续读位置、观察值和到期时间。路径及身份以固定长度摘要绑定，不能把允许的长路径直接 Base64 后塞进 4096 字符的令牌；调用仍传 path 供核对。重启后密钥变化，旧 cursor 返回 CURSOR_EXPIRED；无需每页持有文件句柄或永久缓存正文。cursor 不能被当作写入授权。
 
 完整 revision 的格式为 sha256:<64 hex>。它标识读取到的字节，不表示读操作持有跨调用锁，也不阻止外部程序在读取期间原地修改。读取前后元信息校验用于发现通常的变化，无法把普通文件读取变成跨进程快照。
 

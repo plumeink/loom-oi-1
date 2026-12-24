@@ -2,7 +2,7 @@
 
 **架构与验收边界。** OIS 定义统一接入协议，按实例登记自动发布能力并核定使用范围。独立 OIC 和已有服务可以用同一个 OIC SDK 接入。Core 负责消息传递、路由和恢复。何时发布事实、怎样消费或调用其他能力由应用决定。
 
-[目标与验收](../goals/host-events.md) · [实例发布边界（待实现）](../reference/service.md#instance-publication) · [OIApp v2 清单与运行契约](../reference/app-events.md)
+[目标与验收](../goals/host-events.md) · [实例发布边界](../reference/service.md#instance-publication) · [OIApp v2 清单与运行契约](../reference/app-events.md)
 
 ## 从单次调用到双向协作
 

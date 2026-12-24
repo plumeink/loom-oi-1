@@ -15,7 +15,7 @@ import (
 
 func (d deviceTrial) catalog(token string) []map[string]any {
 	d.t.Helper()
-	req, e := http.NewRequest("GET", d.server.URL+"/api/v1/consumer/services", nil)
+	req, e := http.NewRequest("GET", d.server.URL+"/api/v1/consumer/instances", nil)
 	if e != nil {
 		d.t.Fatal(e)
 	}
@@ -25,11 +25,11 @@ func (d deviceTrial) catalog(token string) []map[string]any {
 		d.t.Fatal(e)
 	}
 	defer res.Body.Close()
-	var out struct{ Services []map[string]any }
+	var out struct{ Instances []map[string]any }
 	if e = json.NewDecoder(res.Body).Decode(&out); e != nil || res.StatusCode != 200 {
 		d.t.Fatal(e, res.StatusCode)
 	}
-	return out.Services
+	return out.Instances
 }
 
 func TestDeviceWorkspaceBundle(t *testing.T) {
@@ -82,13 +82,13 @@ func TestDeviceWorkspaceBundle(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatal(rows)
 	}
-	run := func(service, action string, input map[string]any) map[string]any {
+	run := func(instance, action string, input map[string]any) map[string]any {
 		t.Helper()
 		for _, row := range rows {
-			if row["id"] != service {
+			if row["id"] != instance {
 				continue
 			}
-			if row["ready"] != true || len(row["actions"].([]any)) != 12 || row["revision"] == nil || row["metadata"].(map[string]any)["manager_service"] != manager {
+			if row["ready"] != true || len(row["actions"].([]any)) != 12 || row["revision"] == nil || row["metadata"].(map[string]any)["manager_ref"] != manager {
 				t.Fatal(row)
 			}
 			for _, item := range row["actions"].([]any) {
@@ -96,7 +96,7 @@ func TestDeviceWorkspaceBundle(t *testing.T) {
 				if member["name"] != action {
 					continue
 				}
-				result := d.post("/api/v1/exec", token, map[string]any{"service": service, "action": action, "arguments": input, "expected_source": member["source"], "expected_revision": row["revision"]})
+				result := d.post("/api/v1/exec", token, map[string]any{"instance_ref": instance, "action": action, "arguments": input, "expected_source": member["source"], "expected_revision": row["revision"]})
 				value, ok := result["result"].(map[string]any)
 				if !ok {
 					t.Fatal(result["error"])
@@ -104,7 +104,7 @@ func TestDeviceWorkspaceBundle(t *testing.T) {
 				return value
 			}
 		}
-		t.Fatal("service or member missing", service, action)
+		t.Fatal("instance or member missing", instance, action)
 		return nil
 	}
 	for index, svc := range []string{first, second} {

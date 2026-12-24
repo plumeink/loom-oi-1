@@ -7,23 +7,26 @@ import (
 )
 
 func TestDeviceRegistryScope(t *testing.T) {
-	t.Setenv("REGISTRY_READ", "service")
+	t.Setenv("REGISTRY_READ", "instance_ref")
 	t.Setenv("REGISTRY_HOST", "host")
-	s := &Server{cfg: Config{DeviceRegistry: "catalog"}, state: persisted{InstanceID: "test",
+	s := &Server{cfg: Config{DeviceRegistry: &RegistrySource{Channel: "store", App: "registry", CredentialEnv: "REGISTRY_READ"}}, state: persisted{InstanceID: "test",
 		Channels: map[string]Channel{
 			"reader": {ExpectedHostID: "laptop"},
 			"guest":  {ExpectedHostID: "other"},
 			"store":  {ExpectedHostID: "registry", CredentialEnv: "REGISTRY_HOST"},
 		},
 		HostTokens: map[string]string{"reader": "authenticated"},
-		Services:   map[string]Service{},
+		Bindings:   map[string]instanceBinding{},
 	}}
-	svc := Service{Access: Access{CredentialEnv: "REGISTRY_READ", RequireHTTPS: true}}
+	svc := instanceBinding{Access: Access{CredentialEnv: "REGISTRY_READ", RequireHTTPS: true}}
 	for _, action := range []string{"search_packages", "resolve_package", "list_versions", "get_package", "search_bundles", "get_bundle"} {
-		svc.Actions = append(svc.Actions, ServiceAction{Name: action, Source: Source{Channel: "store", App: "registry", Action: action}})
+		svc.Actions = append(svc.Actions, BoundAction{Name: action, Source: Source{Channel: "store", App: "registry", Action: action}})
 	}
-	s.state.Services["catalog"] = svc
-	s.state.Services["other"] = svc
+	s.state.Published = map[string]hostPublication{"catalog": {Host: "registry", Channel: "store", App: "registry", Automatic: true}}
+	s.cfg.InstanceGrants = []InstanceGrant{{Channel: "store", App: "registry", All: true, Access: svc.Access}}
+	s.cfg.Channels = s.state.Channels
+	s.state.Bindings["catalog"] = svc
+	s.state.Bindings["other"] = svc
 	o := appOrigin{"reader", "laptop", "oic"}
 	for _, m := range svc.Actions {
 		if _, ok := s.registryScopeLocked(o, "catalog", m.Name, &m.Source); !ok {
@@ -37,18 +40,18 @@ func TestDeviceRegistryScope(t *testing.T) {
 		t.Fatal("granted anonymous or mismatched channel")
 	}
 	source := svc.Actions[0].Source
-	request := protocol.Frame{Type: "request", App: "oic", ChildID: "query", Target: "registry", Service: "catalog", Action: source.Action, ExpectedSource: &source}
+	request := protocol.Frame{Type: "request", App: "oic", ChildID: "query", Target: "registry", InstanceRef: "catalog", Action: source.Action, ExpectedSource: &source}
 	c := &connection{s: s, channel: "reader", hostID: "laptop", secureDevice: true, registered: true}
 	s.live = map[string]*connection{"reader": c}
 	for _, modify := range []func(*protocol.Frame){
-		func(f *protocol.Frame) { f.Service = "other" },
+		func(f *protocol.Frame) { f.InstanceRef = "other" },
 		func(f *protocol.Frame) { f.App = "worker" },
 		func(f *protocol.Frame) { f.Type = "catalog" },
 		func(f *protocol.Frame) { f.Type = "publish" },
 		func(f *protocol.Frame) { f.Action = "publish_package" },
 		func(f *protocol.Frame) { f.ExpectedSource = nil },
 		func(f *protocol.Frame) { f.ExpectedSource = &svc.Actions[1].Source },
-		func(f *protocol.Frame) { f.Target = "service" },
+		func(f *protocol.Frame) { f.Target = "instance" },
 		func(f *protocol.Frame) { f.ParentCallID = "upstream" },
 	} {
 		f := request
@@ -66,11 +69,12 @@ func TestDeviceRegistryScope(t *testing.T) {
 		t.Fatal("write alias advertised")
 	}
 	svc.Actions[0].Source = source
-	s.cfg.DeviceRegistry = ""
+	previous := s.cfg.DeviceRegistry
+	s.cfg.DeviceRegistry = nil
 	if s.deviceRegistryLocked("reader", "laptop") != nil {
 		t.Fatal("deployment did not opt in")
 	}
-	s.cfg.DeviceRegistry = "catalog"
+	s.cfg.DeviceRegistry = previous
 	t.Setenv("REGISTRY_READ", "")
 	if s.deviceRegistryLocked("reader", "laptop") != nil {
 		t.Fatal("missing credential widened access")

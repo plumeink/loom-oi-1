@@ -61,16 +61,16 @@ func subjectPart(id string) bool {
 	return len(id) > 0 && len(id) <= 256 && strings.TrimSpace(id) == id && !strings.ContainsAny(id, "\r\n\x00")
 }
 
-func (s *Server) subjectKindLocked(service string) string {
-	pub := s.state.Published[service]
+func (s *Server) subjectKindLocked(instance string) string {
+	pub := s.state.Published[instance]
 	if !pub.Aggregate {
 		return ""
 	}
 	kind, _ := pub.Metadata["subject_kind"].(string)
 	return kind
 }
-func (s *Server) subjectGrantValidLocked(service string, g subjectGrant) bool {
-	if !subjectPart(g.Namespace) || g.Expires <= time.Now().UnixMilli() || g.Kind != s.subjectKindLocked(service) ||
+func (s *Server) subjectGrantValidLocked(instance string, g subjectGrant) bool {
+	if !subjectPart(g.Namespace) || g.Expires <= time.Now().UnixMilli() || g.Kind != s.subjectKindLocked(instance) ||
 		(g.Kind != "agent" && g.Kind != "session" && g.Kind != "user") || len(g.Actions) == 0 {
 		return false
 	}
@@ -91,17 +91,17 @@ func (s *Server) subjectGrantValidLocked(service string, g subjectGrant) bool {
 		return false
 	}
 	for _, action := range g.Actions {
-		if !slices.ContainsFunc(s.state.Services[service].Actions, func(m ServiceAction) bool { return m.Name == action }) {
+		if !slices.ContainsFunc(s.state.Bindings[instance].Actions, func(m BoundAction) bool { return m.Name == action }) {
 			return false
 		}
 	}
 	return true
 }
 
-func (s *Server) resolveSubjectLocked(ctx context.Context, service, action, bearer, relayDigest string) (*protocol.Subject, *protocol.Error) {
+func (s *Server) resolveSubjectLocked(ctx context.Context, instance, action, bearer, relayDigest string) (*protocol.Subject, *protocol.Error) {
 	claim, _ := ctx.Value(subjectKey{}).(*nativeSubject)
 	deny := protocol.Err("SUBJECT_REQUIRED", "reconnect through an approved identity with permission for this action")
-	if s.subjectKindLocked(service) == "" {
+	if s.subjectKindLocked(instance) == "" {
 		if claim != nil {
 			return nil, deny
 		}
@@ -111,11 +111,11 @@ func (s *Server) resolveSubjectLocked(ctx context.Context, service, action, bear
 		relayDigest = secretDigest(bearer)
 	}
 	grant := s.state.ConsumerGrants[relayDigest]
-	g, ok := grant.Subjects[service]
-	if !ok || (claim != nil && g.Peer == "") || !s.subjectGrantValidLocked(service, g) || !slices.Contains(g.Actions, action) {
+	g, ok := grant.Subjects[instance]
+	if !ok || (claim != nil && g.Peer == "") || !s.subjectGrantValidLocked(instance, g) || !slices.Contains(g.Actions, action) {
 		return nil, deny
 	}
-	subject := &protocol.Subject{Host: s.state.Published[service].Host, Kind: g.Kind, Issuer: s.state.InstanceID, Namespace: g.Namespace, ID: g.ID, Principal: grant.ID, Service: service, Actions: g.Actions, Expires: g.Expires}
+	subject := &protocol.Subject{Host: s.state.Published[instance].Host, Kind: g.Kind, Issuer: s.state.InstanceID, Namespace: g.Namespace, ID: g.ID, Principal: grant.ID, InstanceRef: instance, Actions: g.Actions, Expires: g.Expires}
 	if g.Peer != "" {
 		parent := parentFrom(ctx)
 		if claim == nil || parent == nil || parent.peer != g.Peer || claim.Deployment != g.Namespace || claim.Owner != g.Owner ||

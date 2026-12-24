@@ -21,27 +21,31 @@ func (s *Server) registryChannelLocked(channel string) bool {
 	return s.state.HostTokens[channel] != "" || os.Getenv(s.state.Channels[channel].CredentialEnv) != ""
 }
 
-// The server selects one static, credential-protected read Service. Neither
-// auto-publication nor a similarly named App can opt into this policy.
+// The server pins a trusted source and a read-only instance grant.
+// A matching package or display name alone must never confer this trust.
 func (s *Server) deviceRegistryLocked(channel, host string) *protocol.DeviceRegistry {
-	id := s.cfg.DeviceRegistry
-	if id == "" || host == "" || s.state.Channels[channel].ExpectedHostID != host || !s.registryChannelLocked(channel) {
+	cfg := s.cfg.DeviceRegistry
+	if cfg == nil || host == "" || s.state.Channels[channel].ExpectedHostID != host || !s.registryChannelLocked(channel) {
 		return nil
 	}
-	svc := s.state.Services[id]
-	_, legacy := s.state.VMCPS[id]
-	_, published := s.state.Published[id]
-	if legacy || published || s.state.WorkspaceHosts[id] != "" || s.isManagerLocked(id) || len(svc.Events) > 0 || len(svc.Actions) > 6 {
+	id := ""
+	for key, pub := range s.state.Published {
+		if pub.Automatic && pub.Channel == cfg.Channel && pub.App == cfg.App {
+			if id != "" {
+				return nil
+			}
+			id = key
+		}
+	}
+	bearer := os.Getenv(cfg.CredentialEnv)
+	if id == "" || bearer == "" {
 		return nil
 	}
-	bearer := os.Getenv(svc.Access.CredentialEnv)
-	if bearer == "" {
+	svc, _, err := s.authorizedBindingLocked(id, bearer, true, false)
+	if err != nil || svc.Access.CredentialEnv != cfg.CredentialEnv || len(svc.Events) > 0 || len(svc.Actions) > 6 {
 		return nil
 	}
-	if _, _, err := s.accessedServiceLocked(id, bearer, true, false); err != nil {
-		return nil
-	}
-	r := &protocol.DeviceRegistry{InstanceID: s.state.InstanceID, Service: id, Sources: make(map[string]Source)}
+	r := &protocol.DeviceRegistry{InstanceID: s.state.InstanceID, InstanceRef: id, Sources: make(map[string]Source)}
 	for _, member := range svc.Actions {
 		r.Sources[member.Name] = member.Source
 	}
@@ -55,15 +59,15 @@ func (s *Server) deviceRegistryLocked(channel, host string) *protocol.DeviceRegi
 
 // Recheck at acceptance and again on the dispatching replica. This is a
 // separate scope from app_consumers, with no catalog or subscription rights.
-func (s *Server) registryScopeLocked(origin appOrigin, service, action string, expected *Source) (AppConsumer, bool) {
+func (s *Server) registryScopeLocked(origin appOrigin, instance, action string, expected *Source) (AppConsumer, bool) {
 	r := s.deviceRegistryLocked(origin.Channel, origin.Host)
-	if r == nil || origin.App != "oic" || service != r.Service || expected == nil {
+	if r == nil || origin.App != "oic" || instance != r.InstanceRef || expected == nil {
 		return AppConsumer{}, false
 	}
 	if source, ok := r.Sources[action]; !ok || source != *expected {
 		return AppConsumer{}, false
 	}
-	return AppConsumer{Services: []string{service}, CredentialEnv: s.state.Services[service].Access.CredentialEnv}, true
+	return AppConsumer{Instances: []string{instance}, CredentialEnv: s.cfg.DeviceRegistry.CredentialEnv}, true
 }
 
 func (c *connection) deviceRegistryRequest(ctx context.Context, f protocol.Frame) outcome {
@@ -72,19 +76,19 @@ func (c *connection) deviceRegistryRequest(ctx context.Context, f protocol.Frame
 	}
 	s := c.s
 	s.mu.RLock()
-	scope, ok := s.registryScopeLocked(c.origin(f), f.Service, f.Action, f.ExpectedSource)
+	scope, ok := s.registryScopeLocked(c.origin(f), f.InstanceRef, f.Action, f.ExpectedSource)
 	s.mu.RUnlock()
 	if !ok {
 		return appDenied()
 	}
-	bearer := scope.token(f.Service)
+	bearer := scope.token(f.InstanceRef)
 	if bearer == "" {
 		return appDenied()
 	}
 	// The upstream cursor can contain a private package name even when
 	// the last row of a page was filtered. Bind it to the requesting device.
 	var pages cipher.AEAD
-	aad := []byte(c.channel + "\x00" + f.Service + "\x00" + f.Action)
+	aad := []byte(c.channel + "\x00" + f.InstanceRef + "\x00" + f.Action)
 	if s.cfg.RegistryArtifacts != nil {
 		key := sha256.Sum256([]byte("loom.device-registry.cursor.v1\x00" + bearer))
 		block, _ := aes.NewCipher(key[:])
@@ -110,7 +114,7 @@ func (c *connection) deviceRegistryRequest(ctx context.Context, f protocol.Frame
 		response = c.activeCall(ctx, f, scope, bearer)
 	} else {
 		key := storage.Digest(c.channel, "registry", f.ChildID)
-		_, response = s.invoke(ctx, f.Service, f.Action, f.Input, bearer, true, "", f.ExpectedSource, nil, key, f.ExpectedRevision)
+		_, response = s.invoke(ctx, f.InstanceRef, f.Action, f.Input, bearer, true, "", f.ExpectedSource, key, f.ExpectedRevision)
 	}
 	if response.err != nil {
 		return response

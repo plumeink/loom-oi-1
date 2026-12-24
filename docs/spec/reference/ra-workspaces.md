@@ -1,6 +1,6 @@
 # 工作区管理、实例与项目成员绑定
 
-**目标，待实现与联验。** 下列项目按[实例发布契约](service.md#instance-publication)接入。当前运行版仍有管理和项目执行 Service，字段仅用于[存量核对](#legacy)。
+**工作区实例契约。** 下列项目按[实例发布契约](service.md#instance-publication)接入。当前运行版仍有管理和项目执行 Service，字段仅用于[存量核对](#legacy)。
 
 **工作区接入契约。** 新装使用[官方 Bundle](../../../scripts/workspace/bundle.yaml)，已有内置工作区和按 Host 聚合的部署见[存量协议与迁移](#legacy)。由官方 `workspace` OIApp 决定项目如何组织，OIC 和 OIS 分别提供通用的实例管理和自动发布。Remote Agent（RA）按同一份授权目录维护 Agent 和 Session 的选择。[目标与 MAC-WS-01](../goals/ra-workspaces.md#mac-ws-01) · [包和 Bundle](packages.md) · [连接与配对协议](ois-api.md#消费者连接和配对)
 

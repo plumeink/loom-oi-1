@@ -17,7 +17,7 @@ type (
 	AppInfo            = protocol.AppInfo
 	ActionInfo         = protocol.ActionInfo
 	EventInfo          = protocol.EventInfo
-	ServiceDeclaration = protocol.ServiceDeclaration
+	ServiceDeclaration = protocol.AppExports
 	Publication        = protocol.Publication
 	PublishedMember    = protocol.PublishedMember
 	Source             = protocol.Source

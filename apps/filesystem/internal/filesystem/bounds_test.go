@@ -32,7 +32,7 @@ func TestPreflightBoundsAndStreaming(t *testing.T) {
 	if first["revision"] != nil || first["text"] != "xxxxxxxxx" {
 		t.Fatal(first)
 	}
-	_, e := s.Call(context.Background(), Request{"other", "read_file", "other identity", "vmcp", Object{"path": "log", "cursor": first["next_cursor"]}})
+	_, e := s.Call(context.Background(), Request{"other", "read_file", "other identity", "instanceRef", Object{"path": "log", "cursor": first["next_cursor"]}})
 	if e == nil || e.Code != "STALE_CURSOR" {
 		t.Fatal(e)
 	}
@@ -61,7 +61,7 @@ func TestCancellationWhileWaitingForWriteSlot(t *testing.T) {
 	t.Cleanup(func() { <-s.writeSlot })
 	ctx, cancel := context.WithCancel(context.Background())
 	q := Request{
-		ID: "pending-write", Handler: "write_file", Identity: "tester", VMCP: "scope",
+		ID: "pending-write", Handler: "write_file", Identity: "tester", InstanceRef: "scope",
 		Input: Object{"path": "new/private.txt", "content": "pending", "create_parents": true},
 	}
 	done := make(chan *Failure, 1)

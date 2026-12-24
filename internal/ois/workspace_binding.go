@@ -12,7 +12,7 @@ import (
 )
 
 type workspaceApproval struct {
-	Service     string `json:"service"`
+	InstanceRef string `json:"instance_ref"`
 	OldRevision string `json:"old_revision"`
 	NewRevision string `json:"new_revision"`
 	ReviewID    string `json:"review_id"`
@@ -66,10 +66,10 @@ func (s *Server) workspaceReviewLocked(channel string) *workspaceReview {
 		!slices.Contains(cfg.ManagedApps, e.Policy.ManagedApp) {
 		return nil
 	}
-	pub := s.state.Published[b.Service]
-	svc := s.state.Services[b.Service]
+	pub := s.state.Published[b.InstanceRef]
+	svc := s.state.Bindings[b.InstanceRef]
 	wid, _ := pub.Metadata["workspace_id"].(string)
-	if !validID(wid) || b.WorkspaceID != "" && b.WorkspaceID != wid || b.DeclaredID != e.Policy.ManagedApp+"-"+wid || pub.localID(b.Service) != b.DeclaredID ||
+	if !validID(wid) || b.WorkspaceID != "" && b.WorkspaceID != wid || b.DeclaredID != e.Policy.ManagedApp+"-"+wid || pub.localID(b.InstanceRef) != b.DeclaredID ||
 		pub.Package != b.Package || pub.Metadata["binding_revision"] != pub.Revision {
 		return nil
 	}
@@ -88,15 +88,15 @@ func (s *Server) workspaceReviewLocked(channel string) *workspaceReview {
 		}
 	}
 	if !manager.Ready || current.ID == "" || current.Metadata["workspace_id"] != wid || current.Revision != pub.Revision ||
-		current.Metadata["binding_revision"] != pub.Revision || current.Metadata["manager_service"] != manager.App {
+		current.Metadata["binding_revision"] != pub.Revision || current.Metadata["manager_ref"] != manager.App {
 		return nil
 	}
-	id, candidate, service := aggregatePublication(channel, cfg, manager, current, apps)
-	if id != b.DeclaredID || !candidate.sameSource(pub) || !reflect.DeepEqual(service.Actions, svc.Actions) {
+	id, candidate, binding := aggregatePublication(channel, cfg, manager, current, apps)
+	if id != b.DeclaredID || !candidate.sameSource(pub) || !reflect.DeepEqual(binding.Actions, svc.Actions) {
 		return nil
 	}
 	check := deviceEnrollment{Policy: e.Policy}
-	if !check.authorize(b.Service, manager, candidate, current.Members) {
+	if !check.authorize(b.InstanceRef, manager, candidate, current.Members) {
 		return nil
 	}
 	for _, member := range svc.Actions {
@@ -105,7 +105,7 @@ func (s *Server) workspaceReviewLocked(channel string) *workspaceReview {
 		}
 	}
 	review := &workspaceReview{
-		workspaceApproval: workspaceApproval{Service: b.Service, OldRevision: b.Revision, NewRevision: pub.Revision},
+		workspaceApproval: workspaceApproval{InstanceRef: b.InstanceRef, OldRevision: b.Revision, NewRevision: pub.Revision},
 		InstanceID:        s.state.InstanceID, Channel: channel, HostID: pub.Host, WorkspaceID: wid,
 		Manager: manager.App, DeclaredID: b.DeclaredID, Package: b.Package, Metadata: pub.Metadata,
 		OldMembers: b.Members, NewMembers: current.Members,
@@ -133,9 +133,9 @@ func (s *Server) workspaceBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var confirm workspaceApproval
-	if r.Method == http.MethodPost && (readJSON(w, r, &confirm) != nil || confirm.Service == "" ||
+	if r.Method == http.MethodPost && (readJSON(w, r, &confirm) != nil || confirm.InstanceRef == "" ||
 		confirm.OldRevision == "" || confirm.NewRevision == "" || confirm.ReviewID == "") {
-		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "service, old_revision, new_revision and review_id required"))
+		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "instance_ref, old_revision, new_revision and review_id required"))
 		return
 	}
 	channel := r.PathValue("channel")
@@ -161,13 +161,13 @@ func (s *Server) workspaceBinding(w http.ResponseWriter, r *http.Request) {
 	e.Binding.WorkspaceID = review.WorkspaceID
 	e.Binding.Revision = review.NewRevision
 	e.Binding.Members = slices.Clone(review.NewMembers)
-	pub, svc := next.Published[review.Service], next.Services[review.Service]
-	// As on registration, invalidate grants tied to the replaced Service
+	pub, svc := next.Published[review.InstanceRef], next.Bindings[review.InstanceRef]
+	// As on registration, invalidate grants tied to the replaced instance
 	// access. Only the original enrollment's consumer is restored.
-	withdraw(&next, review.Service)
+	withdraw(&next, review.InstanceRef)
 	pub.EnrollmentSubject = e.Subject
 	svc.Access.CredentialEnv = e.Policy.ConsumerEnv
-	next.Published[review.Service], next.Services[review.Service] = pub, svc
+	next.Published[review.InstanceRef], next.Bindings[review.InstanceRef] = pub, svc
 	owner := s.registeredLocked(channel).ownership
 	if err := s.saveCatalogLocked(next, func(ctx context.Context, tx *sql.Tx) error {
 		return s.native.store.CheckOwner(ctx, tx, owner)
@@ -176,5 +176,5 @@ func (s *Server) workspaceBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.state = next
-	writeJSON(w, 200, map[string]any{"service": review.Service, "workspace_id": review.WorkspaceID, "revision": review.NewRevision, "active": true})
+	writeJSON(w, 200, map[string]any{"instance_ref": review.InstanceRef, "workspace_id": review.WorkspaceID, "revision": review.NewRevision, "active": true})
 }

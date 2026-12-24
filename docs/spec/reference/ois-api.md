@@ -1,6 +1,6 @@
 # OIS 接口参考
 
-**接口状态。** 以下路径、报文与默认值记录现行实现。目标按[实例自动发布](service.md#instance-publication)切换，移除 Service 和 vMCP 管理与消费入口。HTTP、MCP、SSE、Core 的职责保留，消费者从同一授权目录取得实际实例成员和绑定修订。文中含 Service ID 的报文只供切换前部署核查。[现行发布机制](service.md#service-baseline) · [配置参考](configuration.md) · [App 运行协议](app-runtime.md)
+> 本分支使用[实例自动发布与调用](service.md#instance-publication)。消费目录为 `GET /api/v1/consumer/instances`，执行按 `instance_ref` 固定来源，MCP 统一使用 `/mcp`。以下含 Service 或 vMCP 的报文仅供旧部署核对，这些旧入口已移除。
 
 [标准接入协议与 OIC SDK](ois-access.md)支持 WS/WSS 或 Core 通信。对外 [SSE](#sse) 提供单向事件流。外部 SSE 与 MCP 端点分开，原有 MCP 对 GET 的限制继续适用。RA 自身的 Run 流由 RA 提供。
 
@@ -536,7 +536,7 @@ OIS 在登记表明图像 Action 不可用时沿用 `503 APP_UNAVAILABLE`，在�
 
 - [路由、鉴权和通用响应](../../../internal/ois/server.go)
 - [管理资源与登记视图](../../../internal/ois/admin.go)
-- [Service 视图、成员契约与兼容管理](../../../internal/ois/service.go)
+- [实例绑定与成员契约](../../../internal/ois/binding.go)
 - [持久配置与引用校验](../../../internal/ois/config.go)
 - [REST 与内部调用交付](../../../internal/ois/invoke.go)
 - [MCP 处理](../../../internal/ois/mcp.go)

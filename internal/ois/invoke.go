@@ -42,12 +42,12 @@ func (p *pendingCall) result(frame protocol.Frame) outcome {
 	return outcome{result: frame.Result, resultFormat: p.format}
 }
 
-func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments map[string]any, bearer string, secure bool, mcpIdentity string, expected *Source, selected *workspaceSelection, idempotencyKey, expectedRevision string) (string, outcome) {
+func (s *Server) invoke(ctx context.Context, instanceRef, name string, arguments map[string]any, bearer string, secure bool, mcpIdentity string, expected *Source, idempotencyKey, expectedRevision string) (string, outcome) {
 	s.mu.Lock()
 	grantDigest, _ := ctx.Value(relayGrantKey{}).(string)
-	svc, identity, authErr := s.accessedServiceForGrantLocked(serviceID, bearer, secure, mcpIdentity != "", grantDigest)
+	svc, identity, authErr := s.authorizedBindingForGrantLocked(instanceRef, bearer, secure, mcpIdentity != "", grantDigest)
 	if authErr == nil && mcpIdentity != "" && identity != mcpIdentity {
-		authErr = protocol.Err("FORBIDDEN", "service access changed during this request")
+		authErr = protocol.Err("FORBIDDEN", "instance access changed during this request")
 	}
 	if authErr != nil {
 		s.mu.Unlock()
@@ -62,40 +62,40 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 	}
 	if source.Channel == "" {
 		s.mu.Unlock()
-		return "", outcome{err: protocol.Err("NOT_FOUND", "action is not present in this service")}
+		return "", outcome{err: protocol.Err("NOT_FOUND", "action is not present in this instance")}
 	}
 	if expected != nil && source != *expected {
 		s.mu.Unlock()
 		return "", outcome{err: protocol.Err("BINDING_CHANGED", "fixed source changed since discovery")}
 	}
-	if delegated, _ := ctx.Value(localMemberKey{}).(bool); delegated && !s.localMemberLocked(serviceID, source) {
+	if delegated, _ := ctx.Value(localMemberKey{}).(bool); delegated && !s.localMemberLocked(instanceRef, source) {
 		s.mu.Unlock()
 		return "", outcome{err: protocol.Err("FORBIDDEN", "this member cannot use local delegation")}
 	}
 	if source.App == "oic" {
-		if p := s.state.Published[serviceID]; !p.Management || p.Channel != source.Channel || expected == nil {
+		if p := s.state.Published[instanceRef]; !p.Management || p.Channel != source.Channel || expected == nil {
 			s.mu.Unlock()
 			return "", outcome{err: protocol.Err("FORBIDDEN", "requires a fixed authorized Host management source")}
 		}
 		identity = "oic-manager:" + identity
 	}
 	if slices.Contains(s.state.Channels[source.Channel].ManagedApps, source.App) {
-		p := s.state.Published[serviceID]
+		p := s.state.Published[instanceRef]
 		if p.Channel != source.Channel || p.App != source.App {
 			s.mu.Unlock()
 			return "", outcome{err: protocol.Err("FORBIDDEN", "requires the managed publication")}
 		}
 	}
-	if p := s.state.Published[serviceID]; expectedRevision != p.Revision || (p.Aggregate && expected == nil) {
+	if p, ok := s.state.Published[instanceRef]; ok && (expectedRevision != p.Revision || expected == nil) {
 		s.mu.Unlock()
 		return "", outcome{err: protocol.Err("BINDING_CHANGED", "fixed publication revision changed or missing")}
 	}
-	identity, authErr = s.workspaceIdentityLocked(serviceID, name, identity, source, expected, selected, bearer, secure, grantDigest)
+	identity, authErr = s.workspaceIdentityLocked(instanceRef, name, identity, source, expected, expectedRevision)
 	if authErr != nil {
 		s.mu.Unlock()
 		return "", outcome{err: authErr}
 	}
-	subject, subjectErr := s.resolveSubjectLocked(ctx, serviceID, name, bearer, grantDigest)
+	subject, subjectErr := s.resolveSubjectLocked(ctx, instanceRef, name, bearer, grantDigest)
 	if subjectErr != nil {
 		s.mu.Unlock()
 		return "", outcome{err: subjectErr}
@@ -115,7 +115,7 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 			return "", outcome{err: protocol.Err("APP_UNAVAILABLE", "SDK member not available")}
 		}
 		s.mu.Unlock()
-		return s.invokeSDK(ctx, target, identity, serviceID, name, arguments, source, idempotencyKey)
+		return s.invokeSDK(ctx, target, identity, instanceRef, name, arguments, source, idempotencyKey)
 	}
 	c := s.live[source.Channel]
 	if c == nil {
@@ -125,14 +125,14 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 		}
 		if s.native != nil && s.remote[source.Channel] != nil {
 			credentialEnv := svc.Access.CredentialEnv
-			if s.isManagerLocked(serviceID) {
+			if s.isManagerLocked(instanceRef) {
 				credentialEnv = s.cfg.Workspaces.ManagementCredentialEnv
-			} else if s.state.WorkspaceHosts[serviceID] != "" {
+			} else if s.state.WorkspaceHosts[instanceRef] != "" {
 				credentialEnv = s.cfg.Workspaces.CredentialEnv
 			}
 			_, paired := s.state.ConsumerGrants[secretDigest(bearer)]
-			req := execRequest{Service: serviceID, Action: name, Arguments: arguments, ExpectedSource: &source, ExpectedRevision: expectedRevision, Workspace: selected, IdempotencyKey: idempotencyKey}
-			scope := relayScope{Paired: paired, Secure: secure, MCPIdentity: mcpIdentity, Access: svc.Access, Environment: credentialEnv, Host: s.state.Channels[source.Channel].ExpectedHostID}
+			req := execRequest{InstanceRef: instanceRef, Action: name, Arguments: arguments, ExpectedSource: &source, ExpectedRevision: expectedRevision, IdempotencyKey: idempotencyKey}
+			scope := relayScope{Paired: paired, Secure: secure, MCPIdentity: mcpIdentity, Access: s.state.Bindings[instanceRef].Access, Environment: credentialEnv, Host: s.state.Channels[source.Channel].ExpectedHostID}
 			scope.Delegated, _ = ctx.Value(localMemberKey{}).(bool)
 			s.mu.Unlock()
 			return s.relay(ctx, req, scope, bearer)
@@ -151,8 +151,8 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 	}
 	id := protocol.ID("call_")
 	p := &pendingCall{conn: c, source: source, native: parentFrom(ctx), format: action.ResultFormat, done: make(chan outcome, 1)}
-	frame := protocol.Frame{Type: "invoke", CallID: id, App: source.App, Action: source.Action, Input: arguments, Context: protocol.Context{AccessIdentity: identity, VMCPID: serviceID}}
-	if grantErr := s.bindExecutionLocked(ctx, serviceID, name, bearer, secure, source, &frame); grantErr != nil {
+	frame := protocol.Frame{Type: "invoke", CallID: id, App: source.App, Action: source.Action, Input: arguments, Context: protocol.Context{AccessIdentity: identity, InstanceRef: instanceRef}}
+	if grantErr := s.bindExecutionLocked(ctx, instanceRef, name, bearer, secure, svc.Access.CredentialEnv, source, &frame); grantErr != nil {
 		s.mu.Unlock()
 		return "", outcome{err: grantErr}
 	}
@@ -161,32 +161,28 @@ func (s *Server) invoke(ctx context.Context, serviceID, name string, arguments m
 	frame.Context.ActionRevision = action.Revision
 	frame.Context.Tools = tools
 	frame.Context.BindingRevision = expectedRevision
-	// Public binding and access checks above always use the OIS Service ID.
+	// Public binding and access checks above always use the OIS instance ID.
 	// A delegated instance validates against its Host-local publication.
-	if pub := s.state.Published[serviceID]; pub.Aggregate {
-		frame.Context.VMCPID = pub.localID(serviceID)
+	if pub := s.state.Published[instanceRef]; pub.Aggregate {
+		frame.Context.InstanceRef = pub.localID(instanceRef)
 	}
-	if s.isManagerLocked(serviceID) || source.App == "oic" || slices.Contains(s.state.Channels[source.Channel].ManagedApps, source.App) {
+	if s.isManagerLocked(instanceRef) || source.App == "oic" || slices.Contains(s.state.Channels[source.Channel].ManagedApps, source.App) {
 		frame.Context.IdempotencyKey = idempotencyKey
 	} else {
 		if idempotencyKey != "" {
 			// Derive only on the dispatching replica, using the authorized
-			// identity and public Service. Do not include call IDs or arguments:
+			// identity and public instance. Do not include call IDs or arguments:
 			// the App must see the same key on retries and detect conflicts.
-			frame.Context.IdempotencyKey = storage.Digest("oi.app.idempotency.v1", identity, serviceID, idempotencyKey)
+			frame.Context.IdempotencyKey = storage.Digest("oi.app.idempotency.v1", identity, instanceRef, idempotencyKey)
 		}
-		if selected != nil && s.state.WorkspaceHosts[serviceID] == "" {
-			// A re-published alias has passed both access checks. Its worker sees
-			// the same canonical workspace identity and handle owner.
-			frame.Context.VMCPID = projectID(selected.Ref)
-		}
+
 	}
 	s.mu.Unlock()
 	return s.deliverPending(ctx, p, frame)
 }
 
 // The fixed source, actor and pending call must have been bound under s.mu.
-// Normal Services and owner-scoped device commands share the same ownership,
+// Normal Instances and owner-scoped device commands share the same ownership,
 // cancellation and result handling. Neither path replays an uncertain call.
 func (s *Server) deliverPending(ctx context.Context, p *pendingCall, frame protocol.Frame) (string, outcome) {
 	id, c := frame.CallID, p.conn
@@ -234,15 +230,12 @@ func (s *Server) deliverPending(ctx context.Context, p *pendingCall, frame proto
 }
 
 type execRequest struct {
-	ExpectedRevision string              `json:"expected_revision,omitempty"`
-	Service          string              `json:"service"`
-	Action           string              `json:"action"`
-	VMCP             string              `json:"vmcp"`
-	Tool             string              `json:"tool"`
-	Arguments        map[string]any      `json:"arguments"`
-	ExpectedSource   *Source             `json:"expected_source,omitempty"`
-	Workspace        *workspaceSelection `json:"workspace,omitempty"`
-	IdempotencyKey   string              `json:"idempotency_key,omitempty"`
+	ExpectedRevision string         `json:"expected_revision,omitempty"`
+	InstanceRef      string         `json:"instance_ref"`
+	Action           string         `json:"action"`
+	Arguments        map[string]any `json:"arguments"`
+	ExpectedSource   *Source        `json:"expected_source,omitempty"`
+	IdempotencyKey   string         `json:"idempotency_key,omitempty"`
 }
 
 func (s *Server) restExec(w http.ResponseWriter, r *http.Request) {
@@ -255,25 +248,19 @@ func (s *Server) restExec(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "invalid execution request"))
 		return
 	}
-	if req.Service == "" && req.Action == "" {
-		req.Service, req.Action = req.VMCP, req.Tool
-	} else if req.VMCP != "" || req.Tool != "" {
-		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "use one service/action or vmcp/tool pair"))
-		return
-	}
 	if len(req.IdempotencyKey) > 200 {
 		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "idempotency_key exceeds 200 bytes"))
 		return
 	}
-	if req.Service == "" || req.Action == "" || req.Arguments == nil {
-		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "service, action and an arguments object are required"))
+	if req.InstanceRef == "" || req.Action == "" || req.Arguments == nil {
+		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "instance_ref, action and an arguments object are required"))
 		return
 	}
 	// A broken HTTP socket does not reliably express user cancellation. Calls
 	// have their own server deadline and are never automatically replayed.
 	ctx, cancel := context.WithTimeout(context.Background(), duration(s.cfg.Server.RequestTimeoutMS))
 	defer cancel()
-	id, result := s.invoke(ctx, req.Service, req.Action, req.Arguments, token(r), r.TLS != nil, "", req.ExpectedSource, req.Workspace, req.IdempotencyKey, req.ExpectedRevision)
+	id, result := s.invoke(ctx, req.InstanceRef, req.Action, req.Arguments, token(r), r.TLS != nil, "", req.ExpectedSource, req.IdempotencyKey, req.ExpectedRevision)
 	if result.err != nil {
 		writeError(w, errorStatus(result.err), id, result.err)
 		return
@@ -294,7 +281,7 @@ func (s *Server) restExec(w http.ResponseWriter, r *http.Request) {
 func (s *Server) Status() any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	apps, ready, available := 0, 0, 0
+	apps, ready := 0, 0
 	for ch, snap := range s.snapshots {
 		for _, a := range snap.Apps {
 			apps++
@@ -303,18 +290,11 @@ func (s *Server) Status() any {
 			}
 		}
 	}
-	for _, t := range s.state.Tools {
-		if s.availableLocked(t.Source) {
-			available++
-		}
-	}
 	return map[string]any{
 		"running": !s.closed, "listen": s.cfg.Server.Listen,
 		"channels":           map[string]int{"configured": len(s.state.Channels), "online": len(s.live)},
 		"apps":               map[string]int{"registered": apps, "available": ready},
-		"tools":              map[string]int{"configured": len(s.state.Tools), "available": available},
-		"vmcps":              len(s.state.VMCPS),
-		"services":           len(s.state.Services),
+		"instances":          len(s.state.Bindings),
 		"execution_forwards": s.executionForwards.Load(),
 	}
 }

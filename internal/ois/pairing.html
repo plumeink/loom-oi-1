@@ -7,13 +7,13 @@
 </style>
 <style>[hidden]{display:none}</style>
 <main><h1>授权连接 Loom OI</h1>
-<p>核对发起连接的页面上显示的配对码，选择允许它使用的 Service。</p>
+<p>核对发起连接的页面上显示的配对码，选择允许它使用的 App 实例。</p>
 <form id="pair" autocomplete="off">
 <label>OIS 管理令牌或本机授权密钥<input type="password" name="admin_token" required></label>
 <small>未配置管理令牌时，可从 OIS 状态文件旁的 <code>.pairing-key</code> 文件读取本机授权密钥。</small>
-<button type="button" id="load">读取 Service</button>
+<button type="button" id="load">读取 App 实例</button>
 <label>配对码<input name="user_code" placeholder="XXXX-XXXX" required maxlength="9" spellcheck="false"></label>
-<fieldset hidden id="scopes"><legend>允许访问的受保护 Service</legend></fieldset>
+<fieldset hidden id="scopes"><legend>允许访问的受保护 App 实例</legend></fieldset>
 <button type="submit" disabled id="approve">确认授权</button>
 </form><p id="result" role="status"></p></main>
 <script>
@@ -29,11 +29,11 @@ async function request(path,body) {
 load.onclick=async()=>{
   load.disabled=true;approve.disabled=true; result.textContent='';
   try {
-    const data=await request('/services');
+    const data=await request('/instances');
     scopes.querySelectorAll('label').forEach(n=>n.remove());
-    for(const name of data.services) {
+    for(const name of data.instances) {
       const label=document.createElement('label'), input=document.createElement('input');
-      input.name='services'; input.type='checkbox'; input.value=name;
+      input.name='instances'; input.type='checkbox'; input.value=name;
       label.append(input,document.createTextNode(' '+name)); scopes.append(label);
     }
     if(data.workspaces) {
@@ -46,19 +46,19 @@ load.onclick=async()=>{
       input.name='workspace_managers'; input.type='checkbox'; input.value=id;
       label.append(input, document.createTextNode(' 管理工作区（创建、修改、启停和删除） · '+id)); scopes.append(label);
     }
-    scopes.hidden=false;approve.disabled=!data.services.length && !data.workspaces;
-    if(data.public_services?.length) result.textContent='可直接使用的公开 Service：'+data.public_services.join('、');
-    if(!data.services.length && !data.workspaces) result.textContent+=' 当前没有需要配对的 Service。';
+    scopes.hidden=false;approve.disabled=!data.instances.length && !data.workspaces;
+    if(data.public_instances?.length) result.textContent='可直接使用的公开 App 实例：'+data.public_instances.join('、');
+    if(!data.instances.length && !data.workspaces) result.textContent+=' 当前没有需要配对的 App 实例。';
   } catch(e){result.textContent=e.message} finally{load.disabled=false}
 };
 form.onsubmit=async(event)=>{
   event.preventDefault();
-  const services=[...scopes.querySelectorAll('input[name="services"]:checked')].map(i=>i.value);
+  const instances=[...scopes.querySelectorAll('input[name="instances"]:checked')].map(i=>i.value);
   const workspace_managers=[...scopes.querySelectorAll('input[name="workspace_managers"]:checked')].map(i=>i.value);
   const workspaces=!!form.elements.workspaces?.checked;
-  if(!services.length && !workspaces && !workspace_managers.length){result.textContent='请选择需要授权的 Service 或工作区。';return}
+  if(!instances.length && !workspaces && !workspace_managers.length){result.textContent='请选择需要授权的 App 实例 或工作区。';return}
   approve.disabled=true;
-  try {await request('/approve',{user_code:form.elements.user_code.value.trim(),services,workspaces,workspace_managers});form.reset();form.remove();result.textContent='授权完成。请返回发起连接的页面。'}
+  try {await request('/approve',{user_code:form.elements.user_code.value.trim(),instances,workspaces,workspace_managers});form.reset();form.remove();result.textContent='授权完成。请返回发起连接的页面。'}
   catch(e){result.textContent=e.message;approve.disabled=false}
 };
 </script></html>

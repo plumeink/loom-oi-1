@@ -22,22 +22,22 @@ import (
 )
 
 type devicePackage struct {
-	Owner     string                       `json:"owner"`
-	Content   string                       `json:"content"`
-	Registry  *RegistryOrigin              `json:"registry,omitempty"`
-	Name      string                       `json:"name"`
-	Version   string                       `json:"version"`
-	Source    string                       `json:"source"`
-	SHA256    string                       `json:"sha256"`
-	Tree      string                       `json:"tree"`
-	Manifest  string                       `json:"manifest"`
-	Actions   []string                     `json:"actions"`
-	Service   *protocol.ServiceDeclaration `json:"service,omitempty"`
-	Contracts map[string]any               `json:"contracts,omitempty"`
+	Owner     string               `json:"owner"`
+	Content   string               `json:"content"`
+	Registry  *RegistryOrigin      `json:"registry,omitempty"`
+	Name      string               `json:"name"`
+	Version   string               `json:"version"`
+	Source    string               `json:"source"`
+	SHA256    string               `json:"sha256"`
+	Tree      string               `json:"tree"`
+	Manifest  string               `json:"manifest"`
+	Actions   []string             `json:"actions"`
+	Exports   *protocol.AppExports `json:"exports,omitempty"`
+	Contracts map[string]any       `json:"contracts,omitempty"`
 }
 
 func (p devicePackage) info() map[string]any {
-	return map[string]any{"name": p.Name, "version": p.Version, "registry": p.Registry, "source": p.Source, "sha256": p.SHA256, "actions": p.Actions, "service": p.Service}
+	return map[string]any{"name": p.Name, "version": p.Version, "registry": p.Registry, "source": p.Source, "sha256": p.SHA256, "actions": p.Actions, "exports": p.Exports}
 }
 
 // Keep Windows worker paths short without truncating the content identity.
@@ -255,7 +255,7 @@ func (p *installPlan) addPackage(ctx context.Context, h *Host, manifest string) 
 		record.Version = "sha256:" + record.Content
 	}
 	record.Actions = slices.Sorted(maps.Keys(d.Actions))
-	record.Service = d.Service
+	record.Exports = d.Exports
 	if d.Workspace != nil {
 		var schema map[string]any
 		if err := parseObject(d.Workspace, &schema); err != nil {
@@ -438,14 +438,14 @@ func (p *installPlan) parseBundle(ctx context.Context, h *Host, manifest string)
 				}
 			}
 		}
-		if e = p.addInstance(x, nil); e != nil {
+		if e = p.addInstance(x); e != nil {
 			return e
 		}
 	}
 	return nil
 }
 
-func (p *installPlan) addInstance(x deviceInstance, requested *protocol.ServiceDeclaration) error {
+func (p *installPlan) addInstance(x deviceInstance) error {
 	if !validInstanceName(x.Name) || reservedApp(x.Name) {
 		return errors.New("invalid instance name")
 	}
@@ -458,18 +458,10 @@ func (p *installPlan) addInstance(x deviceInstance, requested *protocol.ServiceD
 		if x.Package != pkg.Name {
 			continue
 		}
-		if requested != nil {
-			if requested.AutoPublish || pkg.Service == nil || requested.Name != pkg.Service.Name || len(requested.Actions) == 0 || len(requested.Actions) != len(slices.Compact(slices.Sorted(slices.Values(requested.Actions)))) {
-				return errors.New("requested service differs from declared service")
-			}
-			for _, action := range requested.Actions {
-				if !slices.Contains(pkg.Service.Actions, action) {
-					return errors.New("requested service exceeds declared actions")
-				}
-			}
-			x.Service = requested
-		} else {
-			x.Service = pkg.Service
+		if pkg.Exports != nil {
+			exports := *pkg.Exports
+			exports.Name = x.Name
+			x.Exports = &exports
 		}
 		x.Revision = hashValue(x)
 		p.Instances = append(p.Instances, x)
@@ -504,7 +496,7 @@ func (h *Host) preparePlan(ctx context.Context, actor string, in map[string]any,
 	}
 	plan.Inputs, _ = in["inputs"].(map[string]any)
 	if filepath.Base(manifest) == "bundle.yaml" {
-		if in["instance"] != nil || in["service"] != nil {
+		if in["instance"] != nil {
 			return nil, errors.New("Bundle defines its own instances")
 		}
 		if err = plan.parseBundle(ctx, h, manifest); err != nil {
@@ -530,20 +522,12 @@ func (h *Host) preparePlan(ctx context.Context, actor string, in map[string]any,
 			if cfg.Name == "" {
 				cfg.Name = pkg.Name
 			}
-			var requested *protocol.ServiceDeclaration
-			if s := in["service"]; s != nil {
-				if err = parseObject(s, &requested); err != nil {
-					return nil, err
-				}
-			}
-			if err = plan.addInstance(deviceInstance{Name: cfg.Name, Package: pkg.Name, Desired: true, Config: cfg.Config, Owner: actor}, requested); err != nil {
+			if err = plan.addInstance(deviceInstance{Name: cfg.Name, Package: pkg.Name, Desired: true, Config: cfg.Config, Owner: actor}); err != nil {
 				return nil, err
 			}
-		} else if in["service"] != nil {
-			return nil, errors.New("publishing requires an instance")
 		}
 	}
-	if in["publish"] == true {
+	if !upgrade && plan.Bundle == "" && len(plan.Instances) > 0 && deviceGrantFor(ctx) != nil {
 		if err := h.approveDeviceService(ctx, &plan); err != nil {
 			return nil, err
 		}

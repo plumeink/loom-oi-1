@@ -3,9 +3,12 @@ host: {id: windows-local, name: Local Windows}
 channel: {id: windows-local}
 ois:
   url: http://121.199.175.151:25100
-  # credential_env: WINDOWS_CHANNEL_TOKEN
+  credential_env: WINDOWS_CHANNEL_TOKEN
   # ca_file: ./tls/ca.crt # Only for HTTPS with a private CA.
 state_dir: ./state/oic
+# Expose a standalone Shell instance, without attaching it to a project.
+workspace_roles:
+  shell: {disabled: true}
 app_config:
   shell:
     shell_path: 'C:\Program Files\PowerShell\7\pwsh.exe'

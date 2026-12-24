@@ -118,12 +118,12 @@ instances:
 				reply.DeviceRegistry = deviceRegistryPeer("site").registry
 				for _, app := range f.Apps {
 					if app.App == "active" {
-						if app.DevicePublisher != "site" || app.Service == nil || app.Service.Name != protocol.DeviceServiceID("device", "active") ||
-							len(app.Service.Actions) != 4 || !app.Service.AutoPublish {
+						if app.DevicePublisher != "site" || app.Exports == nil || app.Exports.Name != protocol.DeviceInstanceRef("device", "active") ||
+							len(app.Exports.Actions) != 4 {
 							t.Errorf("unexpected device publication: %+v", app)
 							return
 						}
-						reply.PublishedApps = map[string]string{app.Service.Name: app.App}
+						reply.PublishedApps = map[string]string{app.Exports.Name: app.App}
 						observedRevision.Store(app.DeviceBindingRevision())
 					}
 				}
@@ -186,7 +186,7 @@ instances:
 		return peer != nil && peer.registry != nil
 	})
 	request := func(action string, args obj) protocol.Frame {
-		return h.receiveInvoke(ctx, peer, protocol.Frame{Type: "invoke", App: "oic", Action: action, Input: args, CallID: protocol.ID("call_"), Context: protocol.Context{VMCPID: "oic-device", AccessIdentity: "oic-manager:device:device"}})
+		return h.receiveInvoke(ctx, peer, protocol.Frame{Type: "invoke", App: "oic", Action: action, Input: args, CallID: protocol.ID("call_"), Context: protocol.Context{InstanceRef: "oic-device", AccessIdentity: "oic-manager:device:device"}})
 	}
 	call := func(action string, args obj) obj {
 		t.Helper()
@@ -207,12 +207,12 @@ instances:
 	// The WebUI first requests a package-only preview. Opting into startup
 	// must recheck the Registry but should not download the same release.
 	call("plan_install", obj{"source": "app/site/fixture", "version": "1.0.0", "sha256": releases["1.0.0"]["sha256"]})
-	plan := call("plan_install", obj{"source": "app/site/fixture", "version": "1.0.0", "sha256": releases["1.0.0"]["sha256"], "instance": obj{"name": "active"}, "publish": true})
+	plan := call("plan_install", obj{"source": "app/site/fixture", "version": "1.0.0", "sha256": releases["1.0.0"]["sha256"], "instance": obj{"name": "active"}})
 	if plan["version"] != "1.0.0" || plan["instances"].([]any)[0].(obj)["config"] != nil || plan["packages"].([]any)[0].(obj)["source"] != nil {
 		t.Fatal(plan)
 	}
-	svc := plan["instances"].([]any)[0].(obj)["service"].(obj)
-	if svc["name"] != protocol.DeviceServiceID("device", "active") || len(svc["actions"].([]any)) != 4 {
+	svc := plan["instances"].([]any)[0].(obj)["exports"].(obj)
+	if svc["instance_ref"] != protocol.DeviceInstanceRef("device", "active") || len(svc["actions"].([]any)) != 4 {
 		t.Fatal("incomplete publication preview")
 	}
 	installed := call("install_app", obj{"plan_id": plan["plan_id"]})
@@ -220,15 +220,15 @@ instances:
 		t.Fatal("installation did not wait for publication")
 	}
 	invokePublished := func(service, revision string) protocol.Frame {
-		return h.receiveInvoke(ctx, peer, protocol.Frame{Type: "invoke", App: "active", Action: "echo", Input: obj{}, CallID: protocol.ID("call_"), Context: protocol.Context{VMCPID: service, BindingRevision: revision, AccessIdentity: "operator-test"}})
+		return h.receiveInvoke(ctx, peer, protocol.Frame{Type: "invoke", App: "active", Action: "echo", Input: obj{}, CallID: protocol.ID("call_"), Context: protocol.Context{InstanceRef: service, BindingRevision: revision, AccessIdentity: "operator-test"}})
 	}
 	before := observedRevision.Load().(string)
 	if before == "" {
 		t.Fatal("empty binding revision")
 	}
-	for _, service := range []string{"another", svc["name"].(string)} {
+	for _, service := range []string{"another", svc["instance_ref"].(string)} {
 		f := invokePublished(service, before)
-		if (f.Error == nil) != (service == svc["name"]) {
+		if (f.Error == nil) != (service == svc["instance_ref"]) {
 			t.Fatalf("wrong service routing: %s: %v", service, f.Error)
 		}
 	}
@@ -259,10 +259,10 @@ instances:
 	if after == "" || after == before {
 		t.Fatal("unchanged publication revision after upgrade")
 	}
-	if f := invokePublished(svc["name"].(string), before); f.Error == nil || f.Error.Code != "BINDING_CHANGED" {
+	if f := invokePublished(svc["instance_ref"].(string), before); f.Error == nil || f.Error.Code != "BINDING_CHANGED" {
 		t.Fatal("stale binding still callable")
 	}
-	if f := invokePublished(svc["name"].(string), after); f.Error != nil {
+	if f := invokePublished(svc["instance_ref"].(string), after); f.Error != nil {
 		t.Fatal(f.Error)
 	}
 	if request("uninstall_app", obj{"name": "fixture"}).Error == nil {
@@ -358,13 +358,13 @@ instances:
 func TestAppManagementDeviceScope(t *testing.T) {
 	original := ConnectionConfig{InstanceID: "alpha", ChannelID: "dev", AppManagement: &AppManagementGrant{Publisher: "site"}}
 	instance := deviceInstance{Name: "active", Package: "fixture", DevicePublisher: "site",
-		Service: &protocol.ServiceDeclaration{Name: protocol.DeviceServiceID("dev", "active"), Actions: []string{"read"}}}
+		Exports: &protocol.AppExports{Name: protocol.DeviceInstanceRef("dev", "active"), Actions: []string{"read"}}}
 	next := devicePackage{Name: "fixture", Registry: &RegistryOrigin{Kind: "app", Publisher: "site"}, Actions: []string{"read", "write"}}
 	if err := instance.checkDeviceUpgrade(next); err != nil {
 		t.Fatal(err)
 	}
 	app := loadedApp{devicePublisher: instance.DevicePublisher, deviceOperator: operatorID(original), spec: &appSpec{}}
-	app.spec.definition.Service = instance.Service
+	app.spec.definition.Exports = instance.Exports
 	if !app.operatorAllows(original, "read") || app.operatorAllows(original, "write") {
 		t.Fatal("added action changed approved scope")
 	}
@@ -375,11 +375,11 @@ func TestAppManagementDeviceScope(t *testing.T) {
 	if app.operatorAllows(other, "") || app.operatorAllows(revoked, "read") {
 		t.Fatal("wrong or unapproved connection inherited device service")
 	}
-	next.Service = &protocol.ServiceDeclaration{Actions: []string{"write"}}
+	next.Exports = &protocol.AppExports{Actions: []string{"write"}}
 	if instance.checkDeviceUpgrade(next) == nil {
 		t.Fatal("upgrade removed the reviewed action")
 	}
-	next.Service = nil
+	next.Exports = nil
 	next.Registry.Publisher = "other"
 	if instance.checkDeviceUpgrade(next) == nil {
 		t.Fatal("upgrade changed publisher")
@@ -393,7 +393,7 @@ func TestAppManagementDelegation(t *testing.T) {
 	ctx := context.WithValue(t.Context(), originKey{}, peer)
 	h := &Host{device: newDeviceState(), peers: map[string]*connection{"office": peer}}
 	src, _ := h.operatorSource(ctx)
-	r := RegistryOrigin{Name: src.name, Instance: src.instance, Service: src.binding.Service, Binding: hashValue(src.binding), Endpoint: src.endpoint, Kind: "app", Package: "code-mode", Publisher: "site"}
+	r := RegistryOrigin{Name: src.name, Instance: src.instance, InstanceRef: src.binding.InstanceRef, Binding: hashValue(src.binding), Endpoint: src.endpoint, Kind: "app", Package: "code-mode", Publisher: "site"}
 	h.device.Packages["code-mode"] = devicePackage{Owner: "local", Registry: &r, Name: "code-mode"}
 	if ok, local := h.operatorPackage(ctx, "operator", "code-mode"); !ok || !local {
 		t.Fatal("missing local delegated grant")

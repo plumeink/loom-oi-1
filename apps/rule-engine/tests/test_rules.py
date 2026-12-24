@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rule_engine import Rules, material
 
-SCOPE = {"service": "chat", "event": "message_received", "view_id": "jev", "scope_id": "api"}
+SCOPE = {"instance_ref": "inst-chat-a", "event": "message_received", "view_id": "jev", "scope_id": "api"}
 AUTHOR = {"issuer": "chat.local", "subject": "hansion"}
 QUESTION = {"scope_id": "api", "message_id": "v7", "position": 15}
 MSG = {
@@ -30,7 +30,7 @@ SPEC = {
     "source": SCOPE,
     "params": {"author": AUTHOR, "reply_to": "v7", "required_terms": ["next_cursor", "末页"]},
     "handler": {"builtin": "reply", "revision": "1"},
-    "target": {"service": "one", "action": "call_agent"},
+    "target": {"instance_ref": "inst-one-a", "action": "call_agent"},
     "effects": ["wait", "ignore", "observe", "call_agent"],
 }
 
@@ -42,8 +42,8 @@ class Trial(unittest.TestCase):
         self.config = {
             "db": str(Path(tmp.name, "rules.sqlite")),
             "operator": "test",
-            "sources": [dict(SCOPE, channel="c", app="chat", source_event="incoming")],
-            "targets": [{"service": "one", "action": "call_agent", "channel": "c", "app": "one"}],
+            "sources": [dict(SCOPE, channel="c", app="chat")],
+            "targets": [{"instance_ref": "inst-one-a", "action": "call_agent", "channel": "c", "app": "one"}],
         }
         self.body = dict(MSG)
         self.history = []
@@ -61,32 +61,37 @@ class Trial(unittest.TestCase):
             if self.denied:
                 raise ValueError("denied")
 
-            def row(name, actions):
+            def row(ref, app, actions):
                 return {
-                    "id": name,
+                    "id": ref,
                     "ready": True,
                     "actions": [
-                        {"name": n, "source": {"channel": "c", "app": name, "action": n}} for n in actions
+                        {"name": n, "source": {"channel": "c", "app": app, "action": n}} for n in actions
                     ],
                 }
 
             events = [
-                {"name": "message_received", "source": {"channel": "c", "app": "chat", "event": "incoming"}}
+                {"name": "message_received", "source": {"channel": "c", "app": "chat", "event": "message_received"}}
             ]
             return {
-                "services": [
-                    dict(row("chat", ["get_message", "read_history"]), events=events),
-                    row("one", ["call_agent", "get_attention", "revoke_attention"]),
-                    row("model-use", ["evaluate_signal", "get_operation"]),
+                "instances": [
+                    dict(row("inst-chat-a", "chat", ["get_message", "read_history"]), events=events),
+                    row("inst-one-a", "one", ["call_agent", "get_attention", "revoke_attention"]),
+                    row("model-use", "model-use", ["evaluate_signal", "get_operation"]),
                 ]
             }
         if f["type"] == "subscribe":
+            self.assertEqual(f["instance_ref"], SCOPE["instance_ref"])
+            self.assertEqual(f["event"], SCOPE["event"])
             cursor = f.get("cursor", "zero")
             self.subscribed.append(cursor)
             return {"subscription_id": "sub", "cursor": cursor, "active": True}
         if f["type"] == "unsubscribe":
             self.subscribed.append(None)
             return {}
+        self.assertEqual((f["type"], f["target"]), ("request", "instance"))
+        app = {"inst-chat-a": "chat", "inst-one-a": "one", "model-use": "model-use"}[f["instance_ref"]]
+        self.assertEqual(f["expected_source"], {"channel": "c", "app": app, "action": f["action"]})
         if f["action"] == "get_message":
             if f["input"]["message_id"] == "v8":
                 return dict(QUESTION, message_id="v8", position=17)
@@ -109,7 +114,7 @@ class Trial(unittest.TestCase):
                 ra=getattr(self, "ra", {}),
                 state="withdrawn" if revoke else result,
             )
-        if f["service"] == "model-use":
+        if f["instance_ref"] == "model-use":
             return self.signal(f)
         self.assertEqual(f["action"], "call_agent")
         self.assertEqual(set(f["input"]), {"content", "occasion_key"})
@@ -146,7 +151,7 @@ class Trial(unittest.TestCase):
         self.rules.accept(
             {
                 "subscription_id": "sub",
-                "service": "chat",
+                "instance_ref": "inst-chat-a",
                 "event": "message_received",
                 "event_id": event,
                 "previous_cursor": prev,
@@ -154,6 +159,15 @@ class Trial(unittest.TestCase):
                 "payload": MSG,
             }
         )
+
+    def test_same_event_from_another_instance_cannot_advance_the_stream(self):
+        self.apply()
+        before = self.state()["subscription"]
+        with self.assertRaises(ValueError):
+            self.rules.accept(dict(SCOPE, instance_ref="inst-chat-b", subscription_id="sub",
+                                   event_id="wrong", previous_cursor="zero", cursor="next", payload=MSG))
+        self.assertEqual(self.state()["subscription"], before)
+        self.assertFalse(self.wakes or self.decisions())
 
     def test_preview_has_no_effects(self):
         mocks = [
@@ -499,7 +513,7 @@ class Trial(unittest.TestCase):
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.body = dict(MSG, content="与上次一致。")
-        signal = {"service": "model-use", "action": "evaluate_signal", "revision": "v1", "model_ref": "m"}
+        signal = {"instance_ref": "model-use", "action": "evaluate_signal", "revision": "v1", "model_ref": "m"}
         self.config.update(
             allow_recompute=True,
             signals=[
@@ -519,7 +533,7 @@ class Trial(unittest.TestCase):
         )
         rule = dict(SPEC, signal=signal, budget={"max_model_calls_per_event": 1})
         grant = {
-            "service": "model-use",
+            "instance_ref": "model-use",
             "identity": "test",
             "routes": ["m"],
             "actions": ["evaluate_signal", "get_operation"],
@@ -552,7 +566,7 @@ class Trial(unittest.TestCase):
             result = worker.execute(
                 config,
                 {
-                    "context": {"vmcp_id": "model-use", "access_identity": "test"},
+                    "context": {"instance_ref": "model-use", "access_identity": "test"},
                     "handler": f["action"],
                     "input": f["input"],
                 },

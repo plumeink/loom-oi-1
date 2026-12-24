@@ -230,7 +230,7 @@ func (h *Host) previewUpgrade(plan installPlan) (map[string]any, error) {
 	}
 	result["instances"] = instances
 	result["requires_stop"] = stops
-	result["service_compatible"] = true
+	result["exports_compatible"] = true
 	result["config_check"] = "host_validated"
 	result["worker_started"] = false
 	h.cacheUpgrade(plan)
@@ -258,7 +258,7 @@ func (h *Host) retainInstances(p *installPlan, changes map[string]any) error {
 			return fmt.Errorf("release instance %s before removing its definition", i.Name)
 		}
 		proposed := p.Instances[next]
-		if hashValue(proposed.Service) != hashValue(i.Service) || (i.Delegation == nil) != (proposed.Delegation == nil) {
+		if hashValue(proposed.Exports) != hashValue(i.Exports) || (i.Delegation == nil) != (proposed.Delegation == nil) {
 			return errors.New("upgrade would change Service or delegation")
 		}
 		if i.Delegation != nil {
@@ -398,7 +398,7 @@ func (h *Host) canReplace(plan installPlan, old, next devicePackage, stopRequire
 			if err := x.checkDeviceUpgrade(next); err != nil {
 				return err
 			}
-		} else if x.Service != nil && (next.Service == nil || x.Service.Name != next.Service.Name || slices.ContainsFunc(x.Service.Actions, func(a string) bool { return !slices.Contains(next.Service.Actions, a) })) {
+		} else if x.Exports != nil && (next.Exports == nil || slices.ContainsFunc(x.Exports.Actions, func(a string) bool { return !slices.Contains(next.Exports.Actions, a) })) {
 			return errors.New("new package does not implement current Service")
 		}
 	}

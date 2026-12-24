@@ -27,11 +27,20 @@ func (h *Host) markChangedLocked(a *loadedApp) *publicationAck {
 	a.publication = &publicationAck{}
 	return a.publication
 }
+
+// Dynamic action registration has no App-selected reference. Only the
+// confirmed registration for this peer can name its automatic instance.
+// A workspace manager's projections are acknowledged separately by ID.
+func (a *loadedApp) confirmedInstance(app string, refs map[string]string) bool {
+	for id, owner := range refs {
+		if _, project := a.publications[id]; owner == app && id != "" && !project {
+			return true
+		}
+	}
+	return false
+}
 func (h *Host) requestPublication(ctx context.Context, app, id string, ack *publicationAck) bool {
 	h.publishRegistration()
-	if id == "" {
-		return false
-	}
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 	for {
@@ -56,6 +65,9 @@ func (h *Host) requestPublication(ctx context.Context, app, id string, ack *publ
 		}
 		if snap := p.confirmed[app]; snap.app == a && snap.ack == ack {
 			published := p.published[id] == app
+			if id == "" {
+				published = a.confirmedInstance(app, p.published)
+			}
 			h.mu.RUnlock()
 			return published
 		}
@@ -131,13 +143,9 @@ func (h *Host) handleRegisterActions(ctx context.Context, app string, f protocol
 		h.mu.Unlock()
 		return workerError(f.CallID, "REGISTRATION_TOO_LARGE", err.Error())
 	}
-	id := ""
-	if d := a.spec.definition.Service; d != nil {
-		id = d.Name
-	}
 	ack := h.markChangedLocked(a)
 	h.mu.Unlock()
-	return protocol.ResultFrame(f.CallID, map[string]any{"registered": true, "published": h.requestPublication(ctx, app, id, ack)})
+	return protocol.ResultFrame(f.CallID, map[string]any{"registered": true, "published": h.requestPublication(ctx, app, "", ack)})
 }
 
 // A delegation is issued locally and tied to a specific installed package. The
@@ -313,7 +321,7 @@ func (h *Host) updatePublication(ctx context.Context, a *loadedApp, app, owner s
 			// a member of its administrative Service.
 			owned := child.Owner == owner && allowed(child.Package)
 			if m.App == app {
-				owned = m.ScopeProtocol == "" && a.spec.definition.Service != nil && !slices.Contains(a.spec.definition.Service.Actions, m.Action)
+				owned = m.ScopeProtocol == "" && a.spec.definition.Exports != nil && !slices.Contains(a.spec.definition.Exports.Actions, m.Action)
 			}
 			if !projectID.MatchString(m.Name) || names[m.Name] || !owned || !h.actionReadyLocked(m) {
 				h.mu.Unlock()

@@ -533,7 +533,7 @@ func (h *Host) registrationLocked(formats []string) protocol.Frame {
 				s.Actions[i].Ready = false
 			}
 		}
-		info := protocol.AppInfo{App: s.App, Package: s.Package, Ready: s.Ready, Actions: s.Actions, Service: a.spec.definition.Service, Metadata: a.spec.definition.Metadata}
+		info := protocol.AppInfo{App: s.App, Package: s.Package, Ready: s.Ready, Actions: s.Actions, Exports: a.spec.definition.Exports, Metadata: a.spec.definition.Metadata}
 		info.WorkerIDs = make([]string, 0, len(a.workers))
 		for _, w := range a.workers {
 			if w.alive.Load() {
@@ -541,11 +541,12 @@ func (h *Host) registrationLocked(formats []string) protocol.Frame {
 			}
 		}
 		slices.Sort(info.WorkerIDs)
+		info.ProjectBound = a.delegatedBy != ""
 		info.DevicePublisher = a.devicePublisher
 		info.DeviceRevision = a.deviceRevision
-		if info.Service != nil {
-			request := *info.Service
-			request.AutoPublish = true
+		if info.Exports != nil {
+			request := *info.Exports
+
 			if len(a.dynamic) > 0 && a.devicePublisher == "" {
 				request.Actions = append([]string{}, request.Actions...)
 				for _, item := range s.Actions {
@@ -554,7 +555,7 @@ func (h *Host) registrationLocked(formats []string) protocol.Frame {
 					}
 				}
 			}
-			info.Service = &request
+			info.Exports = &request
 		}
 		info.Events = s.Events
 		info.Publications = h.livePublicationsLocked(a)
@@ -625,7 +626,7 @@ func (h *Host) Invoke(ctx context.Context, f protocol.Frame) protocol.Frame {
 }
 
 func (h *Host) invoke(ctx context.Context, f protocol.Frame, formats []string) protocol.Frame {
-	if f.CallID == "" || f.Context.AccessIdentity == "" || f.Context.VMCPID == "" {
+	if f.CallID == "" || f.Context.AccessIdentity == "" || f.Context.InstanceRef == "" {
 		return workerError(f.CallID, "INVALID_ARGUMENT", "call_id and trusted access context are required")
 	}
 	fingerprintBytes, err := json.Marshal(struct {
@@ -645,22 +646,22 @@ func (h *Host) invoke(ctx context.Context, f protocol.Frame, formats []string) p
 	}
 	var guard *worker
 	f.Context.Scope = nil
-	if peer := origin(ctx); peer != nil && a.devicePublisher != "" && (!a.operatorAllows(peer.profile, f.Action) || a.spec.definition.Service.Name != f.Context.VMCPID) {
+	if peer := origin(ctx); peer != nil && a.devicePublisher != "" && (!a.operatorAllows(peer.profile, f.Action) || a.spec.definition.Exports.Name != f.Context.InstanceRef) {
 		h.mu.Unlock()
-		return workerError(f.CallID, "ACCESS_DENIED", "not in the reviewed device service")
+		return workerError(f.CallID, "ACCESS_DENIED", "not in the reviewed device instance")
 	}
 	if origin(ctx) != nil && a.devicePublisher != "" && a.deviceBinding != f.Context.BindingRevision {
 		h.mu.Unlock()
-		return workerError(f.CallID, "BINDING_CHANGED", "device service changed since discovery")
+		return workerError(f.CallID, "BINDING_CHANGED", "device instance changed since discovery")
 	}
-	if a.delegatedBy != "" || (a.spec.definition.Service != nil && len(a.publications) > 0 && !slices.Contains(a.spec.definition.Service.Actions, f.Action)) {
+	if a.delegatedBy != "" || (a.spec.definition.Exports != nil && len(a.publications) > 0 && !slices.Contains(a.spec.definition.Exports.Actions, f.Action)) {
 		manager := h.apps[a.delegatedBy]
 		if a.delegatedBy == "" {
 			manager = a
 		}
 		var pub protocol.Publication
 		if manager != nil && statusOf(manager).Ready {
-			pub = manager.publications[f.Context.VMCPID]
+			pub = manager.publications[f.Context.InstanceRef]
 		}
 		index := slices.IndexFunc(pub.Members, func(m protocol.PublishedMember) bool { return m.App == f.App && m.Action == f.Action })
 		if pub.ID == "" || pub.Revision != f.Context.BindingRevision || index < 0 {

@@ -43,4 +43,4 @@ app_config:
         path: /srv/oi/browser/profiles/reports
         allowed_callers:
           - access_identity: 'consumer:workbench:OI_WORKBENCH_TOKEN'
-            vmcp_id: workbench
+            instance_ref: workbench

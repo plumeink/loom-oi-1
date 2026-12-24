@@ -63,16 +63,15 @@ func testPairedDeviceRegistry(t *testing.T, core string) {
 	config := fmt.Sprintf(`version: 1
 admin: {token_env: REGISTRY_ADMIN}
 server: {listen: '%s', tls_cert: server.crt, tls_key: server.key}
-device_registry: packages
+device_registry: {channel: store, app: registry, credential_env: REGISTRY_READ}
 registry_artifacts: {directory: %q, origin: 'http://127.0.0.1:8851'}
 channels:
   store: {expected_host_id: store-host, credential_env: REGISTRY_CHANNEL}
-services:
-  packages:
+instance_grants:
+  - channel: store
+    app: registry
     access: {require_https: true, credential_env: REGISTRY_READ}
-    actions:
-      - source: {channel: store, app: registry, action: search_packages}
-      - source: {channel: store, app: registry, action: resolve_package}
+    actions: [search_packages,resolve_package]
 `, server.Listener.Addr(), dir)
 	s, err := ois.New(write("ois.yaml", []byte(config+core)))
 	if err != nil {
@@ -101,7 +100,8 @@ services:
 		t.Fatal(err)
 	}
 	go store.Serve(ctx, sdk.Handlers{Invoke: func(_ context.Context, f sdk.Frame) sdk.Frame {
-		if f.Context.VMCPID != "packages" || f.Context.AccessIdentity != "consumer:packages:REGISTRY_READ" {
+		ref := instanceRef("store", "store-host", "registry", "")
+		if f.Context.InstanceRef != ref || f.Context.AccessIdentity != "consumer:"+ref+":REGISTRY_READ" {
 			return sdk.Failure("FORBIDDEN", "wrong read grant")
 		}
 		if f.Action == "search_packages" {

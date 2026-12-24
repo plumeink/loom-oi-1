@@ -177,8 +177,8 @@ func (s *Service) Timeout() time.Duration {
 func (s *Service) FrameLimit() int { return s.limits["max_result_frame_bytes"] }
 
 type Request struct {
-	ID, Handler, Identity, VMCP string
-	Input                       Object
+	ID, Handler, Identity, InstanceRef string
+	Input                              Object
 }
 
 func (s *Service) ValidateScope(handler string, input Object) *Failure {

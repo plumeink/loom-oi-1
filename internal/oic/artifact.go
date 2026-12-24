@@ -48,17 +48,17 @@ func (h *Host) issuerClient() (*http.Client, error) {
 }
 
 type RegistryOrigin struct {
-	Name       string `json:"name"`
-	Instance   string `json:"instance_id"`
-	Endpoint   string `json:"endpoint"`
-	Service    string `json:"service"`
-	Binding    string `json:"binding,omitempty"`
-	Publisher  string `json:"publisher"`
-	Kind       string `json:"kind"`
-	Package    string `json:"package"`
-	Version    string `json:"version"`
-	Size       int64  `json:"size_bytes"`
-	Deprecated bool   `json:"deprecated,omitempty"`
+	Name        string `json:"name"`
+	Instance    string `json:"instance_id"`
+	Endpoint    string `json:"endpoint"`
+	InstanceRef string `json:"instance_ref"`
+	Binding     string `json:"binding,omitempty"`
+	Publisher   string `json:"publisher"`
+	Kind        string `json:"kind"`
+	Package     string `json:"package"`
+	Version     string `json:"version"`
+	Size        int64  `json:"size_bytes"`
+	Deprecated  bool   `json:"deprecated,omitempty"`
 }
 
 func (h *Host) registryIdentity(ctx context.Context, endpoint string) (string, error) {
@@ -113,19 +113,17 @@ func (h *Host) registryName(key string) string {
 	}
 	return key
 }
-func (h *Host) registryService(key string) string {
-	if name := h.config.Management.RegistryServices[key]; name != "" {
-		return name
-	}
-	return "registry"
+func (h *Host) registryRefAllowed(key, ref string) bool {
+	pin := h.config.Management.RegistryInstances[key]
+	return ref != "" && (pin == "" || ref == pin)
 }
 
 type registryBinding struct {
-	Channel    string                     `json:"channel,omitempty"`
-	SourceHost string                     `json:"source_host,omitempty"`
-	Service    string                     `json:"service"`
-	Revision   string                     `json:"revision,omitempty"`
-	Sources    map[string]protocol.Source `json:"sources"`
+	Channel     string                     `json:"channel,omitempty"`
+	SourceHost  string                     `json:"source_host,omitempty"`
+	InstanceRef string                     `json:"instance_ref"`
+	Revision    string                     `json:"revision,omitempty"`
+	Sources     map[string]protocol.Source `json:"sources"`
 }
 
 func (h *Host) registryHeaders(req *http.Request, key, ep, instance string) error {
@@ -139,8 +137,8 @@ func (h *Host) registryHeaders(req *http.Request, key, ep, instance string) erro
 	return nil
 }
 
-// Resolve the approved registry's read contract before retaining it. A later
-// reassignment of the same service name cannot redirect a pending install.
+// Pin the concrete Registry and read contract. Unpinned discovery must
+// inspect every page and reject an ambiguous or incomplete catalog.
 func (h *Host) discoverRegistry(ctx context.Context, key, ep, instance string) (registryBinding, error) {
 	var binding registryBinding
 	c, e := h.issuerClient()
@@ -148,11 +146,11 @@ func (h *Host) discoverRegistry(ctx context.Context, key, ep, instance string) (
 		return binding, e
 	}
 	defer c.CloseIdleConnections()
-	binding.Service = h.registryService(key)
+	pin := h.config.Management.RegistryInstances[key]
 	binding.Sources = map[string]protocol.Source{}
 	cursor := ""
 	for page := 0; page < 100; page++ {
-		req, e := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(ep, "/")+"/api/v1/consumer/services?limit=100", nil)
+		req, e := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(ep, "/")+"/api/v1/consumer/instances?limit=100", nil)
 		if e != nil {
 			return binding, e
 		}
@@ -169,43 +167,54 @@ func (h *Host) discoverRegistry(ctx context.Context, key, ep, instance string) (
 			return binding, e
 		}
 		var reply struct {
-			Instance string `json:"instance_id"`
-			Next     string `json:"next_cursor"`
-			Services []struct {
+			Instance  string `json:"instance_id"`
+			Next      string `json:"next_cursor"`
+			Instances []struct {
 				ID       string `json:"id"`
+				Package  string `json:"package"`
 				Revision string `json:"revision"`
 				Actions  []struct {
 					Name   string
 					Source protocol.Source
 				}
-			} `json:"services"`
+			} `json:"instances"`
 		}
 		e = json.NewDecoder(io.LimitReader(res.Body, protocol.MaxFrameBytes)).Decode(&reply)
 		res.Body.Close()
 		if res.StatusCode != 200 || e != nil || reply.Instance != instance {
 			return binding, errors.New("unexpected Registry catalog response")
 		}
-		for _, svc := range reply.Services {
-			if svc.ID != binding.Service {
+		for _, item := range reply.Instances {
+			if !h.registryRefAllowed(key, item.ID) || (pin == "" && item.Package != "registry") {
 				continue
 			}
-			binding.Revision = svc.Revision
-			for _, m := range svc.Actions {
-				if (m.Name == "resolve_package" || m.Name == "search_packages") && m.Source.Channel != "" && m.Source.App != "" && m.Source.Action != "" {
+			if binding.InstanceRef != "" {
+				return registryBinding{}, errors.New("multiple Registry instances are visible, specify registry_instances")
+			}
+			binding.InstanceRef = item.ID
+			binding.Revision = item.Revision
+			for _, m := range item.Actions {
+				if (m.Name == "resolve_package" || m.Name == "search_packages") && m.Source.Channel != "" && m.Source.App != "" && m.Source.Action == m.Name {
 					binding.Sources[m.Name] = m.Source
 				}
 			}
-			if len(binding.Sources) != 2 {
+			search, resolve := binding.Sources["search_packages"], binding.Sources["resolve_package"]
+			if len(binding.Sources) != 2 || search.Channel != resolve.Channel || search.App != resolve.App {
 				return binding, errors.New("Registry read actions missing or unavailable")
 			}
-			return binding, nil
+			if pin != "" {
+				return binding, nil
+			}
 		}
 		cursor = reply.Next
 		if cursor == "" {
-			break
+			if binding.InstanceRef != "" {
+				return binding, nil
+			}
+			return binding, errors.New("Registry instance not visible under this grant")
 		}
 	}
-	return binding, errors.New("Registry service not visible under this grant")
+	return registryBinding{}, errors.New("incomplete Registry catalog")
 }
 
 func (h *Host) registryCall(ctx context.Context, reg registrySource, action string, input map[string]any) (map[string]any, error) {
@@ -219,7 +228,6 @@ func (h *Host) registryCall(ctx context.Context, reg registrySource, action stri
 	if e := validEndpoint(ep); e != nil {
 		return nil, e
 	}
-	service := h.registryService(key)
 	instance, err := h.registryIdentity(ctx, ep)
 	if err != nil {
 		return nil, err
@@ -229,10 +237,10 @@ func (h *Host) registryCall(ctx context.Context, reg registrySource, action stri
 	}
 	binding := reg.binding
 	source, ok := binding.Sources[action]
-	if !ok || binding.Service != service {
+	if !ok || !h.registryRefAllowed(key, binding.InstanceRef) {
 		return nil, errors.New("verify the Registry catalog with registry add")
 	}
-	data, e := json.Marshal(map[string]any{"service": service, "action": action, "arguments": input, "expected_source": source, "expected_revision": binding.Revision})
+	data, e := json.Marshal(map[string]any{"instance_ref": binding.InstanceRef, "action": action, "arguments": input, "expected_source": source, "expected_revision": binding.Revision})
 	if e != nil {
 		return nil, e
 	}
@@ -411,7 +419,7 @@ func (h *Host) resolveSource(ctx context.Context, actor string, in map[string]an
 		if size <= 0 || size > float64(maxArtifactBytes) || float64(int64(size)) != size || str(found, "name") != name || str(found, "platform") != runtime.GOOS || str(found, "arch") != runtime.GOARCH || str(found, "version") == "" || str(found, "publisher") == "" || str(args, "publisher") != "" && str(args, "publisher") != str(found, "publisher") || str(args, "kind") != "" && str(args, "kind") != str(found, "kind") {
 			return "", "", errors.New("wrong or incomplete Registry release")
 		}
-		*origin = RegistryOrigin{Name: selected.name, Endpoint: selected.endpoint, Instance: selected.instance, Service: selected.binding.Service, Binding: hashValue(selected.binding), Publisher: str(found, "publisher"), Package: name, Kind: str(found, "kind"), Version: str(found, "version"), Size: int64(size), Deprecated: found["deprecated"] == true}
+		*origin = RegistryOrigin{Name: selected.name, Endpoint: selected.endpoint, Instance: selected.instance, InstanceRef: selected.binding.InstanceRef, Binding: hashValue(selected.binding), Publisher: str(found, "publisher"), Package: name, Kind: str(found, "kind"), Version: str(found, "version"), Size: int64(size), Deprecated: found["deprecated"] == true}
 		source = str(found, "url")
 		if validEndpoint(source) != nil || !validDigest(str(found, "sha256")) || (digest != "" && !strings.EqualFold(digest, str(found, "sha256"))) {
 			return "", "", errors.New("Registry did not return a verifiable download")

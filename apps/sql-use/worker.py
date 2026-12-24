@@ -1,4 +1,4 @@
-"""One SQLite database per isolated Service. Only the worker controls transactions."""
+"""One SQLite database per isolated instance. Only the worker controls transactions."""
 import argparse
 from contextlib import closing
 from hashlib import sha256
@@ -46,7 +46,7 @@ def execute(path, grant, op, args):
             or not all(x is None or type(x) in (str, int, float, bool) for x in values)
             or set(args) - {"sql", "params"} or not op):
         raise ValueError("invalid arguments")
-    key = sha256(encode([grant["identity"], grant["service"], op]).encode()).hexdigest()
+    key = sha256(encode([grant["identity"], grant["instance_ref"], op]).encode()).hexdigest()
     signature = sha256(encode([args, sorted(grant["rights"])]).encode()).hexdigest()
     with closing(db.connect(path, timeout=4, isolation_level=None, cached_statements=0)) as c:
         c.execute("PRAGMA trusted_schema=OFF")
@@ -97,7 +97,7 @@ def main():
         cli.add_argument("--db", required=True)
         cli.add_argument("--operation", required=True)
         args = cli.parse_args()
-        grant = dict(service="local", identity="local", rights=["read", "write", "create"])
+        grant = dict(instance_ref="local", identity="local", rights=["read", "write", "create"])
         emit(execute(args.db, grant, args.operation, json.load(sys.stdin.buffer)))
         return
     start = json.loads(sys.stdin.buffer.readline(1 << 20))
@@ -114,7 +114,7 @@ def main():
             cid = frame["call_id"]
             ctx = frame["context"]
             grant, = [g for g in config["allowed_callers"] if g["identity"] == ctx["access_identity"]
-                      and g["service"] == ctx["vmcp_id"]]
+                      and g["instance_ref"] == ctx["instance_ref"]]
             if frame["type"] != "invoke" or frame["handler"] != "execute":
                 raise ValueError("unknown handler")
             output = execute(config["db"], grant, ctx.get("idempotency_key") or cid, frame["input"])

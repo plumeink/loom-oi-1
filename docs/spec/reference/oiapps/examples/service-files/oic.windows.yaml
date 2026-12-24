@@ -8,6 +8,8 @@ ois:
   url: http://127.0.0.1:25220
   credential_env: OI_CHANNEL_TOKEN
 state_dir: ./state/oic
+workspace_roles:
+  filesystem: {disabled: true}
 app_config:
   computer-use:
     output_root: 'C:\oi\exchange'

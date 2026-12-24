@@ -1,6 +1,6 @@
 # 工作区管理与 Remote Agent 接入
 
-**目标，待实现与联验。** 官方 Workspace App 通过实例登记与项目成员绑定提供工作区。原[托管工作区用例](../../../internal/integration/managed_workspace_test.go)只覆盖现行实现。目标按[工作区契约](../reference/ra-workspaces.md)、[包与 Bundle 验收](packages.md)和[实例验收](service.md#instance-acceptance)核对。
+**工作区实例契约。** 官方 Workspace App 通过实例登记与项目成员绑定提供工作区。原[托管工作区用例](../../../internal/integration/managed_workspace_test.go)只覆盖现行实现。目标按[工作区契约](../reference/ra-workspaces.md)、[包与 Bundle 验收](packages.md)和[实例验收](service.md#instance-acceptance)核对。
 
 ## 能力边界
 
