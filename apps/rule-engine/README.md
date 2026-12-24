@@ -4,7 +4,7 @@
 
 ## 本地验收
 
-在 loom-oi 根目录执行下列 PowerShell 命令。Go 联验用临时数据库和进程内 Redis 测试服务器。[测试助手](integration/life.py)启动本机 Chat、One、RA 和脚本模型。OIS、OIC、官方 Chat 适配器、Code Mode、规则引擎和受信收件适配器均为实际程序。无需接通外部模型或真实账号。Python 的推理用例另需同级 loom-oi-apps 及 model-use 的 jsonschema 依赖，缺少时会标明跳过。
+在 loom-oi 根目录执行下列 PowerShell 命令。离线测试使用进程内 Redis。完整联验需在当前 Python 环境安装同级 loom-chat/requirements.txt，配置隔离的 LOOM_TEST_DATABASE_URL（允许建库）和 LOOM_REDIS_URL。每次自动创建和清理 Chat 临时库和独立的事件流。[测试助手](integration/life.py)启动本机 Chat、One、RA 和脚本模型。OIS、OIC、官方 Chat 适配器、Code Mode、规则引擎和受信收件适配器均为实际程序。无需接通外部模型或真实账号。Python 的推理用例另需同级 loom-oi-apps 及 model-use 的 jsonschema 依赖，缺少时会标明跳过。
 
 ```powershell
 python -B -m unittest discover -s apps/rule-engine/tests -v

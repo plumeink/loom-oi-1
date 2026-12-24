@@ -39,7 +39,11 @@ func startRules(t *testing.T, root, binary, chatRoot string, question obj) func(
 	t.Setenv("RULE_CHECK", "judge")
 	t.Setenv("RULE_ATTENTION", "delivery")
 	t.Setenv("RULE_HOST", "host-secret")
-	t.Setenv("RULE_REDIS", "redis://"+miniredis.RunT(t).Addr())
+	if binary == "" {
+		t.Setenv("RULE_REDIS", "redis://"+miniredis.RunT(t).Addr())
+	} else {
+		t.Setenv("RULE_REDIS", os.Getenv("LOOM_REDIS_URL"))
+	}
 	write := func(path string, v any) string {
 		b, e := json.Marshal(v)
 		if e != nil {
@@ -88,7 +92,7 @@ func startRules(t *testing.T, root, binary, chatRoot string, question obj) func(
 			"one-attention": obj{"operator": operator("one-attention", "RULE_ATTENTION"), "token_file": filepath.Join(root, "attention.token"), "port": question["one_port"]},
 			"loom-chat": obj{"operator": operator("loom-chat", "CHAT_READ"), "token_file": filepath.Join(root, "chat.token"), "port": question["chat_port"],
 				"deployment": "test", "view_id": "view", "actor": obj{"issuer": "chat.local", "subject": "alice"}, "reconcile_ms": 500,
-				"db": filepath.Join(root, "coverage.sqlite")}}}))
+				"database_url_file": filepath.Join(root, "chat.pg")}}}))
 	if err != nil {
 		t.Fatal(err)
 	}
