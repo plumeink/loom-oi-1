@@ -4,7 +4,9 @@ OIC 运行这个独立进程。调用者把短程序交给 `execute`，或调用
 
 ## 构建和接入
 
-运行 `cargo test --locked` 和 `cargo build --release --locked`。将构建的 `loom-code-mode` 与 [app.yaml](app.yaml) 放在同一目录。Windows 可使用 RA 打包脚本生成含 `.exe` 后缀的清单。先用 `oic install <app.yaml>` 安装，再用 `oic run code-mode --set state_dir=<持久目录>` 启动。不同实例使用不同的目录，每个目录只交给一个活动进程。
+运行 `cargo test --locked` 和 `cargo build --release --locked`。将构建的 `loom-code-mode` 与 [app.yaml](app.yaml) 放在同一目录。Windows 版在 Windows 上使用 `x86_64-pc-windows-msvc` 工具链构建，清单中的命令为 `./loom-code-mode.exe`。先用 `oic install <app.yaml>` 安装，再用 `oic run code-mode --set state_dir=<持久目录>` 启动。不同实例使用不同的目录，每个目录只交给一个活动进程。
+
+[Registry 工作流](../../.github/workflows/registry.yml) 的 `windows-code-mode` 任务会解压待发布的 ZIP，用临时状态目录启动其中的程序。程序须报告 `ready` 和 `execute`，执行 `return 6*7` 得到 `42` 并正常退出，工作流才会上传该包。
 
 由 OIS 为执行器所在通道启用 `delegate_actions: [code-mode.execute]` 并发布 `execute`。向作者另行开放程序管理 Action。以 [真实设备集成测试](../../internal/integration/code_mode_device_test.go) 为例，调用方只获得 `read_pair`，看不到 `save_program`。向调用方授权后再刷新工具目录。
 

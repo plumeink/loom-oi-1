@@ -38,8 +38,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep each native Browser package independent of the cross-build.
-        target: ${{ fromJSON(github.repository == 'wyw-ai/loom-oi' && '["packages","linux","windows"]' || '["packages"]') }}
+        # Keep native Browser and Windows Code Mode builds independent.
+        target: ${{ fromJSON(github.repository == 'wyw-ai/loom-oi' && '["packages","linux","windows","windows-code-mode"]' || '["packages"]') }}
     # The called workflow narrows this permission to its upload job.
     permissions:
       contents: read
