@@ -25,7 +25,7 @@ var operatorFields = map[string][]string{
 	"list_instances":  {"package"},
 	"list_registries": {},
 	"search_packages": {"keyword", "limit", "cursor"},
-	"plan_install":    {"source", "version", "sha256", "inputs", "instance"},
+	"plan_install":    {"source", "version", "sha256", "inputs", "instance", "publish"},
 	"install_app":     {"plan_id"},
 	"upgrade_app":     {"name", "version", "sha256", "dry_run", "restart"},
 	"uninstall_app":   {"name"},
@@ -49,6 +49,11 @@ func deviceArgumentsAllowed(action string, args map[string]any) bool {
 	if action == "plan_install" {
 		source, _ := args["source"].(string)
 		parts := strings.Split(source, "/")
+		if v, ok := args["publish"]; ok {
+			if _, ok := v.(bool); !ok || v == true && (args["instance"] == nil || parts[0] != "app") {
+				return false
+			}
+		}
 		return len(parts) == 3 && (parts[0] == "app" || parts[0] == "bundle") && validID(parts[1]) && validID(parts[2])
 	}
 	return true
@@ -210,9 +215,31 @@ func (s *Server) invokeDevice(ctx context.Context, recipient string, src Source,
 	}
 	id := protocol.ID("call_")
 	p := &pendingCall{conn: c, source: src, format: action.ResultFormat, done: make(chan outcome, 1)}
+	if src.Action == "install_app" {
+		if plan, _ := arguments["plan_id"].(string); strings.HasPrefix(plan, devicePlanPrefix) {
+			var raw string
+			raw, p.deviceScope = s.openDevicePlan(src.Channel, recipient, plan)
+			if p.deviceScope == "" {
+				return reject("FORBIDDEN", "invalid device publication plan")
+			}
+			arguments = map[string]any{"plan_id": raw}
+		}
+	}
 	frame := protocol.Frame{Type: "invoke", CallID: id, App: src.App, Action: src.Action, Input: arguments,
 		Context: protocol.Context{AccessIdentity: "oic-manager:device:" + src.Channel, VMCPID: service, ActionRevision: action.Revision}}
 	s.pending[id] = p
 	s.mu.Unlock()
-	return s.deliverPending(ctx, p, frame)
+	call, result := s.deliverPending(ctx, p, frame)
+	if result.err == nil {
+		switch {
+		case src.Action == "plan_install" && arguments["publish"] == true:
+			result = s.sealDevicePlan(src.Channel, recipient, arguments, result)
+		case src.Action == "remove_instance":
+			instance, _ := arguments["instance_id"].(string)
+			if err := s.forgetDeviceService(src.Channel, recipient, instance); err != nil {
+				return call, outcome{err: protocol.Err("CALL_RESULT_UNKNOWN", "device service withdrawal could not be confirmed")}
+			}
+		}
+	}
+	return call, result
 }

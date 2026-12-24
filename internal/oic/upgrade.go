@@ -233,6 +233,7 @@ func (h *Host) previewUpgrade(plan installPlan) (map[string]any, error) {
 	result["service_compatible"] = true
 	result["config_check"] = "host_validated"
 	result["worker_started"] = false
+	h.cacheUpgrade(plan)
 	return result, nil
 }
 
@@ -387,12 +388,17 @@ func (h *Host) canReplace(plan installPlan, old, next devicePackage, stopRequire
 		if strings.HasPrefix(x.Owner, "manager:") {
 			maps.Copy(settings, h.managerGrant(owner).Settings[x.Package])
 		}
+		h.instancePrivateDir(x, spec, settings)
 		for _, rt := range spec.runtimes {
 			if _, err := protocol.MarshalFrame(workerStartFrame(rt, settings), true); err != nil {
 				return fmt.Errorf("instance %s has invalid startup configuration: %w", ref, err)
 			}
 		}
-		if x.Service != nil && (next.Service == nil || x.Service.Name != next.Service.Name || slices.ContainsFunc(x.Service.Actions, func(a string) bool { return !slices.Contains(next.Service.Actions, a) })) {
+		if x.DevicePublisher != "" {
+			if err := x.checkDeviceUpgrade(next); err != nil {
+				return err
+			}
+		} else if x.Service != nil && (next.Service == nil || x.Service.Name != next.Service.Name || slices.ContainsFunc(x.Service.Actions, func(a string) bool { return !slices.Contains(next.Service.Actions, a) })) {
 			return errors.New("new package does not implement current Service")
 		}
 	}

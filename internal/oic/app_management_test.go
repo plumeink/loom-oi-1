@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,6 +76,8 @@ instances:
 		releases["workspace-"+v] = obj{"kind": "bundle", "publisher": "site", "name": "workspace", "version": v, "arch": runtime.GOARCH, "platform": runtime.GOOS, "size_bytes": len(archive), "sha256": digest, "url": "https://public.invalid" + path}
 	}
 	const key = "test-device"
+	var downloads, resolutions atomic.Int32
+	var observedRevision atomic.Value
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/.well-known/loom-oi" {
 			json.NewEncoder(w).Encode(obj{"instance_id": "site", "product": "loom-oi"})
@@ -85,6 +88,7 @@ instances:
 			return
 		}
 		if data, ok := zips[r.URL.Path]; ok {
+			downloads.Add(1)
 			if r.Header.Get("Loom-Channel-ID") != "device" {
 				http.Error(w, "no channel", 403)
 				return
@@ -107,10 +111,24 @@ instances:
 			switch f.Type {
 			case "bind":
 				reply.Type = "bound"
+			case "ping":
+				reply.Type = "pong"
 			case "register":
 				reply.Type = "registered"
 				reply.DeviceRegistry = deviceRegistryPeer("site").registry
+				for _, app := range f.Apps {
+					if app.App == "active" {
+						if app.DevicePublisher != "site" || app.Service == nil || app.Service.Name != protocol.DeviceServiceID("device", "active") ||
+							len(app.Service.Actions) != 4 || !app.Service.AutoPublish {
+							t.Errorf("unexpected device publication: %+v", app)
+							return
+						}
+						reply.PublishedApps = map[string]string{app.Service.Name: app.App}
+						observedRevision.Store(app.DeviceBindingRevision())
+					}
+				}
 			case "request":
+				resolutions.Add(1)
 				if f.Target != "registry" || f.Input["publisher"] != "site" || f.Input["name"] != "fixture" && f.Input["name"] != "workspace" || f.Action != "resolve_package" {
 					t.Errorf("unexpected request: %v", f)
 					return
@@ -186,11 +204,37 @@ instances:
 			t.Fatal("accepted outside publisher", src)
 		}
 	}
-	plan := call("plan_install", obj{"source": "app/site/fixture", "version": "1.0.0", "sha256": releases["1.0.0"]["sha256"], "instance": obj{"name": "active"}})
+	// The WebUI first requests a package-only preview. Opting into startup
+	// must recheck the Registry but should not download the same release.
+	call("plan_install", obj{"source": "app/site/fixture", "version": "1.0.0", "sha256": releases["1.0.0"]["sha256"]})
+	plan := call("plan_install", obj{"source": "app/site/fixture", "version": "1.0.0", "sha256": releases["1.0.0"]["sha256"], "instance": obj{"name": "active"}, "publish": true})
 	if plan["version"] != "1.0.0" || plan["instances"].([]any)[0].(obj)["config"] != nil || plan["packages"].([]any)[0].(obj)["source"] != nil {
 		t.Fatal(plan)
 	}
-	call("install_app", obj{"plan_id": plan["plan_id"]})
+	svc := plan["instances"].([]any)[0].(obj)["service"].(obj)
+	if svc["name"] != protocol.DeviceServiceID("device", "active") || len(svc["actions"].([]any)) != 4 {
+		t.Fatal("incomplete publication preview")
+	}
+	installed := call("install_app", obj{"plan_id": plan["plan_id"]})
+	if installed["instances"].([]any)[0].(obj)["published"] != true {
+		t.Fatal("installation did not wait for publication")
+	}
+	invokePublished := func(service, revision string) protocol.Frame {
+		return h.receiveInvoke(ctx, peer, protocol.Frame{Type: "invoke", App: "active", Action: "echo", Input: obj{}, CallID: protocol.ID("call_"), Context: protocol.Context{VMCPID: service, BindingRevision: revision, AccessIdentity: "operator-test"}})
+	}
+	before := observedRevision.Load().(string)
+	if before == "" {
+		t.Fatal("empty binding revision")
+	}
+	for _, service := range []string{"another", svc["name"].(string)} {
+		f := invokePublished(service, before)
+		if (f.Error == nil) != (service == svc["name"]) {
+			t.Fatalf("wrong service routing: %s: %v", service, f.Error)
+		}
+	}
+	if downloads.Load() != 1 || resolutions.Load() != 3 {
+		t.Fatalf("install: downloads=%d resolutions=%d", downloads.Load(), resolutions.Load())
+	}
 	if row := call("list_apps", obj{})["apps"].([]any)[0].(obj); row["manageable"] != true || row["version"] != "1.0.0" {
 		t.Fatal(row)
 	}
@@ -205,17 +249,34 @@ instances:
 		t.Fatal("unpinned restart")
 	}
 	result := call("upgrade_app", obj{"name": "fixture", "version": "1.1.0", "sha256": preview["sha256"], "restart": true})
-	if result["version"] != "1.1.0" || result["restarted"].([]any)[0] != "active" {
+	if downloads.Load() != 2 || resolutions.Load() != 5 {
+		t.Fatalf("upgrade: downloads=%d resolutions=%d", downloads.Load(), resolutions.Load())
+	}
+	if result["version"] != "1.1.0" || result["restarted"].([]any)[0] != "active" || result["instances"].([]any)[0].(obj)["published"] != true {
 		t.Fatal(result)
+	}
+	after := observedRevision.Load().(string)
+	if after == "" || after == before {
+		t.Fatal("unchanged publication revision after upgrade")
+	}
+	if f := invokePublished(svc["name"].(string), before); f.Error == nil || f.Error.Code != "BINDING_CHANGED" {
+		t.Fatal("stale binding still callable")
+	}
+	if f := invokePublished(svc["name"].(string), after); f.Error != nil {
+		t.Fatal(f.Error)
 	}
 	if request("uninstall_app", obj{"name": "fixture"}).Error == nil {
 		t.Fatal("uninstalled a running package")
 	}
 	call("stop_instance", obj{"instance_id": "active"})
 	call("start_instance", obj{"instance_id": "active"})
+	if observedRevision.Load() != after {
+		t.Fatal("restart changed binding revision")
+	}
 	call("stop_instance", obj{"instance_id": "active"})
 	call("remove_instance", obj{"instance_id": "active"})
 	call("uninstall_app", obj{"name": "fixture"})
+	checkArtifactCount(t, h, 0)
 	if len(call("list_apps", obj{})["apps"].([]any)) != 0 {
 		t.Fatal("still installed")
 	}
@@ -236,26 +297,30 @@ instances:
 		t.Fatal("removed active Bundle")
 	}
 	wp = call("upgrade_app", obj{"name": "bundle:workspace", "version": "1.1.0", "dry_run": true})
+	checkArtifactCount(t, h, 2)
 	if wp["requires_stop"].([]any)[0] != "workspace-manager" {
 		t.Fatal(wp)
 	}
 	call("upgrade_app", obj{"name": "bundle:workspace", "version": "1.1.0", "restart": true, "sha256": wp["sha256"]})
+	checkArtifactCount(t, h, 1)
 	if row := call("list_apps", obj{})["bundles"].([]any)[0].(obj); row["manageable"] != true || row["version"] != "1.1.0" {
 		t.Fatal(row)
 	}
 	call("stop_instance", obj{"instance_id": "workspace-manager"})
 	call("remove_instance", obj{"instance_id": "workspace-manager"})
 	call("uninstall_app", obj{"name": "bundle:workspace"})
+	checkArtifactCount(t, h, 1)
 	rows := call("list_apps", obj{})["apps"].([]any)
 	if len(rows) != 2 {
 		t.Fatal("Bundle uninstall removed its member packages")
 	}
-	for _, row := range rows {
+	for idx, row := range rows {
 		pkg := row.(obj)
 		if pkg["manageable"] != true {
 			t.Fatal("operator cannot remove retained package")
 		}
 		call("uninstall_app", obj{"name": pkg["name"]})
+		checkArtifactCount(t, h, 1-idx)
 	}
 
 	// Reinstall the same workspace locally. Its prior remote release must
@@ -287,6 +352,37 @@ instances:
 	mustLocal(t, h, "reload_connections", nil)
 	if request("list_apps", obj{}).Error == nil {
 		t.Fatal("revoked peer still allowed")
+	}
+}
+
+func TestAppManagementDeviceScope(t *testing.T) {
+	original := ConnectionConfig{InstanceID: "alpha", ChannelID: "dev", AppManagement: &AppManagementGrant{Publisher: "site"}}
+	instance := deviceInstance{Name: "active", Package: "fixture", DevicePublisher: "site",
+		Service: &protocol.ServiceDeclaration{Name: protocol.DeviceServiceID("dev", "active"), Actions: []string{"read"}}}
+	next := devicePackage{Name: "fixture", Registry: &RegistryOrigin{Kind: "app", Publisher: "site"}, Actions: []string{"read", "write"}}
+	if err := instance.checkDeviceUpgrade(next); err != nil {
+		t.Fatal(err)
+	}
+	app := loadedApp{devicePublisher: instance.DevicePublisher, deviceOperator: operatorID(original), spec: &appSpec{}}
+	app.spec.definition.Service = instance.Service
+	if !app.operatorAllows(original, "read") || app.operatorAllows(original, "write") {
+		t.Fatal("added action changed approved scope")
+	}
+	other := original
+	other.InstanceID = "beta"
+	revoked := original
+	revoked.AppManagement = nil
+	if app.operatorAllows(other, "") || app.operatorAllows(revoked, "read") {
+		t.Fatal("wrong or unapproved connection inherited device service")
+	}
+	next.Service = &protocol.ServiceDeclaration{Actions: []string{"write"}}
+	if instance.checkDeviceUpgrade(next) == nil {
+		t.Fatal("upgrade removed the reviewed action")
+	}
+	next.Service = nil
+	next.Registry.Publisher = "other"
+	if instance.checkDeviceUpgrade(next) == nil {
+		t.Fatal("upgrade changed publisher")
 	}
 }
 

@@ -16,22 +16,24 @@ import (
 )
 
 type deviceInstance struct {
-	Delegation *InstanceManagerGrant        `json:"delegation,omitempty"`
-	Name       string                       `json:"name"`
-	Package    string                       `json:"package"`
-	Owner      string                       `json:"owner"`
-	Bundle     string                       `json:"bundle,omitempty"`
-	Desired    bool                         `json:"autostart"`
-	Config     map[string]any               `json:"config,omitempty"`
-	Service    *protocol.ServiceDeclaration `json:"service,omitempty"`
-	Revision   string                       `json:"revision"`
+	DeviceInstallID string                       `json:"device_install_id,omitempty"`
+	DevicePublisher string                       `json:"device_publisher,omitempty"`
+	Delegation      *InstanceManagerGrant        `json:"delegation,omitempty"`
+	Name            string                       `json:"name"`
+	Package         string                       `json:"package"`
+	Owner           string                       `json:"owner"`
+	Bundle          string                       `json:"bundle,omitempty"`
+	Desired         bool                         `json:"autostart"`
+	Config          map[string]any               `json:"config,omitempty"`
+	Service         *protocol.ServiceDeclaration `json:"service,omitempty"`
+	Revision        string                       `json:"revision"`
 }
 
 func validInstanceName(s string) bool {
 	return projectID.MatchString(s) && s != "workspace" && s != "oic"
 }
 func (h *Host) instanceView(i deviceInstance) map[string]any {
-	out := map[string]any{"owner": i.Owner, "name": i.Name, "instance_id": i.Name, "package": i.Package, "revision": i.Revision, "autostart": i.Desired, "ready": false, "registered": false, "published": false, "service": i.Service}
+	out := map[string]any{"owner": i.Owner, "name": i.Name, "instance_id": i.Name, "package": i.Package, "revision": i.Revision, "autostart": i.Desired, "ready": false, "registered": false, "published": false, "service": i.Service, "device_service": i.DevicePublisher != ""}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if a := h.apps[i.Name]; a != nil {
@@ -266,6 +268,15 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 	if strings.HasPrefix(i.Owner, "manager:") && manager == "" {
 		return nil, errors.New("instance owner missing")
 	}
+	if dir := h.instancePrivateDir(i, spec, settings); dir != "" {
+		// Only actual startup may provision storage. A review or dry run
+		// must never create a directory or change an existing ACL.
+		for _, path := range []string{filepath.Dir(dir), dir} {
+			if err := ensurePrivateDir(path); err != nil {
+				return nil, fmt.Errorf("prepare private instance storage: %w", err)
+			}
+		}
+	}
 	if stateDir != "" {
 		if err := os.MkdirAll(stateDir, 0700); err != nil {
 			return nil, err
@@ -276,6 +287,13 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		return nil, err
 	}
 	a.instanceID = i.Name
+	if i.DevicePublisher != "" {
+		a.devicePublisher, a.deviceOperator = i.DevicePublisher, i.Owner
+		// i.Revision also changes on a stop/start, which is not a rebind.
+		a.deviceRevision = hashValue([]any{i.DeviceInstallID, i.Config, p.Version, p.SHA256, p.Tree})
+		info := protocol.AppInfo{App: i.Name, Package: i.Package, DevicePublisher: i.DevicePublisher, DeviceRevision: a.deviceRevision, Service: i.Service, Actions: statusOf(a).Actions}
+		a.deviceBinding = info.DeviceBindingRevision()
+	}
 	a.delegatedBy = manager
 	var ack *publicationAck
 	h.mu.Lock()

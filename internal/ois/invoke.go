@@ -21,12 +21,13 @@ type outcome struct {
 }
 
 type pendingCall struct {
-	source Source
-	native *nativeParent
-	conn   *connection
-	format string // captured from the fixed Action at dispatch, independent of later registrations
-	done   chan outcome
-	once   sync.Once
+	deviceScope string // only for an issuer-confirmed install on this connection
+	source      Source
+	native      *nativeParent
+	conn        *connection
+	format      string // captured from the fixed Action at dispatch, independent of later registrations
+	done        chan outcome
+	once        sync.Once
 }
 
 func (p *pendingCall) complete(value outcome) { p.once.Do(func() { p.done <- value }) }

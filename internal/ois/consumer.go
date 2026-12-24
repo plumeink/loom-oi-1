@@ -488,7 +488,7 @@ func (s *Server) pairingScopes(w http.ResponseWriter, r *http.Request) {
 	}
 	privateIDs, publicIDs := []string{}, []string{}
 	for _, id := range keys(s.state.Services) {
-		if s.state.WorkspaceHosts[id] != "" {
+		if s.state.WorkspaceHosts[id] != "" || s.state.Published[id].DeviceApp {
 			continue
 		}
 		if s.state.Services[id].Access.CredentialEnv == "" {
@@ -543,7 +543,7 @@ func (s *Server) approvePairing(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, id := range req.Services {
 		svc, ok := s.state.Services[id]
-		if !ok || s.state.WorkspaceHosts[id] != "" {
+		if !ok || s.state.WorkspaceHosts[id] != "" || s.state.Published[id].DeviceApp {
 			writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "unknown service"))
 			return
 		}

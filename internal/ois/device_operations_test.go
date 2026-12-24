@@ -98,6 +98,7 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 	if frame := readTestFrame(t, conn); frame.Type != "bound" {
 		t.Fatal(frame.Type)
 	}
+	var extra []protocol.AppInfo
 	register := func(actions ...string) {
 		t.Helper()
 		var apps []protocol.AppInfo
@@ -108,7 +109,7 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 			}
 			apps = append(apps, app)
 		}
-		if err := conn.WriteJSON(protocol.Frame{Type: "register", Host: &protocol.HostInfo{ID: host, OS: "windows", Arch: "amd64", Name: "Desk"}, Apps: apps}); err != nil {
+		if err := conn.WriteJSON(protocol.Frame{Type: "register", Host: &protocol.HostInfo{ID: host, OS: "windows", Arch: "amd64", Name: "Desk"}, Apps: append(apps, extra...)}); err != nil {
 			t.Fatal(err)
 		}
 		if frame := readTestFrame(t, conn); frame.Type != "registered" {
@@ -160,6 +161,129 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 	if r := awaitReply(t, replies); r.status != 200 || r.data["instance_id"] != instance || r.data["result"].(map[string]any)["plan_id"] != "p1" {
 		t.Fatalf("invalid operator response: %d %s", r.status, r.raw)
 	}
+	// Authorization is an issuer decision, not a property of the package,
+	// registration metadata, or the remote Host's own claims.
+	type obj = map[string]any
+	serviceID := protocol.DeviceServiceID(host, "active")
+	app := fakeApps("active")[0]
+	app.Package = "fixture"
+	app.DevicePublisher = "lab"
+	app.DeviceRevision = "release-a"
+	app.Service = &protocol.ServiceDeclaration{Name: serviceID, Actions: []string{"exec_command"}, AutoPublish: true}
+	app.Metadata = obj{"enrollment_subject": "forged", "device_app": true, "capabilities": []string{"loom.oic.v1"}}
+	show := func(apps ...protocol.AppInfo) {
+		extra = apps
+		register("plan_install", "install_app", "remove_instance")
+	}
+	check := func(want bool) {
+		t.Helper()
+		reply := ingress.must("GET", "/api/v1/consumer/services", inviteConsumer, nil, 200)
+		rows := reply.data["services"].([]any)
+		if !want {
+			if len(rows) != 0 {
+				t.Fatal("unexpected service", rows)
+			}
+			return
+		}
+		if len(rows) != 1 {
+			t.Fatal("missing consumer service", rows)
+		}
+		row := rows[0].(obj)
+		meta := row["metadata"].(obj)
+		if row["revision"] != app.DeviceBindingRevision() || row["revision"] == "" {
+			t.Fatal("missing or outdated device revision", row)
+		}
+		if row["id"] != serviceID || row["ready"] != true || row["channel"] != host || row["host_id"] != host || meta["enrollment_subject"] != inviteSubject || meta["device_app"] != true || meta["instance"] != "active" || meta["publisher"] != "lab" || meta["package"] != "fixture" || meta["capabilities"] != nil || len(row["actions"].([]any)) != 1 {
+			t.Fatal(row)
+		}
+	}
+	show(app)
+	check(false)
+	raw := strings.Repeat("a", 64)
+	digest := strings.Repeat("b", 64)
+	go func() {
+		replies <- call(inviteSubject, "plan_install", obj{"source": "app/lab/fixture", "instance": obj{"name": "active"}, "publish": true, "version": "1", "sha256": digest})
+	}()
+	frame = readTestFrame(t, conn)
+	payload := obj{"plan_id": raw, "host": host, "channel": host, "sha256": digest, "version": "1",
+		"packages":  []obj{{"name": "fixture", "registry": obj{"publisher": "lab", "kind": "app", "package": "fixture"}, "actions": []string{"exec_command", "write_stdin"}}},
+		"instances": []obj{{"instance_id": "active", "package": "fixture", "service": app.Service}}}
+	if err := conn.WriteJSON(protocol.ResultFrame(frame.CallID, payload)); err != nil {
+		t.Fatal(err)
+	}
+	preview := awaitReply(t, replies)
+	if preview.status != 200 {
+		t.Fatal(preview.raw)
+	}
+	key := preview.data["result"].(obj)["plan_id"].(string)
+	if !strings.HasPrefix(key, devicePlanPrefix) {
+		t.Fatal("not sealed")
+	}
+	check(false)
+	if r := call(inviteSubject, "install_app", obj{"plan_id": key + "0"}); r.status != 403 {
+		t.Fatal("changed plan accepted", r.status)
+	}
+	go func() { replies <- call(inviteSubject, "install_app", obj{"plan_id": key}) }()
+	frame = readTestFrame(t, conn)
+	if frame.Input["plan_id"] != raw {
+		t.Fatal("incorrect plan dispatched")
+	}
+	broader := app
+	broader.Service = &protocol.ServiceDeclaration{Name: serviceID, Actions: []string{"exec_command", "write_stdin"}, AutoPublish: true}
+	show(broader)
+	check(false)
+	show(app)
+	if err := conn.WriteJSON(protocol.ResultFrame(frame.CallID, obj{"installed": true})); err != nil {
+		t.Fatal(err)
+	}
+	if r := awaitReply(t, replies); r.status != 200 {
+		t.Fatal(r.raw)
+	}
+	check(true)
+	execBody := obj{"service": serviceID, "action": "exec_command", "arguments": obj{}}
+	ingress.must("POST", "/api/v1/exec", inviteConsumer, execBody, 409)
+	execBody["expected_revision"] = app.DeviceBindingRevision()
+	ingress.must("POST", "/api/v1/exec", inviteIssuer, execBody, 403)
+	ingress.must("POST", "/api/v1/exec", "other", execBody, 401)
+	go func() { replies <- ingress.request("POST", "/api/v1/exec", inviteConsumer, execBody, nil) }()
+	frame = readTestFrame(t, conn)
+	if frame.App != "active" || frame.Action != "exec_command" || frame.Context.VMCPID != serviceID || frame.Context.BindingRevision != app.DeviceBindingRevision() {
+		t.Fatal("incorrect device invocation", frame)
+	}
+	if err := conn.WriteJSON(protocol.ResultFrame(frame.CallID, obj{"done": true})); err != nil {
+		t.Fatal(err)
+	}
+	if r := awaitReply(t, replies); r.status != 200 {
+		t.Fatal(r.raw)
+	}
+	show()
+	check(false)
+	show(broader)
+	check(false)
+	show(app)
+	check(true)
+	app.DeviceRevision = "release-b"
+	show(app)
+	check(true)
+	ingress.must("POST", "/api/v1/exec", inviteConsumer, execBody, 409)
+	execBody["expected_revision"] = app.DeviceBindingRevision()
+	for i := range app.Actions {
+		app.Actions[i].Revision = "action-v2"
+	}
+	show(app)
+	check(true)
+	ingress.must("POST", "/api/v1/exec", inviteConsumer, execBody, 409)
+	show()
+	go func() { replies <- call(inviteSubject, "remove_instance", obj{"instance_id": "active"}) }()
+	frame = readTestFrame(t, conn)
+	if err := conn.WriteJSON(protocol.ResultFrame(frame.CallID, obj{"removed": "active"})); err != nil {
+		t.Fatal(err)
+	}
+	if r := awaitReply(t, replies); r.status != 200 {
+		t.Fatal(r.raw)
+	}
+	show(app)
+	check(false)
 	register()
 	if r := call(inviteSubject, "list_apps", map[string]any{}); r.status != 403 {
 		t.Fatalf("revoked grant still available: %d", r.status)

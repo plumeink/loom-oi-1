@@ -15,6 +15,7 @@ import (
 const pairedOnly = "@pairing"
 
 type hostPublication struct {
+	DeviceApp         bool   `json:"device_app,omitempty"`
 	EnrollmentSubject string `json:"enrollment_subject,omitempty"`
 	// DeclaredID is present only when an authorized manager's local name
 	// differs from its deployment-wide Service ID.
@@ -39,7 +40,7 @@ func (p hostPublication) localID(id string) string {
 
 func (p hostPublication) sameSource(other hostPublication) bool {
 	return p.Channel == other.Channel && p.Host == other.Host && p.App == other.App &&
-		p.Package == other.Package && p.Management == other.Management && p.Aggregate == other.Aggregate
+		p.Package == other.Package && p.Management == other.Management && p.Aggregate == other.Aggregate && p.DeviceApp == other.DeviceApp
 }
 
 // Only an approved manager's own declaration and its delegated publications
@@ -99,7 +100,14 @@ func (p hostPublication) describe(row map[string]any) {
 		// The reserved field may also occur in a pre-upgrade catalog.
 		// Only the server's independent enrollment record can supply it.
 		metadata := maps.Clone(p.Metadata)
-		maps.DeleteFunc(metadata, func(k string, _ any) bool { return strings.EqualFold(k, "enrollment_subject") })
+		maps.DeleteFunc(metadata, func(k string, _ any) bool {
+			return strings.EqualFold(k, "enrollment_subject") || strings.EqualFold(k, "device_app")
+		})
+		if p.DeviceApp {
+			metadata["device_app"] = true
+			metadata["instance"] = p.App
+			metadata["package"] = p.Package
+		}
 		if p.EnrollmentSubject != "" {
 			metadata["enrollment_subject"] = p.EnrollmentSubject
 		}
@@ -185,7 +193,7 @@ func publicationFor(channel string, cfg Channel, app protocol.AppInfo) (string, 
 func publicationMetadata(m map[string]any, managed bool) map[string]any {
 	var safe map[string]any
 	for k, v := range m {
-		if strings.EqualFold(k, "enrollment_subject") {
+		if strings.EqualFold(k, "enrollment_subject") || strings.EqualFold(k, "device_app") {
 			continue
 		}
 		if k == "capabilities" {
@@ -329,6 +337,17 @@ func (s *Server) publishAppsLocked(channel string, host protocol.HostInfo, apps 
 		}
 	}
 	for _, a := range apps {
+		if a.DevicePublisher != "" {
+			if id, pub, svc, scope := s.devicePublicationLocked(channel, enrollment, index["oic"], a); id != "" && consider(id, pub, svc, a, nil) != "" && enrollment.Apps[a.App] != scope {
+				enrollment.Apps = maps.Clone(enrollment.Apps)
+				if enrollment.Apps == nil {
+					enrollment.Apps = map[string]string{}
+				}
+				enrollment.Apps[a.App] = scope
+				edit().DeviceEnrollments[channel] = enrollment
+			}
+			continue
+		}
 		id, pub, svc := publicationFor(channel, cfg, a)
 		manager := consider(id, pub, svc, a, nil)
 		for _, p := range a.Publications {

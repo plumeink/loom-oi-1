@@ -45,9 +45,17 @@ python scripts/build-workspace.py --os windows --arch amd64 --device-archive --r
 | `POST /api/v1/host/devices` | 仅传 `subject`。列出该受托对象的设备、在线状态、平台、架构、管理状态和获准操作。离线时仍能识别设备。 |
 | `POST /api/v1/host/devices/{channel}/actions/{action}` | 传 `subject` 和 `arguments`。目标固定为该通道的内置 `oic`。返回站点身份、调用 ID 和操作结果。 |
 
-管理范围只包含 `get_host`、`list_apps`、`list_instances`、`list_registries`、`search_packages`、`plan_install`、`install_app`、`upgrade_app`、`uninstall_app`、`start_instance`、`stop_instance`、`remove_instance`。不能写入新来源、发布授权或管理策略。目录使用当前连接自动发现的 Registry，按设备平台与架构搜索，`publisher_allowed` 由设备核对。安装来源写作 `app/发布者/包名` 或 `bundle/发布者/包名`。提交时复查计划、来源和权限。
+管理范围只包含 `get_host`、`list_apps`、`list_instances`、`list_registries`、`search_packages`、`plan_install`、`install_app`、`upgrade_app`、`uninstall_app`、`start_instance`、`stop_instance`、`remove_instance`。不能写入新来源、任意 Service 声明或管理策略。目录使用当前连接自动发现的 Registry，按设备平台与架构搜索，`publisher_allowed` 由设备核对。安装来源写作 `app/发布者/包名` 或 `bundle/发布者/包名`。提交时复查计划、来源和权限。
 
 只允许管理该连接安装的包，或本机按名称委托的同源同发布者包。升级绑定原来源和核对过的摘要。成员变化或扩大委托须转回本机评审。启动和停止不移除实例。管理实例停止后，`list_instances` 返回受管的直接子实例 `owned_instances` 及其 `cleanup_revision`。确认移除时须提交当前修订，执行前再次检查归属、运行状态和嵌套依赖。移除只删除已确认范围内的实例记录，保留文件。其他引用仍会阻止卸载。卸载 Bundle 后以 `retained_packages` 列出保留的包。
+
+### 设备应用的发布和资源生命周期
+
+- 安装单个应用时，`plan_install` 可以同时传 `instance` 和 `publish: true`。OIC 从获准发布者的应用静态契约生成发布范围，有明确的 Service 声明时以声明的成员为限。OIS 把受托对象、设备、计划和授权范围绑定到返回的 `plan_id`。仅在同一范围确认安装后才允许消费。设备自己声明元数据不能替代该确认。管理接口和工作区保留各自的授权流程。
+- OIS 在受邀站点的认证消费目录中返回 `metadata.device_app`、`enrollment_subject`、`publisher`、`package` 和 `instance`。消费方必须按受托对象隔离授权。服务关联具体 Host 和实例，停用后不可调用，重新启动恢复原范围。升级不得自行增加授权成员。移除后撤下发布。
+- 消费方调用时把目录中的 `revision` 作为 `expected_revision` 传入。OIS 与 OIC 都核对修订。只停启或重连不会更改修订。更换制品、变更配置、升级已授权的 Action 或删除后重装会生成新修订。收到 `BINDING_CHANGED` 时应重新发现服务并核对授权。
+- 应用在 app.yaml 的 `metadata.state_dir` 声明布尔值 `true`，或在包内 `contract/schemas.json` 的 `$defs.config.required` 声明需要 `state_dir`。显式配置优先。不接受发布端指定任意本机路径。预览不建目录，启动时按归属、包与实例隔离。Windows 创建受保护的私有 DACL，Linux 使用 0700。升级和卸载保留用户数据。
+- 预览及提交均复查来源、当前权限和摘要。复用已验证的同一制品前重新核对文件树。升级预览的临时记录不构成安装授权。替换或卸载完成后仅回收没有其他安装、有效预览、共享成员或运行实例引用的制品。回滚完成前不删除旧版本。
 
 ### 升级后重新确认受邀工作区
 

@@ -80,7 +80,7 @@ func managementActions() map[string]ActionDefinition {
 			switch k {
 			case "limit":
 				typ = "integer"
-			case "dry_run", "restart":
+			case "dry_run", "restart", "publish":
 				typ = "boolean"
 			case "instance", "inputs", "service", "patch", "config":
 				typ = "object"
@@ -94,7 +94,7 @@ func managementActions() map[string]ActionDefinition {
 	add("update_config", "Update permitted preferences at a known revision.", "patch expected_revision")
 	add("list_apps", "List installed packages and versions.", "")
 	add("inspect_app", "Inspect package origin, actions and instance references.", "name")
-	add("plan_install", "Preview a trusted package or bundle. Optional instance: {name,config}; service: {name,actions}. No worker is started.", "source sha256? version? inputs? instance? service?")
+	add("plan_install", "Preview a trusted package or bundle. Optional instance: {name,config}; service: {name,actions}. An enrolled operator can request publish=true for a standalone instance. No worker is started.", "source sha256? version? inputs? instance? service? publish?")
 	add("install_app", "Commit the exact approved plan, including requested startup and publication.", "plan_id")
 	add("upgrade_app", "Verify a package or bundle upgrade. Set dry_run=true to preview affected instances without stopping them. With a local lifecycle grant, set restart=true to restart affected instances with the reviewed sha256.", "name source? version? sha256? dry_run? restart?")
 	add("uninstall_app", "Remove a package after checking all references.", "name")
@@ -445,13 +445,25 @@ func (h *Host) manage(ctx context.Context, actor, action string, in map[string]a
 		result["references"] = h.packageReferences(name)
 		return result, nil
 	case "plan_install":
+		defer h.collectArtifacts()
 		return h.preview(ctx, actor, in)
 	case "install_app":
+		defer h.collectArtifacts()
 		return h.install(ctx, actor, str(in, "plan_id"))
 	case "upgrade_app":
-		return h.upgrade(ctx, actor, name, in)
+		defer h.collectArtifacts()
+		result, err := h.upgrade(ctx, actor, name, in)
+		if err == nil && in["dry_run"] != true {
+			h.forgetUpgrades(name)
+		}
+		return result, err
 	case "uninstall_app":
-		return h.uninstall(actor, name)
+		defer h.collectArtifacts()
+		result, err := h.uninstall(actor, name)
+		if err == nil {
+			h.forgetUpgrades(name)
+		}
+		return result, err
 	case "list_instances":
 		rows := h.instanceViews(str(in, "package"))
 		if deviceGrantFor(ctx) != nil {

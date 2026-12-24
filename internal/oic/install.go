@@ -100,6 +100,32 @@ func (h *Host) stage(ctx context.Context, source, expected string, origin Regist
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		return "", "", "", err
 	}
+	if info, err := os.Lstat(cache); err != nil || !info.IsDir() {
+		return "", "", "", errors.New("expected a private package cache directory")
+	}
+	// resolveSource already rechecked the caller, release and Registry binding.
+	// Local sources are mutable and must be read again, even on a pinned upgrade.
+	if !filepath.IsAbs(source) {
+		if tree := h.cachedArtifact(source, expected, origin); tree != "" {
+			dir := h.artifactPath(tree)
+			info, err := os.Lstat(dir)
+			if !errors.Is(err, os.ErrNotExist) {
+				if err != nil || !info.IsDir() {
+					return "", "", "", errors.New("invalid cached package directory")
+				}
+				digest, err := packageTree(ctx, dir, "")
+				if err != nil || digest != tree {
+					return "", "", "", errors.New("cached artifact failed integrity check")
+				}
+				path, err := manifestIn(dir)
+				if err != nil {
+					return "", "", "", err
+				}
+				manifest, err := filepath.Rel(dir, path)
+				return manifest, tree, expected, err
+			}
+		}
+	}
 	stage, err := os.MkdirTemp(cache, ".incoming-")
 	if err != nil {
 		return "", "", "", err
@@ -170,7 +196,8 @@ func (h *Host) stage(ctx context.Context, source, expected string, origin Regist
 		return "", "", "", errors.New("package SHA-256 mismatch")
 	}
 	dst := h.artifactPath(tree)
-	if _, err = os.Stat(dst); errors.Is(err, os.ErrNotExist) {
+	info, err = os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
 		// On Windows the first scan of large freshly extracted DLLs can
 		// briefly keep a handle open without FILE_SHARE_DELETE.
 		for delay := 50 * time.Millisecond; ; delay *= 2 {
@@ -185,6 +212,9 @@ func (h *Host) stage(ctx context.Context, source, expected string, origin Regist
 			}
 		}
 	} else if err == nil {
+		if !info.IsDir() {
+			return "", "", "", errors.New("invalid cached package directory")
+		}
 		existing, e := packageTree(ctx, dst, "")
 		if e != nil || existing != tree {
 			return "", "", "", errors.New("existing artifact failed integrity check")
@@ -513,6 +543,11 @@ func (h *Host) preparePlan(ctx context.Context, actor string, in map[string]any,
 			return nil, errors.New("publishing requires an instance")
 		}
 	}
+	if in["publish"] == true {
+		if err := h.approveDeviceService(ctx, &plan); err != nil {
+			return nil, err
+		}
+	}
 	if plan.Registry != nil {
 		kind, name := "app", plan.Packages[0].Name
 		if plan.Bundle != "" {
@@ -697,6 +732,12 @@ func (h *Host) applyPlan(ctx context.Context, key string, plan installPlan, star
 			}
 		}
 		for _, i := range plan.Instances {
+			if i.DevicePublisher != "" {
+				i.DeviceInstallID = d.Instances[i.Name].DeviceInstallID
+				if i.DeviceInstallID == "" {
+					i.DeviceInstallID = protocol.ID("installation_")
+				}
+			}
 			if i.Delegation != nil {
 				g := *i.Delegation
 				g.SHA256 = d.Packages[i.Package].SHA256

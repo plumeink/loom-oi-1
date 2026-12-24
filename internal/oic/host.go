@@ -42,19 +42,23 @@ type Status struct {
 }
 
 type loadedApp struct {
-	delegatedBy  string
-	spec         *appSpec
-	management   bool
-	dynamic      map[string]protocol.ActionInfo
-	publications map[string]protocol.Publication
-	publication  *publicationAck
-	publishedIDs map[string]string
-	manager      *workspace.App
-	instanceID   string
-	workers      map[string]*worker
-	workspace    *workspaceBinding
-	registered   bool
-	loadError    string
+	devicePublisher string
+	deviceRevision  string
+	deviceBinding   string
+	deviceOperator  string
+	delegatedBy     string
+	spec            *appSpec
+	management      bool
+	dynamic         map[string]protocol.ActionInfo
+	publications    map[string]protocol.Publication
+	publication     *publicationAck
+	publishedIDs    map[string]string
+	manager         *workspace.App
+	instanceID      string
+	workers         map[string]*worker
+	workspace       *workspaceBinding
+	registered      bool
+	loadError       string
 }
 type loadRecord struct {
 	App  string `json:"app"`
@@ -89,6 +93,7 @@ type Host struct {
 	apps            map[string]*loadedApp
 	records         map[string]loadRecord
 	device          deviceState
+	upgradeCache    map[string]upgradeArtifact // non-committable previews under lifecycle
 	installed       map[string]string
 	calls           map[string]*callRecord
 	ctx             context.Context
@@ -536,10 +541,12 @@ func (h *Host) registrationLocked(formats []string) protocol.Frame {
 			}
 		}
 		slices.Sort(info.WorkerIDs)
+		info.DevicePublisher = a.devicePublisher
+		info.DeviceRevision = a.deviceRevision
 		if info.Service != nil {
 			request := *info.Service
 			request.AutoPublish = true
-			if len(a.dynamic) > 0 {
+			if len(a.dynamic) > 0 && a.devicePublisher == "" {
 				request.Actions = append([]string{}, request.Actions...)
 				for _, item := range s.Actions {
 					if _, ok := a.dynamic[item.Name]; ok {
@@ -582,6 +589,9 @@ func (h *Host) registerPeer(p *connection) {
 	f.Apps = []protocol.AppInfo{}
 	snapshot := map[string]appSnapshot{}
 	for _, info := range full {
+		if !h.apps[info.App].operatorAllows(p.profile, "") {
+			continue
+		}
 		if filtered, ok := p.profile.filter(info); ok {
 			f.Apps = append(f.Apps, filtered)
 			a := h.apps[info.App]
@@ -635,6 +645,14 @@ func (h *Host) invoke(ctx context.Context, f protocol.Frame, formats []string) p
 	}
 	var guard *worker
 	f.Context.Scope = nil
+	if peer := origin(ctx); peer != nil && a.devicePublisher != "" && (!a.operatorAllows(peer.profile, f.Action) || a.spec.definition.Service.Name != f.Context.VMCPID) {
+		h.mu.Unlock()
+		return workerError(f.CallID, "ACCESS_DENIED", "not in the reviewed device service")
+	}
+	if origin(ctx) != nil && a.devicePublisher != "" && a.deviceBinding != f.Context.BindingRevision {
+		h.mu.Unlock()
+		return workerError(f.CallID, "BINDING_CHANGED", "device service changed since discovery")
+	}
 	if a.delegatedBy != "" || (a.spec.definition.Service != nil && len(a.publications) > 0 && !slices.Contains(a.spec.definition.Service.Actions, f.Action)) {
 		manager := h.apps[a.delegatedBy]
 		if a.delegatedBy == "" {

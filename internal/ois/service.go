@@ -131,6 +131,9 @@ func (s *Server) accessedServiceForGrantLocked(id, bearer string, secure, mcp bo
 		digest = relayDigest
 	}
 	if grant, ok := s.state.ConsumerGrants[digest]; ok {
+		if s.state.Published[id].DeviceApp {
+			return Service{}, "", protocol.Err("FORBIDDEN", "enrolled device services require the enrollment consumer")
+		}
 		if svc.Access.RequireHTTPS && !secure {
 			return Service{}, "", protocol.Err("HTTPS_REQUIRED", "this service requires an HTTPS connection")
 		}

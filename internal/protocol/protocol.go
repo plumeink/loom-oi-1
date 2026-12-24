@@ -4,6 +4,7 @@ package protocol
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -93,7 +94,15 @@ type ServiceDeclaration struct {
 	AutoPublish bool     `json:"auto_publish" yaml:"auto_publish"`
 }
 
+// A device instance cannot pick or shadow a deployment-wide Service ID.
+func DeviceServiceID(host, instance string) string {
+	h := sha256.Sum256([]byte(host + "\x00" + instance))
+	return "device-" + instance[:min(len(instance), 32)] + "-" + hex.EncodeToString(h[:10])
+}
+
 type AppInfo struct {
+	DevicePublisher string `json:"device_publisher,omitempty"`
+	DeviceRevision  string `json:"device_revision,omitempty"`
 	// Process hosts send the complete live set (including []). Embedded
 	// clients without process workers may omit it and manage logical IDs.
 	WorkerIDs    []string            `json:"worker_ids,omitzero"`
@@ -106,6 +115,26 @@ type AppInfo struct {
 	Ready        bool                `json:"ready"`
 	Actions      []ActionInfo        `json:"actions"`
 	Workspace    *WorkspaceRole      `json:"workspace,omitempty"`
+}
+
+// DeviceBindingRevision pins both the installed artifact and the reviewed
+// actions without changing across reconnects, worker IDs or readiness updates.
+func (a AppInfo) DeviceBindingRevision() string {
+	if a.Service == nil || a.DevicePublisher == "" || a.DeviceRevision == "" {
+		return ""
+	}
+	actions := make(map[string]string, len(a.Service.Actions))
+	for _, name := range a.Service.Actions {
+		actions[name] = ""
+	}
+	for _, action := range a.Actions {
+		if _, ok := actions[action.Name]; ok {
+			actions[action.Name] = action.Revision
+		}
+	}
+	payload, _ := json.Marshal([]any{"device-binding/v1", a.App, a.Package, a.DevicePublisher, a.DeviceRevision, a.Service.Name, actions})
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
 }
 
 type Source struct {

@@ -39,6 +39,8 @@ func (c DeviceInviteConfig) validate(admin AdminConfig) error {
 // A withdrawal can remove the Service, but may never reset the channel's
 // first-publication grant. Keep its binding separate from the live catalog.
 type deviceEnrollment struct {
+	// Reviewed scopes outlive a temporary stop. Removal releases the instance.
+	Apps    map[string]string  `json:"device_apps,omitempty"`
 	Policy  DeviceInviteConfig `json:"policy"`
 	Subject string             `json:"subject"`
 	Binding *deviceBinding     `json:"binding,omitempty"`
