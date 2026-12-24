@@ -72,7 +72,10 @@ func TestNativeExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload["tools"] = []protocol.ToolDescriptor{{Name: "allowed_tool", Description: "read a file", InputSchema: map[string]any{"type": "object"}}, {Name: "local", InputSchema: map[string]any{"type": "object"}}}
-	payload["local_bindings"] = map[string]localBinding{"local": {Service: "workbench", Action: "linux_exec_command", Source: Source{Channel: "linux-151", App: "bash", Action: "exec_command"}}}
+	payload["local_bindings"] = map[string]localBinding{"local": {Selector: "target", Required: true, Choices: map[string]localBinding{
+		"desktop": {Service: "workbench", Action: "windows_exec_command", Source: Source{Channel: "windows-local", App: "powershell", Action: "exec_command"}},
+		"laptop":  {Service: "workbench", Action: "linux_exec_command", Source: Source{Channel: "linux-151", App: "bash", Action: "exec_command"}},
+	}}}
 	cmd.Payload, _ = json.Marshal(payload)
 	send()
 	frame := readTestFrame(t, c)
@@ -119,11 +122,21 @@ func TestNativeExec(t *testing.T) {
 	}
 	local := child
 	local.ChildID, local.Action, local.CallID = "second", "local", "issuer2"
+	for _, args := range []map[string]any{{}, {"target": "not-listed"}, {"target": nil}} {
+		local.Input = args
+		if err := c.WriteJSON(local); err != nil {
+			t.Fatal(err)
+		}
+		if r := readTestFrame(t, c); r.Error == nil || r.Error.Code != "INVALID_TARGET" {
+			t.Fatalf("bad selection: %+v", r)
+		}
+	}
+	local.Input = map[string]any{"query": "test", "target": "laptop"}
 	if err := c.WriteJSON(local); err != nil {
 		t.Fatal(err)
 	}
 	childFrame := readTestFrame(t, target)
-	if childFrame.Context.Tools != nil || childFrame.Action != "exec_command" || childFrame.Input["query"] != "test" {
+	if childFrame.Context.Tools != nil || childFrame.Action != "exec_command" || childFrame.Input["query"] != "test" || len(childFrame.Input) != 1 {
 		t.Fatalf("local child %+v", childFrame)
 	}
 	if err := target.WriteJSON(protocol.ResultFrame(childFrame.CallID, map[string]any{"text": "local-answer"})); err != nil {
@@ -142,7 +155,7 @@ func TestNativeExec(t *testing.T) {
 	if duplicate := readTestFrame(t, c); string(duplicate.Result) != string(answer.Result) {
 		t.Fatal("unstable local child")
 	}
-	local.Input = map[string]any{"query": "altered"}
+	local.Input = map[string]any{"query": "test", "target": "desktop"}
 	if err := c.WriteJSON(local); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +169,7 @@ func TestNativeExec(t *testing.T) {
 	var audit struct {
 		Calls []localReceipt `json:"local_calls"`
 	}
-	if err := json.Unmarshal(receipt.Payload, &audit); err != nil || len(audit.Calls) != 1 || audit.Calls[0].Call != childFrame.CallID || audit.Calls[0].Status != "succeeded" {
+	if err := json.Unmarshal(receipt.Payload, &audit); err != nil || len(audit.Calls) != 1 || audit.Calls[0].Call != childFrame.CallID || audit.Calls[0].Status != "succeeded" || audit.Calls[0].Arguments["target"] != "laptop" {
 		t.Fatalf("local audit %s", receipt.Payload)
 	}
 	if err := c.WriteJSON(child); err != nil {
@@ -218,5 +231,41 @@ func TestNativeExec(t *testing.T) {
 	}
 	if !seen["long"] || !seen["lookup"] {
 		t.Fatalf("bad control replies %+v", seen)
+	}
+}
+
+func TestCallerChoicePreservesOriginalBusinessInput(t *testing.T) {
+	leaf := localBinding{Service: "web", Action: "click", Source: Source{Channel: "desktop", App: "browser", Action: "click"}}
+	selector := localBinding{Selector: "target", Wrapped: true, Choices: map[string]localBinding{"lab/browser": leaf}}
+	if !leaf.valid() || !selector.valid() {
+		t.Fatal("valid binding rejected")
+	}
+	for _, args := range []map[string]any{{"arguments": map[string]any{"target": "link"}}, {"target": "lab/browser", "arguments": map[string]any{"target": "link"}}} {
+		picked, input, ok := selector.selectInput(args)
+		if !ok || picked.Service != "web" || input["target"] != "link" || len(input) != 1 {
+			t.Fatalf("lost app input %+v", input)
+		}
+	}
+	if _, _, ok := selector.selectInput(map[string]any{"target": "lab/browser", "extra": "x", "arguments": map[string]any{}}); ok {
+		t.Fatal("mixed argument shapes")
+	}
+	selector.Choices["other"] = leaf
+	if selector.valid() {
+		t.Fatal("multiple choices cannot be implicit")
+	}
+}
+
+func TestLocalBindingMixedDestinations(t *testing.T) {
+	b := localBinding{Selector: "target", Required: true, Choices: map[string]localBinding{
+		"near": {Service: "docs", Action: "read", Source: Source{Channel: "local", App: "files", Action: "read"}},
+	}, Forward: []string{"far"}}
+	if !b.valid() || !b.forward(map[string]any{"target": "far"}) || b.forward(map[string]any{"target": "near"}) || b.forward(map[string]any{"target": "unknown"}) || b.forward(nil) {
+		t.Fatal("mixed binding must only forward explicitly listed destinations")
+	}
+	for _, bad := range [][]string{{"near"}, {"far", "far"}, {""}} {
+		b.Forward = bad
+		if b.valid() {
+			t.Fatal("invalid forwarding table")
+		}
 	}
 }

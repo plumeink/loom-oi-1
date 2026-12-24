@@ -4,19 +4,25 @@
 
 [交付验收](../goals/host-events.md#code-mode-tests) · [实例动态登记](app-events.md#dynamic-actions) · [受限委托](ois-access.md#delegation) · [RA 接入](https://github.com/wyw-ai/loom-remote-agent/blob/main/docs/spec/architecture/oi-integration.md#code-mode)
 
+## 调用方的工具目录与目标选择
+
+RA 在一次执行中向 Code Mode 提供已授权的公开操作名和参数。两台电脑都提供同一读取操作时，目录只有一条 `read_file`，例如 `tools.call("read_file", {target="desk-a/loom", path="README.md"})`。同一名称的 `tools.describe`、`tools.search` 和 `tools.parallel` 使用同一份签名。表项 `id` 填公开名。多目标时必须明确选择，单目标也须遵循签名的 `required`。例如浏览器点击本身的 `target` 是页面元素，它放在 `arguments.target`，外层 `target` 选浏览器实例。应用只收到自己的原始参数。
+
+默认由调用方处理子调用。允许本地分派时，调用方可以在原生 `oi.invoke` 的 `local_bindings` 中预先绑定选择表。OIS 只按声明的 `selector` 精确匹配 `choices` 的键，每个值是固定的 `service`、`action`、`expected_source` 和可选 `expected_revision`。多选必须声明 `required: true`。单一选择且允许省略时，缺省使用唯一值。无效或缺失必选值在执行前拒绝。`wrapped: true` 表示去除选择字段后仅接受一个对象 `arguments`，否则仅去掉选择字段。单一固定绑定无需选择表。OIS 仍核对原有权限和来源，选择表不下发给程序，幂等比较与审计保留原选择。同一操作可以同时有本地和远端候选。`choices` 只含可本地分派的目标。需要跨 OIS、工作区授权或审批的候选在 `forward` 中单独列出，OIS 将原参数交回调用方校验。两个集合不能重叠，未列出的选择直接拒绝。
+
 ## 临时执行与保存复用
 
-例如一次对照两份文件，调用方给出 `left` 和 `right` 两个相对路径。程序使用工具名 `docs_read_file`，并按输入顺序返回两个读取结果。
+例如在唯一可选工作区对照两份文件，调用方给出 `left` 和 `right` 两个相对路径。程序使用工具名 `read_file`，并按输入顺序返回两个读取结果。
 
 ```lua
 return tools.parallel({
-  { id = "docs_read_file", args = { path = input.left } },
-  { id = "docs_read_file", args = { path = input.right } }
+  { id = "read_file", args = { path = input.left } },
+  { id = "read_file", args = { path = input.right } }
 })
 ```
 
 - **临时执行。** RA 的 `code_exec` 把代码和输入交给选定的 `code-mode` 实例执行一次。工具名从当前 Run 的可用目录解析。两个读取请求都属于这次调用，结束后不能再用这份委托。其他 OI 客户端也能在各自获得的范围内调用 `execute`，没有委托或独立授权时只能做纯计算。
-- **保存并复用。** 将代码、输入输出契约和说明保存为程序 `read_pair`。发布前明确绑定 `docs_read_file` 到获准的 `project-docs.read_file` 及其固定来源，核验可读范围和结果去向。程序在自己的实例上登记为 `read_pair`。若 OIS 将它发布到 `utilities`，其他获准调用者只需调用 `utilities.read_pair`，传入两个路径。原 Session 即使已经结束，也无需再次提交源码。
+- **保存并复用。** 将代码、输入输出契约和说明保存为程序 `read_pair`。发布前明确绑定 `read_file` 到获准的 `project-docs.read_file` 及其固定来源，核验可读范围和结果去向。程序在自己的实例上登记为 `read_pair`。若 OIS 将它发布到 `utilities`，其他获准调用者只需调用 `utilities.read_pair`，传入两个路径。原 Session 即使已经结束，也无需再次提交源码。
 
 第二种用法保留代码里的名字，依赖由程序版本显式绑定。程序的依赖声明记录工具名对应的 Service 成员、预期来源及可用范围。实际授权由有权管理依赖的主体另行授予，单靠修改声明无法取得权限。临时别名、Session 私有目录、凭据和一次性的批准都不能随代码保存为长期权限。依赖未落实时可以保存草稿，不能激活该版本。
 
@@ -154,7 +160,7 @@ sequenceDiagram
 ## 执行时可以做什么
 
 - **隔离。** 只接受 Lua 源码和结构化输入，限制内存、指令数、总期限、输出大小、并发、子调用次数与嵌套深度。脚本没有原生文件、网络、进程、动态加载或凭据接口。拒绝递归执行环。临时脚本可以调用同一实例上另一个获准的程序 Action。若没有可用执行槽，按[嵌套调用边界](../architecture/host-events.md)报告繁忙或超时，不能让父子调用无限互等。执行器位置由部署与调用授权决定。
-- **工具。** `tools.call(id, args)` 等待实际结果，`tools.parallel(list)` 分别登记子请求并按输入位置归位。`tools.search` 和 `tools.describe` 只能查询本次允许的工具。JSON 编解码、受限日志和限时等待为候选辅助函数。具体函数签名与限额待联调。
+- **工具。** `tools.call(name, args)` 等待实际结果，`tools.parallel(list)` 分别登记子请求并按输入位置归位。`tools.search` 和 `tools.describe` 只能查询本次允许的工具。JSON 编解码、受限日志和限时等待为候选辅助函数。具体函数签名与限额待联调。
 - **身份。** 临时执行遵循[受限委托](ois-access.md#delegation)。已发布程序使用可单独撤销的执行身份及核准依赖。调用者还须获准使用该程序和接收相应结果。依赖的参数、资源范围与输出必须受约束，不能借任意工具名或路径扩大权限。需要额外批准时必须取得有效批准。
 - **等待与收尾。** 等待子结果时挂起这次执行，worker、OIC 与 OIS 继续收包。记录父调用、程序修订或临时代码摘要、各子请求及其实际绑定和终态。并行部分失败要能核对已经生效的步骤。取消时停止派发新步骤，向在途请求传递取消并核对各自结果。
 - **恢复。** 同一请求重投查原记录。进程丢失时先核实子调用，只有存在可验证的继续位置和对应状态才允许接续。没有恢复依据时报告中断或结果未知，保留已完成结果。不得用重跑整段代码的方式确认一次可能已执行的写入。

@@ -475,7 +475,7 @@ func (s *Server) executeNative(ctx context.Context, w storage.Work) (string, out
 		}
 		ctx = context.WithValue(ctx, delegatedToolsKey{}, req.Tools)
 		for name, b := range req.Bindings {
-			if !seen[name] || !validID(b.Service) || !validID(b.Action) || b.Source.Channel == "" || b.Source.App == "" || b.Source.Action == "" {
+			if !seen[name] || !b.valid() {
 				return reject("INVALID_REQUEST", "invalid local member binding")
 			}
 		}

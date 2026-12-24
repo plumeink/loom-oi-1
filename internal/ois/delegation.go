@@ -3,6 +3,7 @@ package ois
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -14,10 +15,73 @@ import (
 // Only an authenticated program parent may nominate local bindings. Never
 // forward the binding table or its principal to the device running the code.
 type localBinding struct {
-	Service  string `json:"service"`
-	Action   string `json:"action"`
-	Source   Source `json:"expected_source"`
-	Revision string `json:"expected_revision,omitempty"`
+	Service  string                  `json:"service"`
+	Action   string                  `json:"action"`
+	Source   Source                  `json:"expected_source"`
+	Selector string                  `json:"selector,omitempty"`
+	Required bool                    `json:"required,omitempty"`
+	Wrapped  bool                    `json:"wrapped,omitempty"`
+	Forward  []string                `json:"forward,omitempty"`
+	Choices  map[string]localBinding `json:"choices,omitempty"`
+	Revision string                  `json:"expected_revision,omitempty"`
+}
+
+// A caller can pre-bind a finite choice of destinations. Labels are opaque to
+// OIS. No service, source or revision ever comes from the program arguments.
+func (b localBinding) valid() bool {
+	if b.Selector == "" {
+		return len(b.Forward) == 0 && len(b.Choices) == 0 && !b.Required && !b.Wrapped && validID(b.Service) && validID(b.Action) && b.Source.Channel != "" && b.Source.App != "" && b.Source.Action != ""
+	}
+	if b.Service != "" || b.Action != "" || b.Source != (Source{}) || b.Revision != "" || len(b.Choices) == 0 || (len(b.Choices)+len(b.Forward) > 1 && !b.Required) {
+		return false
+	}
+	seen := make(map[string]bool, len(b.Forward))
+	for _, label := range b.Forward {
+		if _, local := b.Choices[label]; label == "" || local || seen[label] {
+			return false
+		}
+		seen[label] = true
+	}
+	for label, choice := range b.Choices {
+		if label == "" || choice.Selector != "" || !choice.valid() {
+			return false
+		}
+	}
+	return true
+}
+
+// Unknown or malformed targets must fail locally. Only labels explicitly
+// delegated back to the caller may enter the ordinary callback path.
+func (b localBinding) forward(input map[string]any) bool {
+	label, ok := input[b.Selector].(string)
+	return ok && slices.Contains(b.Forward, label)
+}
+
+func (b localBinding) selectInput(input map[string]any) (localBinding, map[string]any, bool) {
+	if b.Selector == "" {
+		return b, input, true
+	}
+	value, present := input[b.Selector]
+	label, _ := value.(string)
+	if !present && !b.Required && len(b.Choices) == 1 {
+		for k := range b.Choices {
+			label = k
+		}
+	}
+	chosen, ok := b.Choices[label]
+	if !ok {
+		return localBinding{}, nil, false
+	}
+	args := maps.Clone(input)
+	delete(args, b.Selector)
+	if b.Wrapped {
+		raw, valid := args["arguments"].(map[string]any)
+		if !valid || len(args) != 1 {
+			return localBinding{}, nil, false
+		}
+		args = raw
+	}
+	return chosen, args, true
 }
 
 type localReceipt struct {
@@ -76,6 +140,11 @@ func (s *Server) localMemberLocked(id string, src Source) bool {
 
 func (d *localDirectory) invoke(ctx context.Context, s *Server, parent *nativeParent, bearer string, b localBinding, f protocol.Frame) outcome {
 	deny := func(msg string) outcome { return outcome{err: protocol.Err("FORBIDDEN", msg)} }
+	binding, args, ok := b.selectInput(f.Input)
+	if !ok {
+		return outcome{err: protocol.Err("INVALID_TARGET", "choose a listed destination and use the advertised parameter shape")}
+	}
+	// Bind idempotency and the audit to the full selection, not just app input.
 	sig, _ := json.Marshal([]any{f.Action, f.Input})
 	hash := storage.Digest(string(sig))
 	d.mu.Lock()
@@ -109,7 +178,7 @@ func (d *localDirectory) invoke(ctx context.Context, s *Server, parent *nativePa
 	defer stop()
 	ctx = context.WithValue(ctx, localMemberKey{}, true)
 	stable := storage.Digest(parent.peer, parent.request, f.ChildID)
-	id, res := s.invoke(ctx, b.Service, b.Action, f.Input, bearer, true, "", &b.Source, nil, stable, b.Revision)
+	id, res := s.invoke(ctx, binding.Service, binding.Action, args, bearer, true, "", &binding.Source, nil, stable, binding.Revision)
 	data, _ := json.Marshal(res.mcpBody(id))
 	status := "succeeded"
 	if res.err != nil {

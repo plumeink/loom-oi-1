@@ -32,7 +32,21 @@ Service 的 `access.require_https` 默认 `false`，与 Token 开关独立。设
 
 客户端按用户提供的 OIS 地址读取 `/.well-known/loom-oi`。同一份持久状态在重启、改端口和升级后沿用同一个实例 ID。客户端可在目录读取、配对和执行请求中发送 `Loom-Expected-Instance`，身份变化时 OIS 在处理前返回 `409 INSTANCE_CHANGED`。
 
-`GET /api/v1/consumer/services` 返回 `{instance_id, services, requires_pairing}`。每个 Service 包含 `id, ready, actions`，每个成员包含 `name, description, inputSchema, source`。目录独立于 MCP 发布开关，只展示调用者能够访问的 Service。匿名调用尚有受保护 Service 可配对时返回 `requires_pairing: true`，受限对象的名称不会随这个提示公开。某个 Service 的成员签名未就绪时，该行返回 `ready: false`、固定错误说明和空成员数组，消费者可保留上次完整定义并暂停调用。目录只在 HTTPS 上展示要求 TLS 的 Service。
+`GET /api/v1/consumer/services` 返回 `{instance_id, services, requires_pairing}`。每个 Service 包含 `id, ready, actions`，每个成员包含 `name, description, inputSchema, host, source`。目录独立于 MCP 发布开关，只展示调用者能够访问的 Service。匿名调用尚有受保护 Service 可配对时返回 `requires_pairing: true`，受限对象的名称不会随这个提示公开。某个 Service 的成员签名未就绪时，该行返回 `ready: false`、固定错误说明和空成员数组，消费者可保留上次完整定义并暂停调用。目录只在 HTTPS 上展示要求 TLS 的 Service。
+
+<a id="consumer-source"></a>
+
+**消费目录中的来源。** 逐项读取 `services[].actions[]`。一份 Service 可能同时发布多台 Host 的成员，不能把首个成员的来源用作整组的默认值。
+
+| 成员字段 | 含义 |
+| --- | --- |
+| `name`、`inputSchema` | 本 Service 内的发布名和业务输入契约。发布名可以不同于底层 Action 名。 |
+| `host`、`source.channel` | 该通道绑定的 Host 标识和成员的固定通道。 |
+| `source.app`、`source.action` | 该通道上的 App 实例与底层 Action。登记提供包名时另有 `package`，同一包可能有多个实例。 |
+| `host_name`、`host_os` | 仅在 Service 受凭据保护且对应通道的 Host 登记匹配时，按实际登记提供可选的设备显示名和操作系统。公开 Service 不返回这两项。缺失时视为未知。两者只用于辨认设备，不参与调用身份、授权或来源匹配。 |
+| `execution_scope`、`access_scope` | 用于核对执行和访问范围是否相同。范围相同仍需逐项检查固定来源和当前访问权限。 |
+
+上述信息随成员授权返回。查询目录不会列出其他设备的管理清单或执行 App 操作。消费方可以在自己的调用界面用 `target` 选择获准成员。OIS 按原 Service 和成员核验固定来源，业务入参中若有同名字段则只按 App 的定义使用。参见 [RA 接入示例](ra-workspaces.md#ra-selection)。
 
 现行工作区授权可在配对时单独勾选 `workspaces`，只覆盖执行。内置管理入口由 `workspace_managers` 按管理 Service 另授。尚未授权时，目录可能以 `workspace_pairing: true` 提示可配对。获授后可查看 `workspace_issues`。旧版按 Host 聚合的有效条目附带 `workspaces[]`，每项提供 `workspace_ref, revision, host, channel, members`。内置管理模式为管理和各项目执行入口分别写入用途声明，见[现有协议与迁移](ra-workspaces.md#legacy)。
 

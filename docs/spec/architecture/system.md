@@ -7,6 +7,8 @@ OI 通过 Service 发布有固定来源的 Action 和 Event。单机可独立运
 
 OIS 管理 Host 身份、通道、发布、消费授权及路由。OIC 在本机核对邀请，安装经确认的 Bundle，托管服务并持久保存连接。Workspace 管理 App 创建聚合服务。消费方可自带安装入口、产品界面和自身的身份映射，OIS 不负责消费产品的 Agent 或会话配置。邀请只关联受托签发者、本次 Host 和特定服务的消费上限。关闭此扩展不影响独立的 [CLI 配对与安装](../reference/cli.md#target)。
 
+OIS 从已核验的登记中为[消费目录](../reference/ois-api.md#consumer-source)的每个可见 Action 提供来源。同一 Service 的不同成员可以落在不同 Host。消费方可用名称和系统信息帮助人或模型区分设备。以 [RA](../reference/ra-workspaces.md#ra-selection) 为例，它在自己的授权快照中把模型操作名和目标解析为一个具体成员。OIS 仍按原 Service、成员、来源与授权派发，Host 改名不会把在途调用移给另一台设备。
+
 ## 调用链与进程边界
 
 以下是 HTTP 和 MCP 调用单个终端成员的路径。

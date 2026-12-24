@@ -10,7 +10,7 @@ OI 让不同机器上的应用发布能力，供获准的 Agent、程序和其�
 | 让设备或已有服务提供能力 | [独立 OIC](docs/spec/reference/cli.md) 与 [Go SDK](sdk/oic/README.md) 使用 WS/WSS。[Rust SDK](sdk/rust/README.md) 可复用宿主的 Core，通过 Redis Streams 接入 OIS。 |
 | 从设备上的事件调用已有 Action | [应用清单与订阅](docs/spec/reference/app-events.md) · [微信和 Today Use 联验](docs/spec/goals/host-events.md#wechat-today-use)。 |
 | 部署工作区、安装应用、发布程序 | [Workspace](apps/workspace/README.md) · [内置管理 App、Bundle 和可选 Registry](docs/spec/reference/packages.md) · [Code Mode](apps/code-mode/README.md)。 |
-| 同时使用 Remote Agent | [双向接入](docs/spec/architecture/host-events.md) · [工作区与普通 Service](docs/spec/reference/ra-workspaces.md) · [RA 管理与自身维护](docs/spec/reference/remote-agent.md)。 |
+| 同时使用 Remote Agent | [双向接入](docs/spec/architecture/host-events.md) · [工作区与普通 Service](docs/spec/reference/ra-workspaces.md) · [多台设备上的同名操作](docs/spec/goals/ra-workspaces.md#environment-targets) · [RA 管理与自身维护](docs/spec/reference/remote-agent.md)。 |
 
 ## 从源码开始
 

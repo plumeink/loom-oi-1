@@ -203,3 +203,37 @@ func TestConsumerPairingExpiryLocalApprovalAndCatalogReadiness(t *testing.T) {
 		t.Fatal("instance id not stable")
 	}
 }
+
+func TestConsumerHostLabelsOnlyOnProtectedActions(t *testing.T) {
+	f := testFixture(t, func(c *Config) {
+		c.VMCPS["public"] = VMCP{Tools: []string{"linux_exec_command"}}
+	})
+	f.connect("linux-151")
+	f.connect("windows-local")
+	path := "/api/v1/consumer/services"
+	anonymous := f.must("GET", path, "", nil, 200)
+	if strings.Contains(anonymous.raw, "host_name") || strings.Contains(anonymous.raw, "host_os") {
+		t.Fatal("anonymous discovery included device display metadata")
+	}
+	discovery := f.must("GET", path, "secret-consumer", nil, 200)
+	count := 0
+	for _, item := range discovery.data["services"].([]any) {
+		service := item.(map[string]any)
+		for _, member := range service["actions"].([]any) {
+			action := member.(map[string]any)
+			if service["id"] == "public" {
+				if action["host_name"] != nil || action["host_os"] != nil {
+					t.Fatal("public action exposed private host fields")
+				}
+				continue
+			}
+			if action["host_name"] != action["host"] || action["host_os"] == nil {
+				t.Fatal("wrong action label", action["name"])
+			}
+			count++
+		}
+	}
+	if count != 4 {
+		t.Fatal("expected labels for four authorized actions", count)
+	}
+}

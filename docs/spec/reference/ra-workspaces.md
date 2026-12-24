@@ -4,7 +4,7 @@
 
 [接入 Core 的目标路径](../architecture/host-events.md#ownership)保留 HTTP 发现和配对。RA 内嵌 [OIC SDK](ois-access.md)，复用本进程 Core，经目标 OIS 的 Redis 传递原生命令与回执，管理和执行成员均须遵守相同的绑定、授权和结果核验规则。不能同时用 HTTP 再执行一遍。
 
-**目录合并。** [共享和按身份分配目录](workspace-directories.md)沿用本页的管理入口、项目身份、工具别名和执行 Service。官方 [Workspace 1.1 清单](../../../apps/workspace/app.yaml)支持 `directory_policy` 和 `webdav`。独立目录只向声明并在启动时确认支持 `loom.directory.v1` 的成员开放。
+**目录合并。** [共享和按身份分配目录](workspace-directories.md)沿用本页的管理入口、项目身份、目标别名和执行 Service。官方 [Workspace 1.1 清单](../../../apps/workspace/app.yaml)支持 `directory_policy` 和 `webdav`。独立目录只向声明并在启动时确认支持 `loom.directory.v1` 的成员开放。
 
 ## 哪些记录由谁维护
 
@@ -16,7 +16,7 @@
 | 安装内容 | 独立 OIC | 本机 CLI 与内置 `oic` 管理 App 共用宿主实现。解析本地、可信 URL 或可选 Registry 来源，按 Bundle 安装包并初始化指定实例。记录安装结果，不维护项目定义。 |
 | App 实例与 worker | OIC | 按包和版本托管实例，核验管理主体、允许的操作与资源范围。实例 ID 对应独立配置和运行状态。同一包可创建多个实例，实例重启不改变逻辑身份，运行进程与句柄可失效。 |
 | Service、访问范围与绑定修订 | OIS | 按获准的托管申请核对真实来源、访问范围与修订，维护发布和可用性，保留调用来源与回执。管理入口与执行入口的用途由 Workspace 契约定义。 |
-| 连接、工具别名、选择与 Run | RA | 用 OIS 持久 `instance_id` 限定工作区和 Service 身份。展示名称、工具别名和地址均不充当跨系统主键。RA 不保存第二份可独立修改的工作区定义。 |
+| 连接、目标别名、选择与 Run | RA | 用 OIS 持久 `instance_id` 限定工作区和 Service 身份。展示名称、目标别名和地址均不充当跨系统主键。RA 不保存第二份可独立修改的工作区定义。 |
 
 管理 App 选择实例、组合项目成员并申请发布。OIC 确认实际运行的实例，OIS 决定获准发布和调用的成员。配置修订用于发现并发修改，绑定修订用于验证本次调用是否仍指向预期目标。名称、展示标签等变更无需替换实例。相同路径上的新工作区也必须拥有独立身份。
 
@@ -99,7 +99,7 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 ## 从环境入口到实际材料
 
-官方 Workspace 用已存在的托管执行 Service 发布工作区。OIS 提供受信的 Host、Service 和可见成员。管理实例仅将 `capabilities`、`workspace_id`、`manager_service`、`alias`、`name`、`binding_revision`、`directory_policy` 以及按主体分配时的 `subject_kind` 放入发布元数据。物理路径只参与计算绑定摘要，个人身份、文件名、正文和 WebDAV 配置均留在 Host。RA 用工作区 ID 作为 `workspace_ref`，通过绑定修订区分执行来源。相同的绑定可以对应不同时间的内容。
+官方 Workspace 用已存在的托管执行 Service 发布工作区。OIS 通过[消费目录](ois-api.md#consumer-source)提供逐成员的 Host、App、Action 和可选的设备展示信息。RA 只根据获准且已选用的快照整理环境摘要和按需查询结果，无须额外取得管理权限。管理实例仅将 `capabilities`、`workspace_id`、`manager_service`、`alias`、`name`、`binding_revision`、`directory_policy` 以及按主体分配时的 `subject_kind` 放入发布元数据。物理路径只参与计算绑定摘要，个人身份、文件名、正文和 WebDAV 配置均留在 Host。RA 用工作区 ID 作为 `workspace_ref`，通过绑定修订区分执行来源。相同的绑定可以对应不同时间的内容。
 
 调用方先在授权目录里找可用成员。仅查询发布信息不会触发任何项目 Action。若需要进一步核对，`directory_info` 查询目录状态且不分配目录，`list_directory`、`find_files` 和 `list_skills` 在对应成员获授时分别用于发现候选。它们是独立调用，按目录策略处理。读取文件、检索正文或加载 Skill 需调用相应成员，单独核验。查询结果不完整时不能认定某份材料不存在。
 
@@ -124,10 +124,10 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 1. **只同步一次。** RA 的 OI 连接端按 OIS 的持久 `instance_id` 与 `service_id` 识别一份 Service。多个地址或多次发现不重复登记，权限仍以本次连接的实际消费身份为准。工作区管理、工作区执行和其他 Service 的用途互斥。内置 `oic` 管理入口独立授权，不作为工作区管理或执行入口。按可信来源和声明分发，不能按名称猜测。已识别的工作区入口若对应插件关闭、声明冲突或不支持其版本，则禁用并提示原因，不得降级为普通工具。普通 Service 的未知扩展声明不影响其已有成员调用。
 2. **在获授范围内选择。** Agent 默认允许选择全部已接入且获授权的工作区（含以后新增），也可限制为指定集合或禁用。普通 Service 默认手动选择。明确要求安装后使用时，可按预授权或有权者合并确认的成员范围更新目标 Agent 的允许集合，只自动选入发起 Session，保留默认选择。管理权限另授，Agent 默认关闭管理能力，显式获授后还需在该 Session 启用。Agent 可在允许范围内设置多个默认工作区和多个默认普通 Service。Session 创建时未指定的集合继承当时默认值，显式空集表示不选。此后可在 Agent 获授范围内分别增减，修改时未提交的集合保持原值。默认值变化和新增项目不追改已有 Session。无需主工作区。已选项离线时保留选择并标记不可用，新 Session 不得借默认值选入失效项。
-3. **先按来源核对，再命名。** 比较同一 OIS、Host、App 实例、Action、实际执行范围以及等价的有效权限。全部一致才去重，同时经普通 Service 与已选工作区提供时保留工作区入口。不同范围、不同权限或无法证明等价的来源分别保留，不扩大权限。工作区工具使用 `{workspace_alias}_{action}`，普通工具使用 `{service}_{action}`，`service` 默认取 Service ID，可指定稳定别名。`action` 取实际发布名，去重时仍核对底层来源。别名独立于显示名，冲突必须由用户明确解决，不能自动改名、合并异源工具或切换既有目标。
-4. **按 Run 装配。** 基础工具默认支持 direct 和 Code Mode，可调为仅 Code Mode。工作区扩展成员和普通 Service 默认通过 `search_tools` 查找后在 Code Mode 调用。两种方式共用同一工具身份、来源与授权。Run 启动时固定当次选择、成员、来源和绑定修订。授权整个工作区时自动包含其新增的获授成员，按成员授权时不扩大范围。普通目录同步不改写进行中的调用。撤权立即阻断后续派发。
-   - 默认下个 Run 读取新选择。需要在当前 Run 使用已获准且已接入的变化时，由 RA 的 `refresh_context({"scopes":["tools"]})` 重新核验并刷新。成功后从同一 Run 的下一次 ModelCall 使用新目录。旧调用与回执沿原绑定完成。刷新不授予权限、不替换同名来源、不改其他 Session。见[Windows Browser 联验](packages.md#browser)。
-5. **逐次核验。** RA 的 Workspace 插件把所选项目关联到已获授的 Service、成员、预期来源与绑定修订，模型只填业务参数。OIS 核验调用方、访问授权、成员和实际绑定，OIC 复核目标实例与执行范围。项目约束由管理 App 在组合和更新成员时核实，执行 App 按其配置落实。失配时拒绝调用，不能换项目、换默认 OIS 或改用另一个 Service。用 `call_id`、原来源和工作区绑定关联 RA ToolCall 与回执。结果未知时仅在执行方明确支持查询或幂等重交时恢复，其他情况保留未知状态。
+3. **先核对来源，再确定调用名。** 只有同一 OIS、Host、通道、App 实例、Action、实际执行范围且有效权限等价的重复发布才去重。普通 Service 与已选工作区重复时保留工作区入口。其余来源保留独立绑定和权限。RA 为工作区标准操作使用 `read_file` 等名称，为扩展操作使用稳定 App 标识和发布成员名，如 `browser_navigate`。同名且契约一致的操作可以共用一份模型签名，多个目标时用 `target` 明确指定 `host/alias`。只有一个明确目标且签名允许时可省略。目标冲突或契约不兼容时拒绝模糊调用。
+4. **按 Run 装配。** 基础工具默认支持 direct 和 Code Mode，可调为仅 Code Mode。工作区扩展成员和普通 Service 默认通过 `search_tools` 查找后在 Code Mode 调用。原生声明、工具搜索、Lua 查询与调用、刷新及安装回执共用模型操作名和目标。RA 内部保留工具 ID 与真实来源，模型不能按内部 ID 调用。Run 启动时固定当次选择、成员、来源和绑定修订。授权整个工作区时自动包含其新增的获授成员，按成员授权时不扩大范围。普通目录同步不改写进行中的调用。撤权立即阻断后续派发。
+   - 默认下个 Run 读取新选择。需要在当前 Run 使用已获准且已接入的变化时，由 RA 的 `refresh_context({"scopes":["tools"]})` 重新核验并刷新。成功后从同一 Run 的下一次 ModelCall 同步更新原生签名、搜索和 Lua 可选目标。旧调用与回执沿原绑定完成。刷新不授予权限、不替换同名来源、不改其他 Session。见[Windows Browser 联验](packages.md#browser)。
+5. **逐次核验。** RA 把模型操作名和目标解析到已获授的 Service、成员、预期来源与绑定修订。外层 `target` 由 RA 调用层消费。原业务有 `target` 时，模型按签名把业务参数放入 `arguments`。例如 [Browser](oiapps/browser.md#元素定位与会话恢复) 的 `click` 用外层 `target` 选实例，`arguments.target` 仍指定页面控件。只有 `arguments` 内的完整业务对象交给原 Action。受限程序的子调用遵循[同一委托范围](code-mode.md)。OIS 核验调用方、访问授权、成员和实际绑定，OIC 复核目标实例与执行范围。项目约束由管理 App 在组合和更新成员时核实，执行 App 按其配置落实。失配时拒绝调用，不能换项目、换默认 OIS 或改用另一个 Service。用 `call_id`、原来源和工作区绑定关联 RA ToolCall 与回执。结果未知时仅在执行方明确支持查询或幂等重交时恢复，其他情况保留未知状态。
 6. **句柄不能跨范围复用。** `exec_command` 返回的进程句柄属于原实例、工作区和执行身份。`write_stdin` 复核归属，进程退出或 worker 重启后报告原句柄已结束或失效。终端句柄、RA Session ID 和工作区 ID 相互独立。
 
 ## 通过 Workspace 读取 Skills

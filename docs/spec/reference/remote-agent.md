@@ -25,7 +25,7 @@
 2. OIS 校验实际调用身份与成员权限，向 RA 传递可验证的来源、调用主体、适用委托和请求关联。RA 再校验操作、目标及其归属、可见字段和允许授出的资源范围。不能确认主体或委托时拒绝对应操作。调用参数不得自报可信身份。创建、恢复和修改 Agent 均不能借模板、旧版本或另一入口授出额外权限。
 3. 查询只返回获准的对象与字段。过滤条件和游标不能扩大范围。列表、预览、历史、事件、失败回执均不得泄露凭据。修改已有定义时核对资源修订，冲突时重新读取。回执按原调用返回。具体的去重与故障恢复见[架构约束](../architecture/host-events.md#ra-management)。
 
-RA 的模型通过 `search_tools` 找到当前 Session 获准的 `{service}_{action}`，经 [Code Mode](code-mode.md) 调用。[受限委托](ois-access.md#delegation)必须保留原始权限边界。调用者不能用执行器的身份代替自己。其他客户端仍可按所用协议调用同一成员。OIS 不依赖 RA 的工具名映射，也不解释模型的工具选择。
+RA 的模型通过 `search_tools` 找到当前 Session 获准的操作。`remote-agent` 原名发布的 `get_agent` 对应模型调用名 `remote_agent_get_agent`。有多个候选时按[目标规则](ra-workspaces.md#ra-selection)指定 `target`，经 [Code Mode](code-mode.md) 调用。[受限委托](ois-access.md#delegation)必须保留原始权限边界。调用者不能用执行器的身份代替自己。其他客户端仍可按所用协议调用同一成员。OIS 不依赖 RA 的工具名映射，也不解释模型的工具选择。
 
 ### 联合部署与已验证范围
 

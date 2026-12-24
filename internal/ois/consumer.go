@@ -151,6 +151,19 @@ func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			m := s.resolveMemberLocked(member)
+			// Device display metadata is informational, never part of the route.
+			// Do not expose the machine name through anonymous public services.
+			if svc.Access.CredentialEnv != "" {
+				host := s.snapshots[m.Source.Channel].Host
+				if host.ID != "" && host.ID == info["host"] {
+					if host.Name != "" {
+						info["host_name"] = host.Name
+					}
+					if host.OS != "" {
+						info["host_os"] = host.OS
+					}
+				}
+			}
 			schema := m.InputSchema
 			if schema == nil {
 				ready = false

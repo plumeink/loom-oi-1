@@ -9,7 +9,7 @@ OI 让应用和 Agent 发现、调用和订阅获准的跨设备能力。服务�
 | oi / loom-oi | 连接消费者与不同机器上的受控能力 | OIS、独立 OIC、OIC SDK 与 OIApp |
 | OIS | 核验来源、发布、授权与路由，管理连接和订阅 | 由 `ois` 启动，逻辑部署可有多个进程 |
 | 独立 OIC | 受控侧宿主，连接 OIS，管理设备、包、实例与 worker，转交调用和事件 | `oic` 启动的进程，内置设备管理能力 |
-| Host | 实际承载 OIC 和 App 的宿主机 | 本地显式配置 `host.id`；不是 Agent 的路由参数 |
+| Host | 实际承载 OIC 和 App 的宿主机 | 本地显式配置 `host.id`。消费方可用展示信息区分设备，OIS 依据固定通道路由 |
 | 通道 | OIS 核准的逻辑接入身份，设备侧可通过配对建立 | `channel.id`；OIS 配置 `expected_host_id`，一条通道只接受一个活动连接 |
 | App / oiapp | 提供 Action、发布事件或主动消费的应用，独立包包含 YAML 和相应实现 | 本地 `app.code`，例如 `shell`、`filesystem` |
 | Action | App 内可调用的操作，声明本地输入及执行入口 | `actions` 的键，例如 `exec_command`；在通道和 App 范围内定位 |
@@ -53,7 +53,7 @@ Host 承载 App，App 组织 Action。Host 和 Action 登记视图来自 OIC。S
 
 ### 工作区目标中的身份
 
-[工作区管理与执行契约](../reference/ra-workspaces.md)由 Workspace OIApp 和 RA 工作区插件解释。一个 Host 上的管理 App 持有多个工作区定义。一个工作区以稳定 ID 标识，选择执行环境与 App 包。包可复用，每个项目中的实际实例独立登记。管理 Service 面向这些定义，执行 Service 每个工作区一份，发布该项目可用的实例成员。工作区名称、工具别名与磁盘路径均不承担身份识别。
+[工作区管理与执行契约](../reference/ra-workspaces.md)由 Workspace OIApp 和 RA 工作区插件解释。一个 Host 上的管理 App 持有多个工作区定义。一个工作区以稳定 ID 标识，选择执行环境与 App 包。包可复用，每个项目中的实际实例独立登记。管理 Service 面向这些定义，执行 Service 每个工作区一份，发布该项目可用的实例成员。工作区名称、消费方的目标别名与磁盘路径均不承担身份识别。
 
 ## 两侧 Schema
 

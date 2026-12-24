@@ -147,7 +147,7 @@ func (c *connection) activeRequest(ctx context.Context, f protocol.Frame) outcom
 			if !dir.tools[f.Action] {
 				return outcome{err: protocol.Err("TOOL_NOT_IN_DIRECTORY", "tool is absent from the delegated directory")}
 			}
-			if binding, ok := dir.bindings[f.Action]; ok {
+			if binding, ok := dir.bindings[f.Action]; ok && !binding.forward(f.Input) {
 				return dir.invoke(child, s, up, token, binding, f)
 			}
 		}
