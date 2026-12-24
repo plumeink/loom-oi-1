@@ -1,6 +1,8 @@
 # OIApp 分发、Bundle 与包管理
 
-**安装、授权与失败边界。** 当前实现见[设备管理接口](../../../internal/oic/management.go)、[安装器](../../../internal/oic/install.go)和 [CLI](cli.md)。[架构与时序](../architecture/system.md#distribution) · [联验](../goals/packages.md)
+**目标变更，待实现。** 按[实例发布契约](service.md#instance-publication)，启动并登记实例后自动发布。安装计划展示实际成员、来源、作用范围与权限差额。只装包不启动、只配对不授权，管理权和使用权分开。目标移除 `service` 声明、安装参数与托管申请，Registry 发现改用受信只读实例及获准查询操作，不通过 Service ID 选源。
+
+**现行实现。** 以下安装参数和命令按当前版本核对。[设备管理接口](../../../internal/oic/management.go) · [安装器](../../../internal/oic/install.go) · [CLI](cli.md) · [目标时序](../architecture/system.md#distribution) · [新版联验](../goals/packages.md)
 
 <a id="device-join"></a>
 ## 受托设备邀请
@@ -211,7 +213,9 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 <a id="browser"></a>
 
-## 联验 · Agent 在 Windows 安装 Browser
+## 现行联验示例 · Agent 在 Windows 安装 Browser
+
+以下步骤只用于复查当前版本。目标按[新版安装验收](../goals/packages.md#windows)执行。
 
 1. `canfuu-windows` 初始没有外部应用、工作区或 Registry。RA 已有获准的 Code Mode 执行器和该机的内置 `oic` 管理 Service。RA 在已选工具中用 `search_tools` 查找管理成员，经获准的 `code_exec` 用 `oic_get_host`、`oic_list_apps`、`oic_list_instances` 调用对应管理 Action，核对平台、安装和实例状态。直接用受信 HTTPS 来源和已确认的产物摘要调用 `plan_install`。验收使用带 Chromium 的 Windows [Browser 发行包](oiapps/browser.md)，在[现有清单](../../../apps/browser/app.yaml)基础上增加[可选 Service 声明](service.md#service-declaration)。目标机为 `app_config.browser.state_dir` 提供获准、已创建且服务账户可读写的专用绝对目录。
 2. 计划包括安装、启动一个 Browser 实例、申请私有 Service 和仅向指定调用身份开放 `create_session`、`open_tab`。RA 在同次确认中列出当前 Agent 和 Session 的接入范围与别名 `browser`。预授权覆盖或有权者一次合并确认后执行 `install_app(plan_id)`。OIC 核实就绪并代申请，OIS 核准发布与访问，RA 更新该 Agent 的获准范围并只选入发起 Session，保留默认选择及其他 Session。无需手建 Service，不放开其他 Browser 成员。

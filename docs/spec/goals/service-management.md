@@ -1,8 +1,14 @@
-# 盘点 Host、管理 Service 与读取已有 Skill
+# Host 盘点、实例权限与 Skill 读取
 
 `loom-oi` 和 `skills` 是独立 OIApp，既有接口基于 Service beta `212b970`，已通过本地 OIS/OIC 集成验收。[目标说明](../../goal-shaping/current/service-management/design.md) · [2026-11-24 封板记录](../../goal-shaping/archive/creator-workspace/2026-11-24-service-skills/notes.md)
 
-**本轮目标，待跨仓联验。** 取消 Creator 作为管理前提，按 Service 授权组合能力。已有管理 Service 和凭据可保留，按实际绑定和授权核验。旧配置中只有特殊身份而无明确授权时，应提示重新选择范围，不推断写权限。[RA 管理 App](../reference/remote-agent.md) 单独提供 RA 资源操作。本节两个 App 均不提供 Agent 配置能力。
+**目标，待实现。** 取消 Creator 特权，按[实例成员及资源范围](../reference/service.md#instance-publication)授权。保留 Host、实例和 Action 的获准盘点能力，删除 `list_services`、`get_service`、`apply_service` 和 `delete_service`。查询、授予与撤销权限分开。能列出 Host 不等于能管理该机。项目由 [Workspace](ra-workspaces.md) 维护，RA 资源只由 [RA 管理 App](../reference/remote-agent.md) 维护。
+
+**目标验收。** 给甲授予盘点和指定实例授权管理权，乙只可在 A 上截图、看图和读 Skill。甲在批准范围内收窄乙的权限后，乙仍能列举获准的 Skill，不能沿缓存调用已撤销的截图能力。更换 Agent 名称不改变权限。保留下文的只读目录与产品过滤测试。
+
+## 现行实现对照（含下文 Service 操作及旧验收）
+
+下列接口用于核查已部署版本。其 Service 管理流程将在切换时退出。
 
 下列七个 Action 面向 Host 目录和普通 Service。新目标将工作区定义和生命周期交给独立的 `workspace` 管理 App。托管 Service 由 OIS 按实际登记维护，不能用普通 Service 编辑操作覆盖。[工作区目标](ra-workspaces.md) · [管理 Action 与发布契约](../reference/ra-workspaces.md)
 
@@ -57,4 +63,4 @@
 | 管理权限 | 用受限消费身份查询并修改获授的 Service，再尝试发布越权来源、修改或删除未获授的 Service。管理 App 拒绝越权操作，读回原定义可核对成员和访问规则。 |
 | 默认与产品过滤 | 在四个约定根各放一份带独立标记的 `SKILL.md`，其中两份同名。默认列出四个来源；过滤 `codex` 只返回两个专属根的条目。凭各自 `ref` 读回正确正文及指定材料，越界读取失败。 |
 | 跨仓交接 | 获权 Agent 通过管理 Service 发布 Host A 的截图、查看图片和 Skill Action。另一 Agent 只获业务 Service 权限，按该客户端的工具映射调用 `capture_a` 并将返回的路径交给 `view_on_a`，再调用 `list_skills`、`read_skill` 读到该 Host 的当次标记。用客户端 ToolCall 与 OI `call_id` 核对来源和结果。 |
-| 按需组合（本轮目标） | 两个普通 Agent 只有一个获授 `apply_service`。另一个即使改为旧角色名也不能写。撤销前者权限后，缓存的工具不能继续写。确认 `skills` 仍只读且 `loom-oi` 不能直接修改 RA 资源。 |
+| 按需组合（原验收） | 两个普通 Agent 只有一个获授 `apply_service`。另一个即使改为旧角色名也不能写。撤销前者权限后，缓存的工具不能继续写。确认 `skills` 仍只读且 `loom-oi` 不能直接修改 RA 资源。 |

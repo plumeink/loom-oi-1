@@ -1,6 +1,6 @@
 # OIS 接口参考
 
-本文说明 OIS 的 HTTP API、MCP、SSE 与 OIC 接入边界。新部署使用 Service 管理固定来源、访问规则和 MCP 发布。旧 Tool、vMCP 管理路由继续服务于兼容配置。[Service 契约与迁移](service.md) · [配置参考](configuration.md) · [App 运行协议](app-runtime.md)
+**接口状态。** 以下路径、报文与默认值记录现行实现。目标按[实例自动发布](service.md#instance-publication)切换，移除 Service 和 vMCP 管理与消费入口。HTTP、MCP、SSE、Core 的职责保留，消费者从同一授权目录取得实际实例成员和绑定修订。文中含 Service ID 的报文只供切换前部署核查。[现行发布机制](service.md#service-baseline) · [配置参考](configuration.md) · [App 运行协议](app-runtime.md)
 
 [标准接入协议与 OIC SDK](ois-access.md)支持 WS/WSS 或 Core 通信。对外 [SSE](#sse) 提供单向事件流。外部 SSE 与 MCP 端点分开，原有 MCP 对 GET 的限制继续适用。RA 自身的 Run 流由 RA 提供。
 

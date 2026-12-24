@@ -23,7 +23,7 @@
 
 ## 一条规则如何生效
 
-以下是 `apply_rule` 的示例输入。One 在原事项登记等待，为这份执行配置给出受限的目的引用。`chat`、`checks` 和 `one` 是示例 Service，`r3` 代指保存回执给出的不可变修订字符串。接收视图绑定在 `chat_main` 上的 Jev。部署时从实际目录核实固定来源，应用保存具体绑定及版本。
+以下是 `apply_rule` 的示例输入。One 在原事项登记等待，为这份执行配置给出受限的目的引用。`chat`、`checks` 和 `one` 是从授权目录取得的实例引用（目标语义示例，含来源与范围），`r3` 代指保存回执给出的不可变修订字符串。接收视图绑定在 `chat_main` 上的 Jev。部署时从实际目录核实固定来源，应用保存具体绑定及版本。
 
 ```json
 {
@@ -32,12 +32,12 @@
     "rule_id": "follow-hansion-api",
     "purpose_ref": "review-api-v7",
     "enabled": true,
-    "source": {"service": "chat", "event": "message_received", "view_id": "view-jev", "scope_id": "scope-api"},
+    "source": {"instance_ref": "chat", "event": "message_received", "view_id": "view-jev", "scope_id": "scope-api"},
     "params": {"author": {"issuer": "chat.local", "subject": "hansion"}, "reply_to": "msg-api"},
-    "handler": {"service": "checks", "action": "api-reply-check", "revision": "r3"},
+    "handler": {"instance_ref": "checks", "action": "api-reply-check", "revision": "r3"},
     "budget": {"max_model_calls_per_event": 1},
     "effects": ["ignore", "observe", "wait", "call_agent"],
-    "target": {"service": "one", "action": "call_agent"}
+    "target": {"instance_ref": "one", "action": "call_agent"}
   }
 }
 ```
@@ -86,7 +86,7 @@
 
 ## 证据与受限推理
 
-例如 `api-reply-check` 要判断第七版接口的游标字段。身份、引用和结构化答复已足够时直接返回，未安装模型服务也可运行这种规则。有歧义时，按程序修订中声明的依赖走普通 OI Service。下表为来源签名，实际使用固定的发布成员和获准范围。
+例如 `api-reply-check` 要判断第七版接口的游标字段。身份、引用和结构化答复已足够时直接返回，未安装模型服务也可运行这种规则。有歧义时，按程序修订中声明的依赖调用获准的具体实例成员。下表为来源签名，实际使用固定的发布成员和获准范围。
 
 | 待核实的内容 | 可按需绑定的成员 | 采用结果前核对 |
 | --- | --- | --- |

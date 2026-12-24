@@ -1,6 +1,6 @@
-# 通过标准 Service 管理 Remote Agent
+# 通过 App 实例管理 Remote Agent
 
-**按需发布，默认关闭。** RA 通过内嵌 OIC SDK 提供 `remote-agent` App。下列 28 个 Action 是可发布目录。发布方只选择需要的成员。Agent 管理 RA 时只接入获准的管理 Service，按需查找和调用，无需手填来源或向模型一次注入全部 Action。已有固定入口和 `ra-home` 文件访问不能据此扩展授权。RA 侧的字段约束、生效时机和权限策略见 `wyw-ai/loom-remote-agent` 的 `docs/spec/reference/agent-management.md`。
+**目标契约，按需启用，默认关闭。** RA 通过内嵌 OIC SDK 提供 `remote-agent` App。下列 28 个 Action 是可发布目录。发布方只选择需要的成员。Agent 管理 RA 时只接入获准的管理实例，按需查找和调用，无需手填来源或向模型一次注入全部 Action。已有固定入口和 `ra-home` 文件访问不能据此扩展授权。RA 侧的字段约束、生效时机和权限策略见 `wyw-ai/loom-remote-agent` 的 `docs/spec/reference/agent-management.md`。
 
 [双向接入](ois-access.md#ra-entry) · [调用与副本](../architecture/host-events.md#ra-management) · [验收](../goals/host-events.md#ra-management)
 
@@ -11,7 +11,7 @@
 | 当前 Agent 在已有授权内维护自身 | RA 内置 `loom.self`，由 Run 确定唯一目标。当前 Run 的 `refresh_context` 也留在 RA，按范围刷新指令、工具或 Skill 摘要。二者均不登记为 OI 成员。 |
 | 管理 RA 资源或向其投递 | RA 登记 `remote-agent`，按需分开发布查询、修改、投递等成员。即使调用方就是该 RA 中的 Agent，也要按实际身份重新核权。 |
 | 按文件编辑 RA 定义 | `ra-home` 独立提供受限的 `list_directory`、`read_file`、`write_file`，路径映射到 RA 资源。没有 Pod 文件系统或 Shell 权限。 |
-| 管理 OI 资源 | [`loom-oi`](../goals/service-management.md) 维护授权范围内的普通 Service，[`oic`](packages.md#oic-management) 管理设备和应用包，[`workspace`](ra-workspaces.md) 管理项目。RA 的查询或插件操作不授予这些权限。 |
+| 管理 OI 资源 | [`loom-oi`](../goals/service-management.md) 盘点获准的实例与成员，[`oic`](packages.md#oic-management) 管理设备和应用包，[`workspace`](ra-workspaces.md) 管理项目。RA 的查询或插件操作不授予这些权限。 |
 
 ### 如何选择修改入口
 
@@ -21,7 +21,7 @@
 
 ## 发布与调用
 
-1. RA 在同一逻辑部署下用标准 SDK 登记获准的处理函数，无需额外注册流程。OIS 核对来源 `(channel, app, action)`、发布范围和绑定修订。调用入口可只发布 `call_agent`，只读入口可只发布查询成员。登记、发布和消费分别授权，任何名称或模板都没有内置管理权。OIS 不按 App 名、Service 名或 Action 名增加专用分支。
+1. RA 在同一逻辑部署下用标准 SDK 登记获准的处理函数，无需额外注册流程。OIS 核对来源 `(channel, app, action)`、发布范围和绑定修订。调用入口可只发布 `call_agent`，只读入口可只发布查询成员。登记、发布和消费分别授权，任何名称或模板都没有内置管理权。OIS 不按 App 名、实例名或 Action 名增加专用分支。
 2. OIS 校验实际调用身份与成员权限，向 RA 传递可验证的来源、调用主体、适用委托和请求关联。RA 再校验操作、目标及其归属、可见字段和允许授出的资源范围。不能确认主体或委托时拒绝对应操作。调用参数不得自报可信身份。创建、恢复和修改 Agent 均不能借模板、旧版本或另一入口授出额外权限。
 3. 查询只返回获准的对象与字段。过滤条件和游标不能扩大范围。列表、预览、历史、事件、失败回执均不得泄露凭据。修改已有定义时核对资源修订，冲突时重新读取。回执按原调用返回。具体的去重与故障恢复见[架构约束](../architecture/host-events.md#ra-management)。
 
@@ -39,7 +39,9 @@ RA 的模型通过 `search_tools` 找到当前 Session 获准的操作。`remote
 
 ## Action 清单
 
-`?` 表示可选。以下是 App 的业务参数。可信身份、Service 绑定修订、请求标识和幂等信息由调用上下文传递，不由模型填写。
+**目录与会话参数调整，待两端同步切换。** 目标沿用 28 个操作的分工。现行 `list_services` 改为 `list_capabilities`，独立保留项目查询 `list_workspaces`。`create_session` 及会话修改中的 `workspaces`、`services` 统一为 [RA 的 selection](https://github.com/wyw-ai/loom-remote-agent/blob/main/docs/spec/reference/oi-http-workspaces.md#app-selection)。不新增 Env 管理或兼容参数。
+
+`?` 表示可选。以下是 App 的业务参数。可信身份、实例成员绑定修订、请求标识和幂等信息由调用上下文传递，不由模型填写。
 
 ### Agent 与入口（9）
 
@@ -55,7 +57,7 @@ RA 的模型通过 `search_tools` 找到当前 Session 获准的操作。`remote
 | `preview_agent` | `agent_id, patch?` | 预览当前或拟修改的配置与可用能力，不写入。 |
 | `call_agent` | 固定入口 `content, occasion_key?`，受限动态入口 `agent_id, content, occasion_key?` | 交给目标 Agent 接收，不指定 Session。 |
 
-**固定入口。** 在 [`one.call_agent` 示例](ois-access.md#ra-entry)中，RA 为该发布绑定预先指定目标 Agent。调用方不能传入 `agent_id` 覆盖目标。若明确开放动态入口，RA 只接受该入口允许且该主体获准调用的目标。两种入口分别公布实际参数，不能靠省略参数切换模式。固定和动态两种 `call_agent` 都不接受 `session_id`。场合标识由 RA 解释。要向已知 Session 投递，用单独授权的 `send_message`。
+**固定入口。** 在 [`remote-agent.call_agent` 示例](ois-access.md#ra-entry)中，RA 为该发布绑定预先指定目标 Agent。调用方不能传入 `agent_id` 覆盖目标。若明确开放动态入口，RA 只接受该入口允许且该主体获准调用的目标。两种入口分别公布实际参数，不能靠省略参数切换模式。固定和动态两种 `call_agent` 都不接受 `session_id`。场合标识由 RA 解释。要向已知 Session 投递，用单独授权的 `send_message`。
 
 ### Session 与 Run（9）
 
@@ -63,7 +65,7 @@ RA 的模型通过 `search_tools` 找到当前 Session 获准的操作。`remote
 | --- | --- | --- |
 | `list_sessions` | `agent_id, cursor?, limit?` | 列出指定 Agent 的可见 Session。 |
 | `get_session` | `session_id` | 读取会话与修订。 |
-| `create_session` | `agent_id, title?, workspaces?, services?` | 按目标 Agent 范围建会话，区分继承默认值、显式空选和多选。 |
+| `create_session` | `agent_id, title?, selection?` | 按目标 Agent 范围建会话，区分继承默认值、显式空选和多选。 |
 | `update_session` | `session_id, patch, expected_revision` | 修改可编辑设置，不能扩大 Agent 授权。 |
 | `send_message` | `session_id, content` | 校验归属，向既有会话投递。 |
 | `list_runs` | `session_id?, agent_id?, status?, cursor?` | 按可见范围查询运行记录。 |
@@ -80,7 +82,7 @@ RA 的模型通过 `search_tools` 找到当前 Session 获准的操作。`remote
 | `list_tools` | `query?, toolset?, cursor?` | 查询 RA 可见工具。 |
 | `list_toolsets` | `query?, cursor?` | 查询 RA 工具集。 |
 | `list_workspaces` | `agent_id?, query?` | 查询 RA 已接入的可见工作区。 |
-| `list_services` | `agent_id?, query?` | 查询 RA 已接入的可见 Service，不修改 OIS 发布关系。 |
+| `list_capabilities` | `agent_id?, query?` | 查询 RA 可见实例、项目和获准操作，不修改 OIS 授权或会话选择。 |
 | `list_models` | `query?` | 列出可用模型。 |
 | `list_plugins` | `query?` | 查询 RA 插件。 |
 | `get_plugin` | `instance_id` | 读取获准的插件实例信息。 |

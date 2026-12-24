@@ -7,8 +7,8 @@
 | 需要的行为 | 应用作者和部署者各做什么 |
 | --- | --- |
 | 继续提供已有 Action | 直接保留 v1 包。升级 OIS 或 OIC 不要求改清单、代码、SDK 或握手。 |
-| 让宿主代申请静态 Action 的发布 | 新清单可提供 [`service` 声明](service.md#service-declaration)。无需为此实现事件协议或动态登记。既有包继续由获授权的调用方发布。 |
-| 一条事件到了就调用已有 Action | 部署者将获准的订阅绑定到已发布的 Service 成员，必要时配置输入映射。只要参数兼容，Today Use 的 v1 worker 照常接收 `invoke`、返回结果，无需认识事件。[绑定规则](../architecture/host-events.md#action-binding) |
+| 让宿主发布静态 Action | OIC 在实例就绪后登记，OIS 按[实例发布契约](service.md#instance-publication)自动开放获准成员。无需编写 Service 或改用事件协议。 |
+| 一条事件到了就调用已有 Action | 部署者将获准的订阅绑定到已发布的实例成员，必要时配置输入映射。只要参数兼容，Today Use 的 v1 worker 照常接收 `invoke`、返回结果，无需认识事件。[绑定规则](../architecture/host-events.md#action-binding) |
 | 应用自己产生事实 | 在 v2 的 `events` 中描述可发布的事件，worker 在事实发生时发布。微信无需知道 Today Use、规则引擎或其他接收方的地址。 |
 | 应用要自己决定订阅、取消或调用 | v2 worker 在运行中向 OIC 发出请求。应用可按处理需要调整订阅并调用 OCR。同一事实可以独立触发 Today Use 的普通 Action。 |
 
@@ -39,7 +39,7 @@ events:
 {"sender":"小林","content":"今晚八点开服"}
 ```
 
-- `events` 是可选的发布目录，键为 App 内的事件名，可用 `description` 说明含义。OIC 按实际实例登记来源。OIS 可把它按原名或别名发布到 Service。示例的本地事件名为 `message_received`，授权目录中的 `wechat.message_received` 表示 Service `wechat` 的事件成员 `message_received`。只消费事件或主动调用其他 Service 的 App 可以省略这个目录。运行时订阅的类型不必声明为自己发布的事件。
+- `events` 是可选的事件声明，键是本地事件名。OIC 按实际实例登记，OIS 验证来源和发布范围。比如 `wechat.message_received` 指特定实例的消息事件，消费者必须另获订阅权限。仅消费的 App 可省略此声明。
 - `events.<事件名>.payload_schema` 描述该类型的业务正文。声明时，发送方按约定提供字段，接入端校验结构，字段不符时向发布者返回错误。来源实例、事件标识和交付信息由协议承载。正文中的 `sender` 是微信业务字段，不能替代 OIC 和 OIS 核验的发布身份。
 - v2 可同时提供 `actions` 和 `events`。没有 Action 的 App 必须有可启动的根 `runtime.command`，允许省略 `actions`，无需虚构一个空 Action。混合 App 可复用根 worker，已有 Action 的 runtime 覆盖仍按原规则执行。OIC 将动态订阅及在途请求关联到实际发起的实例和 worker，避免向同包所有进程广播。
 
@@ -59,7 +59,7 @@ await oi.publish("message_received", {
 ```
 
 ```js
-// 规则 worker。wechat 是目录中已获授权的来源 Service。
+// 规则 worker。wechat 是目录中已获授权的来源实例引用。
 const sub = await oi.subscribe("wechat", "message_received", onMessage)
 // 当规则不再需要这份订阅时才执行
 const stop = () => oi.unsubscribe(sub.id)
@@ -72,13 +72,15 @@ SDK 可以为原有的 Action 注册提供 `action` 辅助方法。`publish`、`
 
 动态订阅由 OIS 核对来源、范围和接收方，生效后经目标 OIC 交给发起订阅的 worker。取消一份订阅只影响该订阅。发布受理、订阅生效、消费完成各自有独立含义。应用停止一项处理时，应保留其他处理仍需使用的共享订阅。
 
-主动调用指明 Service、已发布成员名和参数。OIC 核实发起实例，OIS 按该实例获准的消费身份校验绑定。调用回执只完成原请求，发起者无需订阅结果。调用 OCR 的权限与读取指定原件的权限分别校验。等待期间 SDK 或 worker 继续处理其他输入、回执和取消。[调用往返与失败语义](../architecture/host-events.md)
+主动调用指明实例引用、已发布成员名和参数。OIC 核实发起实例，OIS 按该实例获准的消费身份校验绑定。调用回执只完成原请求，发起者无需订阅结果。调用 OCR 的权限与读取指定原件的权限分别校验。等待期间 SDK 或 worker 继续处理其他输入、回执和取消。[调用往返与失败语义](../architecture/host-events.md)
 
 执行器代原调用者组合多个工具时，须额外核验[受限委托](ois-access.md#delegation)。普通主动调用继续使用实例自己的身份。
 
 <a id="transport"></a>
 
 ## 哪些传输变化对已有应用透明
+
+下述本机通信、订阅报文与游标示例以现行 Service 实现为准。目标中引用实际实例和范围，只能沿已核验来源投递，不能将旧游标移接到同名新实例。
 
 [普通请求](../../../internal/oic/active.go)由 OIC 识别实际 worker。升级 OIS 和 OIC 并在 OIS 允许具体成员的[本机路径](ois-access.md#execution-grant)后，调用端仍发原 Service 请求，目标仍收到同样的 `invoke`。无需修改 `app.yaml`、业务代码、SDK 或配置地址。原先只能接收调用的应用仍只能接收调用。`target=host` 的本机管理入口不承担应用间通信。主动消费的进程 worker 还可发 `{"type":"catalog","call_id":"..." }`，由 OIS 仅返回该 App 当前获准服务的来源和可用修订。
 
@@ -135,7 +137,7 @@ SDK 可以为原有的 Action 注册提供 `action` 辅助方法。`publish`、`
 2. OIC 将核实后的动态成员和静态成员合并到实际登记快照，沿原通道上报。OIS 核对前一修订和目标身份，返回生效范围。重复更新同一修订可查回结果，过期快照不能覆盖新修订。新增登记只报告调用所需的元数据，源码与密钥留在实例。未协商成功或未收到确认时，不向发布者报告已登记。
 3. 调用仍指向 `(channel, app, action)`。OIC 将已确认的成员及修订交给对应 worker，在受信上下文中固定版本。重投核对原请求、参数和修订。同一请求改用新修订须拒绝。撤回与重连按有效快照核对，不能复活已下线的成员。
 
-动态登记仅更新实际可用来源。OIS 另核对[托管申请或普通 Service 的发布关系](service.md#managed-publication)和成员授权，不能把新增的 Action 自动加入旧清单列出的成员范围。
+动态登记变更本实例的有效成员，OIS 按[实例发布规则](service.md#instance-publication)自动发布并核对当前权限。未授权的新动作不进入该主体的消费目录。
 
 ## 协商与恢复
 
