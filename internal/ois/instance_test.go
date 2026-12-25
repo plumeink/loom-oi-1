@@ -22,10 +22,10 @@ func TestInstancePublicationAndMemberGrant(t *testing.T) {
 	if strings.Contains(other.raw, left) || !strings.Contains(other.raw, right) || !strings.Contains(other.raw, "write_stdin") {
 		t.Fatal(other.raw)
 	}
-	args := map[string]any{"action": "exec_command", "instance_ref": left, "expected_source": Source{"windows-local", "browser", "exec_command"}, "arguments": map[string]any{}}
+	args := map[string]any{"action": "exec_command", "instance_ref": left, "expected_source": Source{Channel: "windows-local", App: "browser", Action: "exec_command"}, "arguments": map[string]any{}}
 	f.must("POST", "/api/v1/exec", "read-token", args, 409)
 	args["action"] = "write_stdin"
-	args["expected_source"] = Source{"linux-151", "browser", "write_stdin"}
+	args["expected_source"] = Source{Channel: "linux-151", App: "browser", Action: "write_stdin"}
 	f.must("POST", "/api/v1/exec", "read-token", args, 404)
 	updateApps(t, linux, []protocol.AppInfo{})
 	f.must("GET", "/api/v1/instances/"+left, "secret-admin", nil, 404)
