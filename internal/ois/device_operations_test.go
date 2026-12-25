@@ -3,7 +3,6 @@ package ois
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -23,11 +22,7 @@ func TestDeviceOperatorAcrossReplicas(t *testing.T) {
 	t.Setenv("OIS_JOIN_TEST", inviteIssuer)
 	t.Setenv("OIS_ACCESS_TEST", inviteConsumer)
 	t.Setenv("OPERATOR_REDIS", "redis://"+miniredis.RunT(t).Addr())
-	db := replicaDatabase(t)
-	if os.Getenv("LOOM_TEST_POSTGRES_URL") == "" {
-		db += "?_txlock=immediate"
-	}
-	t.Setenv("OPERATOR_DB", db)
+	t.Setenv("OPERATOR_DB", replicaDatabase(t))
 	realm := protocol.ID("devices_")
 	cfg := func(c *Config) {
 		c.DeviceInvites = &DeviceInviteConfig{

@@ -21,7 +21,9 @@ func replicaDatabase(t *testing.T) string {
 	t.Helper()
 	address := os.Getenv("LOOM_TEST_POSTGRES_URL")
 	if address == "" {
-		return filepath.Join(t.TempDir(), "shared.db")
+		// Replicas have independent connection pools. Acquire SQLite's write
+		// lock at BEGIN so a read-to-write upgrade cannot skip busy_timeout.
+		return filepath.Join(t.TempDir(), "shared.db") + "?_txlock=immediate"
 	}
 	db, err := sql.Open("pgx", address)
 	if err != nil {

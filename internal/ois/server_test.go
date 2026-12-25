@@ -202,10 +202,15 @@ func awaitReply(t *testing.T, ch <-chan reply) reply {
 }
 func awaitCondition(t *testing.T, fn func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	awaitConditionWithin(t, 2*time.Second, fn)
+}
+
+func awaitConditionWithin(t *testing.T, timeout time.Duration, fn func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
 	for !fn() {
 		if time.Now().After(deadline) {
-			t.Fatal("condition did not become true")
+			t.Fatalf("condition did not become true within %s", timeout)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
