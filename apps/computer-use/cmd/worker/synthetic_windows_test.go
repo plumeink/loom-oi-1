@@ -125,7 +125,7 @@ func TestSandboxNeverCapturesPhysicalDesktop(t *testing.T) {
 		in, out := new(bytes.Buffer), new(bytes.Buffer)
 		e := json.NewEncoder(in)
 		e.Encode(map[string]any{"type": "start", "protocol": 1, "config": map[string]any{"output_root": t.TempDir(), "action_surface": surface}})
-		e.Encode(map[string]any{"type": "invoke", "handler": "screenshot", "input": map[string]any{}, "call_id": "a", "context": map[string]any{"access_identity": "user", "vmcp_id": "service"}})
+		e.Encode(map[string]any{"type": "invoke", "handler": "screenshot", "input": map[string]any{}, "call_id": "a", "context": map[string]any{"access_identity": "user", "instance_ref": "service"}})
 		if err := serve(in, out, func() (*image.RGBA, error) { t.Error("unexpected desktop call"); return nil, nil }); err != nil {
 			t.Fatal(err)
 		}

@@ -19,6 +19,6 @@ npm run package
 
 ## 配置与调用
 
-在 OIC 中至少配置 `app_config.browser.state_dir`，再在 OIS 绑定需要开放的 Action。启动前创建状态目录。Linux 要求当前账户拥有该目录，权限设为 0700。Windows 要求私有 DACL，目录所有者与允许访问的主体限定为当前服务账户、SYSTEM 或本机 Administrators。持久 profile 使用独立目录和别名，名单须同时匹配可信的 `access_identity` 和 `vmcp_id`。使用同一 profile 新建会话可复用网站登录态。[配置及 18 项输入输出契约](contract/schemas.json)
+在 OIC 中至少配置 `app_config.browser.state_dir`，再在 OIS 绑定需要开放的 Action。启动前创建状态目录。Linux 要求当前账户拥有该目录，权限设为 0700。Windows 要求私有 DACL，目录所有者与允许访问的主体限定为当前服务账户、SYSTEM 或本机 Administrators。持久 profile 使用独立目录和别名，名单须同时匹配可信的 `access_identity` 和 `instance_ref`。使用同一 profile 新建会话可复用网站登录态。[配置及 18 项输入输出契约](contract/schemas.json)
 
 `screenshot` 使用 `content.v1` 交付一帧可见视口图像。显式 CSS 像素 `clip` 返回原像素无损 PNG。网页 confirm 等原生弹窗可用 `handle_dialog` 处理，再用 `list_tabs` 查询原操作的终态。网页文件上传下载、整页截图和系统桌面不在此 App 的接口范围内。

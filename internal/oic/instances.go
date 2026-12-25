@@ -16,22 +16,24 @@ import (
 )
 
 type deviceInstance struct {
-	Delegation *InstanceManagerGrant        `json:"delegation,omitempty"`
-	Name       string                       `json:"name"`
-	Package    string                       `json:"package"`
-	Owner      string                       `json:"owner"`
-	Bundle     string                       `json:"bundle,omitempty"`
-	Desired    bool                         `json:"autostart"`
-	Config     map[string]any               `json:"config,omitempty"`
-	Service    *protocol.ServiceDeclaration `json:"service,omitempty"`
-	Revision   string                       `json:"revision"`
+	DeviceInstallID string                `json:"device_install_id,omitempty"`
+	DevicePublisher string                `json:"device_publisher,omitempty"`
+	Delegation      *InstanceManagerGrant `json:"delegation,omitempty"`
+	Name            string                `json:"name"`
+	Package         string                `json:"package"`
+	Owner           string                `json:"owner"`
+	Bundle          string                `json:"bundle,omitempty"`
+	Desired         bool                  `json:"autostart"`
+	Config          map[string]any        `json:"config,omitempty"`
+	Exports         *protocol.AppExports  `json:"exports,omitempty"`
+	Revision        string                `json:"revision"`
 }
 
 func validInstanceName(s string) bool {
 	return projectID.MatchString(s) && s != "workspace" && s != "oic"
 }
 func (h *Host) instanceView(i deviceInstance) map[string]any {
-	out := map[string]any{"owner": i.Owner, "name": i.Name, "instance_id": i.Name, "package": i.Package, "revision": i.Revision, "autostart": i.Desired, "ready": false, "registered": false, "published": false, "service": i.Service}
+	out := map[string]any{"owner": i.Owner, "name": i.Name, "instance_id": i.Name, "package": i.Package, "revision": i.Revision, "autostart": i.Desired, "ready": false, "registered": false, "published": false, "exports": i.Exports, "device_app": i.DevicePublisher != ""}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if a := h.apps[i.Name]; a != nil {
@@ -39,9 +41,7 @@ func (h *Host) instanceView(i deviceInstance) map[string]any {
 
 		out["ready"] = s.Ready
 		out["registered"] = s.Registered
-		if i.Service != nil {
-			out["published"] = s.Registered && a.publishedIDs[i.Service.Name] == i.Name
-		}
+		out["published"] = s.Registered && a.confirmedInstance(i.Name, a.publishedIDs)
 		if s.Error != "" {
 			out["error"] = s.Error
 		}
@@ -81,6 +81,41 @@ func (h *Host) packageReferences(pkg string) []string {
 	return refs
 }
 
+// The lifecycle lock covers both the review and the later comparison.
+// Include only direct, manager-owned records. Their autostart flag can
+// remain set while the stopped manager has no live child processes.
+func (h *Host) ownedInstanceReview(parent deviceInstance) ([]string, string) {
+	owner := delegatedOwner(parent)
+	revisions := map[string]string{}
+	for id, child := range h.device.Instances {
+		if child.Owner == owner {
+			revisions[id] = child.Revision
+		}
+	}
+	if len(revisions) == 0 {
+		return nil, ""
+	}
+	return slices.Sorted(maps.Keys(revisions)), hashValue([]any{"remove-owned", owner, parent.Revision, revisions})
+}
+
+func (h *Host) canReleaseChildren(parent deviceInstance, children []string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.apps[parent.Name] != nil {
+		return false
+	}
+	for _, id := range children {
+		child := h.device.Instances[id]
+		if h.apps[id] != nil || child.Delegation != nil {
+			return false
+		}
+		if nested, _ := h.ownedInstanceReview(child); len(nested) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *Host) instanceAction(ctx context.Context, actor, action string, in map[string]any) (any, error) {
 	id := str(in, "instance_id")
 	if action == "create_instance" {
@@ -100,9 +135,9 @@ func (h *Host) instanceAction(ctx context.Context, actor, action string, in map[
 		if err := h.validateSettings(actor, pkg, cfg); err != nil {
 			return nil, err
 		}
-		x := deviceInstance{Name: id, Package: pkg, Owner: actor, Config: cfg, Service: p.Service}
+		x := deviceInstance{Name: id, Package: pkg, Owner: actor, Config: cfg, Exports: p.Exports}
 		if strings.HasPrefix(actor, "manager:") {
-			x.Service = nil
+			x.Exports = nil
 		}
 		x.Revision = hashValue(x)
 		if old, exists := h.device.Instances[id]; exists {
@@ -142,13 +177,23 @@ func (h *Host) instanceAction(ctx context.Context, actor, action string, in map[
 	case "stop_instance":
 		x.Desired = false
 	case "remove_instance":
-		if slices.ContainsFunc(slices.Collect(maps.Values(h.device.Instances)), func(i deviceInstance) bool { return i.Owner == delegatedOwner(x) }) {
-			return nil, errors.New("release owned instances first")
-		}
 		if x.Desired {
 			return nil, errors.New("stop the instance first")
 		}
-		return map[string]string{"removed": id}, h.change(func(d *deviceState) { delete(d.Instances, id) })
+		children, revision := h.ownedInstanceReview(x)
+		if revision != str(in, "cleanup_revision") || len(children) > 0 &&
+			(deviceGrantFor(ctx) == nil || x.Delegation == nil || x.Bundle == "" || !h.canReleaseChildren(x, children)) {
+			return nil, errors.New("release owned instances first or review the current child instances")
+		}
+		if len(children) == 0 {
+			return map[string]string{"removed": id}, h.change(func(d *deviceState) { delete(d.Instances, id) })
+		}
+		return map[string]any{"removed": id, "released_instances": children}, h.change(func(d *deviceState) {
+			for _, name := range children {
+				delete(d.Instances, name)
+			}
+			delete(d.Instances, id)
+		})
 	default:
 		return nil, errors.New("unknown instance operation")
 	}
@@ -216,10 +261,19 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 	if spec.definition.App.Code != i.Package {
 		return nil, errors.New("package identity changed")
 	}
-	spec.definition.Service = i.Service
+	spec.definition.Exports = i.Exports
 	settings, stateDir, manager := h.instanceSettings(i)
 	if strings.HasPrefix(i.Owner, "manager:") && manager == "" {
 		return nil, errors.New("instance owner missing")
+	}
+	if dir := h.instancePrivateDir(i, spec, settings); dir != "" {
+		// Only actual startup may provision storage. A review or dry run
+		// must never create a directory or change an existing ACL.
+		for _, path := range []string{filepath.Dir(dir), dir} {
+			if err := ensurePrivateDir(path); err != nil {
+				return nil, fmt.Errorf("prepare private instance storage: %w", err)
+			}
+		}
 	}
 	if stateDir != "" {
 		if err := os.MkdirAll(stateDir, 0700); err != nil {
@@ -231,6 +285,13 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		return nil, err
 	}
 	a.instanceID = i.Name
+	if i.DevicePublisher != "" {
+		a.devicePublisher, a.deviceOperator = i.DevicePublisher, i.Owner
+		// i.Revision also changes on a stop/start, which is not a rebind.
+		a.deviceRevision = hashValue([]any{i.DeviceInstallID, i.Config, p.Version, p.SHA256, p.Tree})
+		info := protocol.AppInfo{App: i.Name, Package: i.Package, DevicePublisher: i.DevicePublisher, DeviceRevision: a.deviceRevision, Exports: i.Exports, Actions: statusOf(a).Actions}
+		a.deviceBinding = info.DeviceBindingRevision()
+	}
 	a.delegatedBy = manager
 	var ack *publicationAck
 	h.mu.Lock()
@@ -243,9 +304,7 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		err = errors.New("worker exited during initialization")
 	default:
 		h.apps[i.Name] = a
-		if i.Service != nil {
-			ack = h.markChangedLocked(a)
-		}
+		ack = h.markChangedLocked(a)
 		err = h.checkRegistrationLocked()
 		if err != nil {
 			delete(h.apps, i.Name)
@@ -256,11 +315,7 @@ func (h *Host) startDevice(ctx context.Context, i deviceInstance) (any, error) {
 		_ = stopApp(a)
 		return nil, err
 	}
-	if ack != nil {
-		h.requestPublication(ctx, i.Name, i.Service.Name, ack)
-	} else {
-		h.publishRegistration()
-	}
+	h.requestPublication(ctx, i.Name, "", ack)
 	return h.instanceView(i), nil
 }
 
@@ -272,6 +327,11 @@ func (h *Host) instanceSettings(i deviceInstance) (settings map[string]any, stat
 		settings = map[string]any{}
 	}
 	maps.Copy(settings, i.Config)
+	// An operator-provisioned Code Mode needs independent durable state,
+	// never a caller-supplied directory or a path inside an immutable package.
+	if i.Package == "code-mode" && i.Owner != "local" && !strings.HasPrefix(i.Owner, "manager:") && settings["state_dir"] == nil {
+		settings["state_dir"] = filepath.Join(h.StateDir(), "instances", i.Name, "code-mode-"+hashValue([]string{i.Owner, i.Name})[:16])
+	}
 	// Only a local grant can supply fixed child settings. The manager still
 	// submits just the directory and cannot replace approved settings.
 	if strings.HasPrefix(i.Owner, "manager:") {

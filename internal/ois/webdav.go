@@ -28,7 +28,7 @@ type davResult struct {
 
 // The read-only gateway has no local filesystem or independent grants.
 // A mapping is only a locator. Every fetch goes through normal authorization,
-// including the pinned service revision and a live subject on the owner.
+// including the pinned instance revision and a live subject on the owner.
 func (s *Server) webDAV(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -46,7 +46,7 @@ func (s *Server) webDAV(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
-	service, mapping := r.PathValue("service"), r.PathValue("mapping")
+	instance, mapping := r.PathValue("instance_ref"), r.PathValue("mapping")
 	name := strings.TrimSuffix(r.PathValue("path"), "/")
 	if name == "" {
 		name = "."
@@ -54,9 +54,9 @@ func (s *Server) webDAV(w http.ResponseWriter, r *http.Request) {
 	bearer := token(r)
 	var src Source
 	s.mu.RLock()
-	revision := s.state.Published[service].Revision
-	if s.subjectKindLocked(service) != "" && revision != "" {
-		for _, m := range s.state.Services[service].Actions {
+	revision := s.state.Published[instance].Revision
+	if s.subjectKindLocked(instance) != "" && revision != "" {
+		for _, m := range s.state.Bindings[instance].Actions {
 			if m.Name == "webdav_read" {
 				src = m.Source
 				break
@@ -72,7 +72,7 @@ func (s *Server) webDAV(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	fetch := func(op string, offset int64) (davResult, int) {
 		args := map[string]any{"operation": op, "path": name, "mapping": mapping, "offset": offset}
-		_, out := s.invoke(ctx, service, "webdav_read", args, bearer, r.TLS != nil, "", &src, nil, "", revision)
+		_, out := s.invoke(ctx, instance, "webdav_read", args, bearer, r.TLS != nil, "", &src, "", revision)
 		var result davResult
 		if out.err != nil {
 			if out.err.Code == "NOT_FOUND" {

@@ -63,9 +63,12 @@ func TestShellWaitContracts(t *testing.T) {
 	if err := yaml.Unmarshal(data, &example); err != nil {
 		t.Fatal(err)
 	}
-	for _, action := range example.Services["workbench"].Actions {
-		if action.Source.App == "shell" {
-			check(action.Name, action.Description, action.InputSchema)
+	if len(example.InstanceGrants) != 2 {
+		t.Fatal("expected one grant per shell instance")
+	}
+	for _, grant := range example.InstanceGrants {
+		if grant.App != "shell" || !reflect.DeepEqual(grant.Actions, []string{"exec_command", "write_stdin"}) || grant.Access.CredentialEnv != "WORKBENCH_TOKEN" {
+			t.Fatalf("unexpected shell grant: %+v", grant)
 		}
 	}
 }
@@ -87,11 +90,17 @@ func TestOfficialAppContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	exposed := make(map[string]bool)
-	for _, name := range center.VMCPS["workbench"].Tools {
-		if exposed[name] {
-			t.Fatalf("duplicate Tool in workbench: %s", name)
+	for _, grant := range center.InstanceGrants {
+		if grant.Channel != "local-workstation" || grant.Access.CredentialEnv != "OI_WORKBENCH_TOKEN" || grant.All {
+			t.Fatalf("unexpected grant: %+v", grant)
 		}
-		exposed[name] = true
+		for _, action := range grant.Actions {
+			name := grant.App + "/" + action
+			if exposed[name] {
+				t.Fatalf("duplicate action: %s", name)
+			}
+			exposed[name] = true
+		}
 	}
 	checked := 0
 	for _, app := range []string{"filesystem", "browser"} {
@@ -116,16 +125,14 @@ func TestOfficialAppContracts(t *testing.T) {
 		if !reflect.DeepEqual(manifest, example) || manifest.App.Code != app {
 			t.Fatalf("%s source and example manifests differ", app)
 		}
-		for name, action := range manifest.Actions {
-			toolName := app + "_" + name
-			tool := center.Tools[toolName]
-			if !exposed[toolName] || tool.Source != (ois.Source{Channel: "local-workstation", App: app, Action: name}) || !reflect.DeepEqual(tool.InputSchema, action.InputSchema) {
-				t.Fatalf("%s Tool does not expose its declared Action", toolName)
+		for name := range manifest.Actions {
+			if !exposed[app+"/"+name] {
+				t.Fatalf("%s/%s missing from the instance grant", app, name)
 			}
 			checked++
 		}
 	}
-	if checked != 25 || len(exposed) != checked || len(center.Tools) != checked {
-		t.Fatalf("expected 25 bindings, got %d declared, %d tools and %d exposed", checked, len(center.Tools), len(exposed))
+	if checked != 25 || len(exposed) != checked {
+		t.Fatalf("expected 25 bindings, got %d declared and %d exposed", checked, len(exposed))
 	}
 }

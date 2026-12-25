@@ -1,11 +1,13 @@
 # 系统结构与交互
 
-OI 通过 Service 发布有固定来源的 Action 和 Event。单机可独立运行，多副本按逻辑部署共享持久状态。下面用一次 Shell 调用展示执行边界，双向通信、事件与多副本见[完整链路](host-events.md)。[概念模型](../concepts/model.md) · [验收范围](../README.md)
+**目标架构，实例自动发布待实现。** OIS 按受信登记和策略自动发布 App 实例成员，按消费者授权提供同一目录。单机可独立运行，多副本按逻辑部署共享持久状态。下图说明目标调用路径。双向通信见[完整链路](host-events.md)，现行 Service 接口见[切换前实现](../reference/service.md#service-baseline)。
 
 <a id="device-join"></a>
 ## 消费方与设备独立接入
 
-OIS 管理 Host 身份、通道、发布、消费授权及路由。OIC 在本机核对邀请，安装经确认的 Bundle，托管服务并持久保存连接。Workspace 管理 App 创建聚合服务。消费方可自带安装入口、产品界面和自身的身份映射，OIS 不负责消费产品的 Agent 或会话配置。邀请只关联受托签发者、本次 Host 和特定服务的消费上限。关闭此扩展不影响独立的 [CLI 配对与安装](../reference/cli.md#target)。
+OIS 管理 Host 身份、通道、发布、消费授权及路由。OIC 在本机核对邀请，安装经确认的 Bundle，托管实例并持久保存连接。Workspace 管理 App 维护项目和成员绑定。消费方可自带安装入口、产品界面和自身的身份映射，OIS 不负责消费产品的 Agent 或会话配置。邀请只关联受托签发者、本次 Host 和特定实例成员的消费上限。关闭此扩展不影响独立的 [CLI 配对与安装](../reference/cli.md#target)。
+
+OIS 从已核验的登记中为[消费目录](../reference/ois-api.md#consumer-source)的每个可见 Action 提供来源。同一消费身份可获准使用不同 Host 的实例。消费方可用名称和系统信息帮助人或模型区分设备。以 [RA](../reference/ra-workspaces.md#ra-selection) 为例，它在自己的授权快照中把模型操作名和目标解析为一个具体成员。OIS 仍按实例、成员、来源与授权派发，Host 改名不会把在途调用移给另一台设备。
 
 ## 调用链与进程边界
 
@@ -18,7 +20,7 @@ flowchart LR
     subgraph OIS[OIS 进程]
         M[MCP 接入] --> V
         H[HTTP API 接入] --> V
-        V[Service 访问范围] --> T[发布成员]
+        V[实例与资源授权] --> T[发布成员]
         T --> B[固定绑定: channel / app / action]
     end
     B --> C[OIC 进程]
@@ -26,13 +28,13 @@ flowchart LR
     W --> S[Bash / PowerShell 及其子进程]
 ```
 
-Service 及其固定来源的成员由 OIS 管理。OIC 主动向 OIS 建立 WS/WSS 长连接，并通过 JSON Lines 与 App 的 worker 通信。业务结果沿原链返回。[Service 发布与调用](../reference/service.md)
+OIS 核对已登记实例及其来源绑定。OIC 主动向 OIS 建立 WS/WSS 长连接，并通过 JSON Lines 与 App 的 worker 通信。业务结果沿原链返回。[实例发布与调用](../reference/service.md#instance-publication)
 
 接入 Core 后，OIS 把调用处理与持有实际连接的进程分开。原客户端保留 HTTP 和 MCP，外部订阅者可接入 SSE。OIS 定义[统一接入协议](../reference/ois-access.md)。RA 内嵌 OIC SDK，复用自身 Core 直连所选 OIS 的 Redis。独立 OIC 使用同一 SDK 经 WS/WSS 传递应用上报、订阅、主动调用及回执。已有 worker 仍可只处理 Action。RA 在进程内提供可选的 [remote-agent 管理 App](../reference/remote-agent.md)。Agent 自我管理由 RA 直接处理。[目标架构图与交互](host-events.md) · [事件触发已有 Action](host-events.md#action-binding) · [应用协作验收](../goals/host-events.md)
 
 | 模块 | 承担的状态与责任 | 实现位置 |
 | --- | --- | --- |
-| OIS | 持久通道、Service 与兼容配置，在线连接和登记快照、单次调用关联、消费访问检查 | `cmd/ois`、`internal/ois` |
+| OIS | 持久通道、成员绑定与访问策略，在线连接和登记快照、单次调用关联、消费访问检查 | `cmd/ois`、`internal/ois` |
 | OIC | 本机配置、App 加载记录、有效 runtime、worker、参数适配和中心登记 | `cmd/oic`、`internal/oic` |
 | 主工程协议 | OIS/OIC 的业务无关消息封装、错误、可信 context | `internal/protocol` |
 | Shell App | Linux Bash 和 Windows PowerShell 7、平台终端、输入输出、执行句柄与子进程 | `apps/shell` 独立模块 |
@@ -40,7 +42,7 @@ Service 及其固定来源的成员由 OIS 管理。OIC 主动向 OIS 建立 WS/
 | OIC 进程托管 | worker 进程组、后代监督与生命周期清理兜底 | `internal/procgroup` |
 | CLI 运行管理 | 后台启动、本地回环控制、PID、状态与停止 | `internal/servicecmd` |
 
-同一份 Shell 工程按目标平台构建。Linux 和 Windows 的 OIC 均登记 `shell.exec_command` 与 `shell.write_stdin`，Service 通过通道区分两台 Host。两个 Action 在各自 Host 共用同一 worker，以便用原执行句柄接续输入和输出。解释器和终端实现在平台包内，执行配置来自本机 `app_config.shell`。
+同一份 Shell 工程按目标平台构建。Linux 和 Windows 的 OIC 均登记 `shell.exec_command` 与 `shell.write_stdin`，OIS 通过通道区分两台 Host。两个 Action 在各自 Host 共用同一 worker，以便用原执行句柄接续输入和输出。解释器和终端实现在平台包内，执行配置来自本机 `app_config.shell`。
 
 `apps/` 是本仓库收录独立 App 的位置，不是 OIC 插件编译目录；第三方 App 可从任意目录加载，无须修改 OIC。当前各 App 自有少量协议类型与进程管理实现。worker 侧的本机协议与宿主使用的 OIC SDK 分层独立。开发与交付入口见 [apps](../../../apps/README.md)。
 
@@ -63,7 +65,7 @@ Service 及其固定来源的成员由 OIS 管理。OIC 主动向 OIS 建立 WS/
 
 ## 从设备管理到应用可用
 
-`oic` 是独立 OIC 在进程内实现的 App。[设备管理集成用例](../../../internal/integration/device_management_test.go)覆盖配对和安装。下图描述获准安装、发布与消费的协作顺序，各阶段按真实回执确认。接入后，OIS 通过同一套 Service 调用和 WS/WSS 连接将管理 Action 送到这台 Host。用户只批准连接时不授予远程管理权。只嵌入 SDK 的应用不随之获得设备管理功能。
+`oic` 是独立 OIC 在进程内实现的 App。[设备管理集成用例](../../../internal/integration/device_management_test.go)覆盖配对和安装。下图描述获准安装、发布与消费的协作顺序，各阶段按真实回执确认。接入后，OIS 通过同一套实例调用和 WS/WSS 连接将管理 Action 送到这台 Host。用户只批准连接时不授予远程管理权。只嵌入 SDK 的应用不随之获得设备管理功能。
 
 ```mermaid
 sequenceDiagram
@@ -73,7 +75,7 @@ sequenceDiagram
     participant H as 内置 oic 与宿主管理模块
     participant W as 应用实例
     C->>S: 配对并登记内置管理成员
-    S->>S: 按确认范围发布管理 Service
+    S->>S: 按确认范围发布管理成员
     A->>S: 核对设备、查重、预览安装
     S->>C: 按固定来源派发
     C->>H: 解析来源、输入和实例变更
@@ -87,7 +89,7 @@ sequenceDiagram
     C->>C: 核对原实例，按计划创建或复用
     C->>W: 托管实例
     W-->>C: 就绪与实际成员
-    C->>S: 登记并按声明代申请托管发布
+    C->>S: 登记实例与就绪成员
     S->>S: 校验来源、发布权和获批消费范围
     S-->>A: 发布结果及获准目录变更
     A->>S: 按使用身份重查并调用新成员
@@ -100,7 +102,7 @@ sequenceDiagram
 
 本机 CLI 在同一宿主模块提交操作。远程客户端无需得到主机凭据。可选 Registry 负责分发版本，OIS 负责列出可用成员。目标机取件时使用源方授予的读取路径，不能只靠另一个身份的 `file_ref`。具体见[包、安装计划与内置管理接口](../reference/packages.md)和[CLI](../reference/cli.md#target)。
 
-图中展示请求装好即用的普通单包。一次 `install_app(plan_id)` 提交计划，Host 内部逐步检查和执行。仅请求安装时保留包记录即返回。Bundle 可按清单初始化实例，调用方先核对结果再决定是否还需启动。管理应用可动态申请托管发布。旧应用没有声明时，获授权的调用方仍可通过普通 Service 管理接口发布。[发布规则](../reference/service.md#managed-publication)限定谁可维护、更新和撤回。服务更新只通知客户端重新核对，客户端自行决定哪些会话使用新成员。
+图中展示请求装好即用的普通单包。一次 `install_app(plan_id)` 提交计划，Host 按已批准范围安装和启动。仅请求安装时保留包记录即返回。Bundle 可按清单初始化实例。实际就绪的成员按[实例发布规则](../reference/service.md#instance-publication)自动进入授权目录。目录变化通知消费方重新核对，不能自动改写已有会话选择。
 
 ### 工作区管理与执行
 
@@ -114,8 +116,8 @@ sequenceDiagram
     participant M as workspace 管理 App
     participant A as 工作区 App 实例
     C->>M: 启动管理实例并交付初始化参数
-    M->>C: 申请发布管理 Service
-    C->>S: 提交登记及获准的托管申请
+    M->>C: 报告管理实例就绪及可用成员
+    C->>S: 登记管理实例及其能力
     alt 已指定首次初始化参数
         M->>M: 按稳定身份保存默认项目
     else 后续管理
@@ -127,9 +129,9 @@ sequenceDiagram
     C->>A: 在获准环境内配置、启动、核对
     A-->>C: 实际能力与状态
     C-->>M: 返回实际实例与成员
-    M->>C: 选择项目成员，声明执行 Service 和 metadata
-    C->>S: 提交真实登记、管理主体和发布申请
-    S->>S: 核验来源与范围，按修订更新 Service
+    M->>C: 提交项目范围、成员绑定及用途声明
+    C->>S: 登记实际成员与受信范围
+    S->>S: 核验来源与范围，按修订更新授权目录
     S-->>R: 通知授权目录变更
     R->>S: 按当前消费身份刷新目录
     S-->>R: 返回获授权的发布、绑定和元数据
@@ -148,15 +150,17 @@ sequenceDiagram
 
 管理入口独立于项目的启停状态。工作区实例只接受对应执行范围内的调用。停止、重试、部分可用及撤权规则见[管理与执行契约](../reference/ra-workspaces.md)，跨仓验证见[Mac 双项目验收](../goals/ra-workspaces.md#mac-ws-01)。
 
-**下一版的目录解析。** 调用方证明策略所需的主体，OIS 核实真实调用、委托和授权，OIC 通过通用受限调用把依据交给官方 Workspace。管理 App 解析绑定，执行成员校验并落实本次有效根。上述解析属于 Host 内部协作，不让模型自行调用管理 Service。调用链缺少可信依据、目标范围失配或已归档时停止派发，不能换用其他根。详见[按身份分配与归档](../reference/workspace-directories.md)。
+**下一版的目录解析。** 调用方证明策略所需的主体，OIS 核实真实调用、委托和授权，OIC 通过通用受限调用把依据交给官方 Workspace。管理 App 解析绑定，执行成员校验并落实本次有效根。上述解析属于 Host 内部协作，不让模型自行调用管理入口。调用链缺少可信依据、目标范围失配或已归档时停止派发，不能换用其他根。详见[按身份分配与归档](../reference/workspace-directories.md)。
 
 ## 已封板的 Filesystem 与 Browser 扩展
 
-HTTP 与 MCP 均通过 Service 中的固定成员调用 OIC 上的本地 worker。Filesystem 的 Go worker 持有根句柄和写入锁。Browser 的 Node.js worker 启动随包 Chromium，维护页面、会话、事件和 profile。两者可独立安装，普通业务结果沿用现有 JSON 通道。[扩展目标](../goals/oiapp-expansion.md) · [两个 App 的技术参考](../reference/oiapps/README.md)
+HTTP 与 MCP 均通过固定来源的实例成员调用 OIC 上的本地 worker。Filesystem 的 Go worker 持有根句柄和写入锁。Browser 的 Node.js worker 启动随包 Chromium，维护页面、会话、事件和 profile。两者可独立安装，普通业务结果沿用现有 JSON 通道。[扩展目标](../goals/oiapp-expansion.md) · [两个 App 的技术参考](../reference/oiapps/README.md)
 
 对于两项图像 Action，扩展版 worker 在受控端编码预览，OIC 在 worker 握手和 OIS 连接两处核对结果能力，OIS 负责将同一有界结果映射到 HTTP 或 MCP。图像字节在调用响应中通过 OIS，文件和浏览器持久状态由受控机管理。Windows 的正常调用及混合版本测试见[开发验证](../../reports/oiapp-expansion/verification.md)。[宿主协议](../reference/app-runtime.md) · [消费端映射](../reference/ois-api.md)
 
 ## 启动、加载和发现
+
+以下启动配置和运维接口用于核对切换前的实现。目标按[实例契约](../reference/service.md#instance-publication)移除 Service 与 vMCP。
 
 1. `ois start` 首次运行从 YAML 导入通道、Service 或旧格式的 Tool/vMCP 定义，以后从持久配置加载发布关系。
 2. `oic start` 读取 Host/通道/连接配置，恢复已保存的 App 加载记录，并主动连接 OIS。OIS 核对通道与 Host 绑定；该通道启用 Token 时同时校验凭据。

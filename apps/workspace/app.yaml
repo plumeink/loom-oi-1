@@ -2,8 +2,7 @@ version: 2
 app: {code: workspace, version: "1.2.0"}
 runtime: {command: [./runtime/oiapp-workspace]}
 metadata: {capabilities: [loom.workspace.manager.v1]}
-service:
-  name: workspace-manager
+exports:
   actions: [list_workspaces, get_workspace, list_available_apps, create_workspace, update_workspace, start_workspace, stop_workspace, delete_workspace]
 actions:
   directory_info:

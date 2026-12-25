@@ -18,6 +18,7 @@ type connection struct {
 	executions  executionStore
 	*sdk.Session
 	profile   ConnectionConfig
+	registry  *protocol.DeviceRegistry // current registration, protected by Host.mu
 	secondary bool
 	confirmed map[string]appSnapshot
 	published map[string]string

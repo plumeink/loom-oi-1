@@ -33,7 +33,7 @@ func parse(args []string) (command, error) {
 	for i := 0; i < len(args); i++ {
 		name := args[i]
 		switch name {
-		case "--limit", "--cursor", "--config", "--connection", "--host-id", "--name", "--invite", "--bundle", "--ca-file", "--request-id", "--input", "--set", "--sha256", "--version", "--registry", "--revision":
+		case "--publisher", "--expect-host", "--expect-instance", "--workspace-root", "--delegate", "--limit", "--cursor", "--config", "--connection", "--host-id", "--name", "--invite", "--bundle", "--ca-file", "--request-id", "--input", "--set", "--sha256", "--version", "--registry", "--revision", "--approve-delegation":
 			i++
 			if i >= len(args) {
 				return c, fmt.Errorf("%s needs a value", name)
@@ -64,7 +64,7 @@ func parse(args []string) (command, error) {
 			} else {
 				c.flags[name] = value
 			}
-		case "--json", "--foreground", "--non-interactive", "--dry-run", "--packages":
+		case "--json", "--foreground", "--non-interactive", "--dry-run", "--packages", "--run", "--restart":
 			c.flags[name] = "true"
 		case "--help", "-h":
 			c.args = []string{"help"}
@@ -193,10 +193,12 @@ func run(args []string, out, progress io.Writer) error {
 		return c.consume(out)
 	}
 	switch cmd {
-	case "services", "describe", "call", "listen", "subscriptions", "subscribe", "unsubscribe", "request", "cancel":
+	case "catalog", "describe", "call", "listen", "subscriptions", "subscribe", "unsubscribe", "request", "cancel":
 		return c.consume(out)
 	case "autostart":
 		return c.loginHook(out)
+	case "app-management":
+		return c.appManagement(os.Stdin, out, progress)
 	case "version", "logs", "doctor":
 		if e = c.validateFlags(); e != nil {
 			return e
@@ -209,7 +211,7 @@ func run(args []string, out, progress io.Writer) error {
 			if meta, ok := debug.ReadBuildInfo(); ok && meta.Main.Version != "" {
 				version = meta.Main.Version
 			}
-			return json.NewEncoder(out).Encode(map[string]any{"oic": version, "protocol": protocol.Version, "features": []string{"connections", "instances", "bundles", "registry", "events", "services", "join"}})
+			return json.NewEncoder(out).Encode(map[string]any{"oic": version, "protocol": protocol.Version, "features": []string{"connections", "instances", "bundles", "registry", "events", "catalog", "join", "app-management"}})
 		}
 		return c.manage(cmd, nil, out)
 	case "test", "validate", "reload":
@@ -257,10 +259,13 @@ func run(args []string, out, progress io.Writer) error {
 		fmt.Fprintln(out, `oic connect <url> [--connection name] [--host-id id] [--name name] [--ca-file pem] [--non-interactive]
 oic connect --invite <secret-file> [--ca-file pem] [--connection name]
 oic join --invite <secret-file> --bundle <workspace-bundle/bundle.yaml> [--ca-file pem]
+oic app-management enable --publisher <name> [--connection <name>] [--delegate <package,bundle:id>] [--workspace-root <folder>] [--expect-host <id>] [--expect-instance <id>] [--restart]
+oic app-management disable [--connection <name>] [--expect-host <id>] [--expect-instance <id>] [--restart]
 oic trust <url> --sha256 <digest>
-oic install <source> [--sha256 digest] [--dry-run] [--set key=value]...
+oic install <source> [--version <version|latest>] [--sha256 digest] [--dry-run] [--run [--name instance]] [--set key=value ... | --input JSON]
 oic packages | inspect <name> | uninstall <name>
-oic upgrade <name> [source] [--dry-run] [--sha256 digest] [--version version]
+oic upgrade <name> [source] [--dry-run | --restart] [--sha256 digest] [--version <version|latest>]
+oic upgrade bundle:<id> [source] --set key=value ... [--version <version|latest>] (--dry-run | --sha256 digest --approve-delegation approval [--restart])
 oic run <package> [--name instance] [--set key=value]...
 oic app inspect|start|stop|restart|configure|remove|logs <instance>
 oic validate <app.yaml> | reload <instance> | test <instance.action> --input <JSON>
@@ -268,9 +273,9 @@ oic doctor | logs | version | autostart enable|disable
 oic config get|update | registries | registry add <name> <url> | registry remove <name>
 oic search <keyword> --packages [--registry name]
 oic connections | disconnect <connection> | forget <connection>
-oic services | search <keyword> | describe <service[.action]> [--connection name]
-oic call <service.action> --input <JSON> [--request-id id] [--connection name]
-oic request <id> | cancel <id> | listen <service.event> [--connection name]
+oic catalog | search <keyword> | describe <instance_ref[.action]> [--connection name]
+oic call <instance_ref.action> --input <JSON> [--request-id id] [--connection name]
+oic request <id> | cancel <id> | listen <instance_ref.event> [--connection name]
 oic subscriptions | subscribe <file> | unsubscribe <id> [--connection name]`)
 		return nil
 	case "join":
@@ -341,16 +346,28 @@ oic subscriptions | subscribe <file> | unsubscribe <id> [--connection name]`)
 		}
 		return c.manage("trust", map[string]any{"source": sourcePath(a[1]), "sha256": f["--sha256"]}, out)
 	case "install":
-		if e = c.validateFlags("--set", "--dry-run", "--sha256", "--version"); e != nil {
+		if e = c.validateFlags("--set", "--input", "--run", "--name", "--dry-run", "--sha256", "--version"); e != nil {
 			return e
 		}
 		if len(a) != 2 {
 			return errors.New("install requires a package, Bundle or URL")
 		}
-		if len(c.settings) == 0 && f["--dry-run"] == "" && f["--version"] == "" && f["--sha256"] == "" && oic.LegacyWorkspacePackage(c.config, a[1]) {
+		if f["--name"] != "" && f["--run"] == "" {
+			return errors.New("install --name requires --run")
+		}
+		if f["--run"] == "" && f["--input"] == "" && len(c.settings) == 0 && f["--dry-run"] == "" && f["--version"] == "" && f["--sha256"] == "" && oic.LegacyWorkspacePackage(c.config, a[1]) {
 			return c.svc(a, out)
 		}
-		input := map[string]any{"source": sourcePath(a[1]), "inputs": c.settings, "sha256": f["--sha256"], "version": f["--version"]}
+		body, e := c.body()
+		if e != nil {
+			return e
+		}
+		input := map[string]any{"source": sourcePath(a[1]), "sha256": f["--sha256"], "version": f["--version"]}
+		if f["--run"] != "" {
+			input["instance"] = map[string]any{"name": f["--name"], "config": body}
+		} else {
+			input["inputs"] = body
+		}
 		p, e := servicecmd.ManageOIC(c.config, "plan_install", input)
 		if e != nil {
 			return e
@@ -374,8 +391,20 @@ oic subscriptions | subscribe <file> | unsubscribe <id> [--connection name]`)
 	case "inspect", "upgrade", "uninstall":
 		in := map[string]any{}
 		if cmd == "upgrade" {
-			if e = c.validateFlags("--sha256", "--version", "--dry-run"); e != nil {
+			if e = c.validateFlags("--sha256", "--version", "--dry-run", "--restart", "--set", "--approve-delegation"); e != nil {
 				return e
+			}
+			if len(c.settings) != 0 {
+				in["inputs"] = c.settings
+			}
+			if approval := f["--approve-delegation"]; approval != "" {
+				in["approve_delegation"] = approval
+			}
+			if f["--restart"] != "" {
+				if f["--dry-run"] != "" {
+					return errors.New("choose --dry-run or --restart")
+				}
+				in["restart"] = true
 			}
 			if f["--dry-run"] != "" {
 				in["dry_run"] = true

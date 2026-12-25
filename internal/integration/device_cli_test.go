@@ -22,21 +22,17 @@ func TestDeviceCLI(t *testing.T) {
 	t.Setenv("OIC_CLI_TEST_CHANNEL", "sample-channel")
 	t.Setenv("OIC_CLI_TEST_KEY", "consumer")
 	t.Setenv("OIC_CLI_TEST_CACHE", "redis://"+miniredis.RunT(t).Addr())
+	wechat, notes := localRef("local", "wechat"), localRef("local", "today-use")
 	d, ca := testOIS(t, `core: {realm: `+protocol.ID("cli_")+`, endpoint: ois, redis_url_env: OIC_CLI_TEST_CACHE}
 channels:
  local:
   expected_host_id: local
   credential_env: OIC_CLI_TEST_CHANNEL
   app_consumers:
-   oic: {credential_env: OIC_CLI_TEST_KEY, services: [wechat, notes]}
-services:
- wechat:
-  access: {credential_env: OIC_CLI_TEST_KEY}
-  events: [{name: message, source: {channel: local, app: wechat, event: incoming}}]
-  actions: [{name: publish, source: {channel: local, app: wechat, action: publish}}]
- notes:
-  access: {credential_env: OIC_CLI_TEST_KEY}
-  actions: [{name: record, source: {channel: local, app: today-use, action: record_message}}]
+   oic: {credential_env: OIC_CLI_TEST_KEY, instances: [`+wechat+`, `+notes+`]}
+instance_grants:
+ - {channel: local, app: wechat, actions: [publish], events: [incoming], access: {credential_env: OIC_CLI_TEST_KEY}}
+ - {channel: local, app: today-use, actions: [record_message], access: {credential_env: OIC_CLI_TEST_KEY}}
 `)
 	dir := t.TempDir()
 	write := func(name string, obj any) string {
@@ -99,24 +95,24 @@ services:
 	if rows := run("app", "logs", "wechat")["logs"].([]any); len(rows) == 0 {
 		t.Fatal("missing worker logs")
 	}
-	if rows := run("services", "--connection", "device")["services"].([]any); len(rows) != 2 {
+	if rows := run("catalog", "--connection", "device")["instances"].([]any); len(rows) != 2 {
 		t.Fatal(rows)
 	}
-	firstPage := run("services", "--limit", "1")
-	if len(firstPage["services"].([]any)) != 1 || firstPage["next_cursor"] == nil {
+	firstPage := run("catalog", "--limit", "1")
+	if len(firstPage["instances"].([]any)) != 1 || firstPage["next_cursor"] == nil {
 		t.Fatal(firstPage)
 	}
-	secondPage := run("services", "--cursor", firstPage["next_cursor"].(string))
-	if len(secondPage["services"].([]any)) != 1 || secondPage["next_cursor"] != nil {
+	secondPage := run("catalog", "--cursor", firstPage["next_cursor"].(string))
+	if len(secondPage["instances"].([]any)) != 1 || secondPage["next_cursor"] != nil {
 		t.Fatal(secondPage)
 	}
-	if rows := run("search", "record")["services"].([]any); len(rows) != 1 {
+	if rows := run("search", "record")["instances"].([]any); len(rows) != 1 {
 		t.Fatal(rows)
 	}
-	if run("describe", "wechat.publish")["service"] != "wechat" {
+	if run("describe", wechat+".publish")["instance_ref"] != wechat {
 		t.Fatal("missing published Action")
 	}
-	sub := write("subscription.yaml", map[string]any{"id": "write-msg", "source": map[string]any{"service": "wechat", "event": "message"}, "target": map[string]any{"service": "notes", "action": "record"}, "input_mapping": map[string]any{"text": "content"}})
+	sub := write("subscription.yaml", map[string]any{"id": "write-msg", "source": map[string]any{"instance_ref": wechat, "event": "incoming"}, "target": map[string]any{"instance_ref": notes, "action": "record_message"}, "input_mapping": map[string]any{"text": "content"}})
 	run("subscribe", sub)
 	if len(run("subscriptions")["items"].([]any)) != 1 {
 		t.Fatal("not persisted")
@@ -129,14 +125,14 @@ services:
 		}
 		return obj
 	}
-	id := listen("listen", "wechat.message")["listener_id"].(string)
+	id := listen("listen", wechat+".incoming")["listener_id"].(string)
 	listed := run("subscriptions")
 	if members := listed["app_subscriptions"].([]any); len(members) != 1 || members[0].(map[string]any)["app"] != "oic" || len(listed["items"].([]any)) != 1 {
 		t.Fatalf("expected both listener and persistent binding: %v", listed)
 	}
 	req := protocol.ID("test_")
 	call := func() map[string]any {
-		return run("call", "wechat.publish", "--input", `{"id":"single-message"}`, "--request-id", req)
+		return run("call", wechat+".publish", "--input", `{"id":"single-message"}`, "--request-id", req)
 	}
 	if r := call(); r["request_id"] != req {
 		t.Fatal(r)

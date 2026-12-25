@@ -111,7 +111,7 @@ export class BrowserRuntime {
       assert(
         profile?.allowed_callers.some(
           (p: Data) =>
-            p.access_identity === context.access_identity && p.vmcp_id === context.vmcp_id,
+            p.access_identity === context.access_identity && p.instance_ref === context.instance_ref,
         ),
         'PROFILE_NOT_ALLOWED',
         'The requested profile is unavailable.',
@@ -253,12 +253,12 @@ export class BrowserRuntime {
     assert(
       typeof context?.access_identity === 'string' &&
         !!context.access_identity &&
-        typeof context?.vmcp_id === 'string' &&
-        !!context.vmcp_id,
+        typeof context?.instance_ref === 'string' &&
+        !!context.instance_ref,
       'RESOURCE_NOT_FOUND',
       'Trusted caller identity is required.',
     );
-    const owner = JSON.stringify([context.access_identity, context.vmcp_id]);
+    const owner = JSON.stringify([context.access_identity, context.instance_ref]);
     const cfg = this.cfg.limits,
       ms =
         action === 'create_session'

@@ -36,7 +36,7 @@ func newDeviceTest(t *testing.T) (*Host, string) {
 }
 
 func invokeDevice(h *Host, action string, input map[string]any) protocol.Frame {
-	return h.Invoke(context.Background(), protocol.Frame{App: "oic", Action: action, Input: input, CallID: protocol.ID("device-"), Context: protocol.Context{AccessIdentity: "oic-manager:paired:client:host", VMCPID: "host"}})
+	return h.Invoke(context.Background(), protocol.Frame{App: "oic", Action: action, Input: input, CallID: protocol.ID("device-"), Context: protocol.Context{AccessIdentity: "oic-manager:paired:client:host", InstanceRef: "host"}})
 }
 
 func mustDevice(t *testing.T, h *Host, action string, input map[string]any) map[string]any {
@@ -84,7 +84,7 @@ func packageZip(t *testing.T, files map[string][]byte) ([]byte, string) {
 func TestDeviceRemoteInstallRestartAndReceipt(t *testing.T) {
 	h, cfg := newDeviceTest(t)
 	app := fixtureDefinition(t)
-	app.Service = &protocol.ServiceDeclaration{Name: "sample", Actions: []string{"echo"}}
+	app.Exports = &protocol.AppExports{Name: "sample", Actions: []string{"echo"}}
 	app.App.Version = "1.0"
 	raw, e := yaml.Marshal(app)
 	if e != nil {
@@ -99,7 +99,7 @@ func TestDeviceRemoteInstallRestartAndReceipt(t *testing.T) {
 	if r := h.Invoke(context.Background(), f); r.Error == nil || r.Error.Code != "ACCESS_DENIED" {
 		t.Fatal("ordinary consumer reached management", r)
 	}
-	if len(registeredApps(h)["oic"].Actions) != 19 || !registeredApps(h)["oic"].Service.AutoPublish {
+	if len(registeredApps(h)["oic"].Actions) != 19 || registeredApps(h)["oic"].Exports == nil {
 		t.Fatal("missing management actions")
 	}
 	input := map[string]any{"source": source, "sha256": digest, "instance": map[string]any{"name": "instance-a", "config": map[string]any{"setting": "a"}}}
@@ -122,7 +122,7 @@ func TestDeviceRemoteInstallRestartAndReceipt(t *testing.T) {
 		t.Fatal(result)
 	}
 	registered := registeredApps(h)["instance-a"]
-	if registered.Package != "fixture" || registered.Service == nil || registered.Service.Name != "sample" || len(registered.Service.Actions) != 1 {
+	if registered.Package != "fixture" || registered.Exports == nil || registered.Exports.Name != "instance-a" || len(registered.Exports.Actions) != 1 {
 		t.Fatal(registered)
 	}
 	request := func() map[string]any {
@@ -277,13 +277,13 @@ func TestArtifactSecurity(t *testing.T) {
 	}
 	dir := t.TempDir()
 	f := fixtureDefinition(t)
-	f.Service = &protocol.ServiceDeclaration{Name: "bad", Actions: []string{"echo"}, AutoPublish: true}
+	f.Exports = &protocol.AppExports{Actions: []string{"unknown"}}
 	path := filepath.Join(dir, "app.yaml")
 	writeYAML(t, path, f)
 	if _, e := h.Load(path); e == nil {
-		t.Fatal("accepted false builtin")
+		t.Fatal("accepted unknown action")
 	}
-	f.Service = nil
+	f.Exports = nil
 	writeYAML(t, path, f)
 	plan := mustLocal(t, h, "plan_install", map[string]any{"source": path})
 	app := h.device.Plans[plan["plan_id"].(string)].Packages[0]

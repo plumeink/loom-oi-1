@@ -85,11 +85,17 @@ func (c *connection) activeRequest(ctx context.Context, f protocol.Frame) outcom
 		}
 	}
 	s.mu.Unlock()
-	if !active || (f.App != "oic" && sourceApp.App == "") || (f.App == "oic" && (len(cfg.AppConsumers["oic"].Services) == 0 || f.Type == "publish" || f.ParentCallID != "")) {
+	if !active {
 		return deny("inactive source App")
 	}
 	if err := s.checkDispatch(ctx, c); err != nil {
 		return outcome{err: err}
+	}
+	if f.Target == "registry" {
+		return c.deviceRegistryRequest(ctx, f)
+	}
+	if (f.App != "oic" && sourceApp.App == "") || (f.App == "oic" && (len(cfg.AppConsumers["oic"].Instances) == 0 || f.Type == "publish" || f.ParentCallID != "")) {
+		return deny("inactive source App")
 	}
 	if f.ParentCallID != "" && (parent == nil || parent.conn != c || parent.source.App != f.App) {
 		return deny("invalid parent call")
@@ -141,7 +147,7 @@ func (c *connection) activeRequest(ctx context.Context, f protocol.Frame) outcom
 			if !dir.tools[f.Action] {
 				return outcome{err: protocol.Err("TOOL_NOT_IN_DIRECTORY", "tool is absent from the delegated directory")}
 			}
-			if binding, ok := dir.bindings[f.Action]; ok {
+			if binding, ok := dir.bindings[f.Action]; ok && !binding.forward(f.Input) {
 				return dir.invoke(child, s, up, token, binding, f)
 			}
 		}
@@ -153,17 +159,17 @@ func (c *connection) activeRequest(ctx context.Context, f protocol.Frame) outcom
 		e := wire.Envelope{V: 1, Realm: s.cfg.Core.Realm, From: s.cfg.Core.Endpoint, To: up.peer, Kind: "command", Type: "oi.delegate", SchemaVersion: 1, MessageID: protocol.ID("msg_"), RequestID: id, CreatedAt: time.Now().UTC(), Deadline: &up.deadline, Payload: body}
 		_, result := s.sendSDK(child, e)
 		return result
-	case "service":
+	case "instance":
 		consumer := cfg.AppConsumers[f.App]
-		bearer := consumer.token(f.Service)
-		if bearer == "" || !slices.Contains(consumer.Services, f.Service) {
-			return deny("App cannot consume that Service")
+		bearer := consumer.token(f.InstanceRef)
+		if bearer == "" || !slices.Contains(consumer.Instances, f.InstanceRef) {
+			return deny("App cannot consume that instance")
 		}
 		if s.native != nil && f.App == "oic" {
 			return c.activeCall(ctx, f, consumer, bearer)
 		}
-		_, result := s.invoke(ctx, f.Service, f.Action, f.Input, bearer, true, "", f.ExpectedSource, nil, storage.Digest(c.channel, f.App, f.ParentCallID, f.ChildID), f.ExpectedRevision)
-		if result.err == nil && slices.Contains(consumer.LocalActions, f.Service+"/"+f.Action) {
+		_, result := s.invoke(ctx, f.InstanceRef, f.Action, f.Input, bearer, true, "", f.ExpectedSource, storage.Digest(c.channel, f.App, f.ParentCallID, f.ChildID), f.ExpectedRevision)
+		if result.err == nil && slices.Contains(consumer.LocalActions, f.InstanceRef+"/"+f.Action) {
 			result.route = c.localRoute(f, bearer)
 		}
 		return result

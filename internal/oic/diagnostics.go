@@ -27,7 +27,7 @@ func ValidateManifest(config, path string) (map[string]any, error) {
 	if e != nil {
 		return nil, e
 	}
-	return map[string]any{"app": spec.definition.App.Code, "actions": len(spec.definition.Actions), "events": len(spec.definition.Events), "service": spec.definition.Service, "runtime_count": len(spec.runtimes), "valid": true}, nil
+	return map[string]any{"app": spec.definition.App.Code, "actions": len(spec.definition.Actions), "events": len(spec.definition.Events), "instance_ref": spec.definition.Exports, "runtime_count": len(spec.runtimes), "valid": true}, nil
 }
 
 // Reload only developer-loaded manifests. Keep the current worker and its
@@ -77,7 +77,7 @@ func (h *Host) localTest(ctx context.Context, ref string, in map[string]any) (ma
 			if selected.App != "" {
 				return nil, errors.New("ambiguous reference, use instance/action")
 			}
-			selected = protocol.Frame{Type: "invoke", App: app.App, Action: action.Name, CallID: protocol.ID("local_"), Input: in, Context: protocol.Context{AccessIdentity: "local", VMCPID: "local", ActionRevision: action.Revision}}
+			selected = protocol.Frame{Type: "invoke", App: app.App, Action: action.Name, CallID: protocol.ID("local_"), Input: in, Context: protocol.Context{AccessIdentity: "local", InstanceRef: "local", ActionRevision: action.Revision}}
 		}
 	}
 	if selected.App == "" {

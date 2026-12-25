@@ -19,7 +19,7 @@ func writeWorkerFrame(t *testing.T, conn *websocket.Conn, frame protocol.Frame) 
 }
 
 func subscribeItem(worker, cursor string) protocol.Frame {
-	return protocol.Frame{Type: "subscribe", CallID: "listen", ChildID: "listen", App: "rules", WorkerID: worker, Service: "feed", Event: "item", Cursor: cursor}
+	return protocol.Frame{Type: "subscribe", CallID: "listen", ChildID: "listen", App: "rules", WorkerID: worker, InstanceRef: testRef("linux-151", "source"), Event: "item", Cursor: cursor}
 }
 
 func publishItem(t *testing.T, conn *websocket.Conn, id string) {
@@ -50,9 +50,9 @@ func TestUnconfirmedWorkerDeliveryMovesToNewOwnerAfterRotation(t *testing.T) {
 	realm := protocol.ID("delivery_")
 	setup := func(c *Config) {
 		c.Core = &CoreConfig{Realm: realm, Endpoint: "ois", RedisURLEnv: "DELIVERY_REDIS", DatabaseEnv: "DELIVERY_DB"}
-		c.Services = map[string]Service{"feed": {Events: []ServiceEvent{{Name: "item", Source: EventSource{"linux-151", "source", "item"}}}, Access: Access{CredentialEnv: "OIS_TEST_CONSUMER"}}}
+		c.InstanceGrants = []InstanceGrant{testGrant("linux-151", "source")}
 		ch := c.Channels["windows-local"]
-		ch.AppConsumers = map[string]AppConsumer{"rules": {CredentialEnv: "OIS_TEST_CONSUMER", Services: []string{"feed"}}}
+		ch.AppConsumers = map[string]AppConsumer{"rules": {CredentialEnv: "OIS_TEST_CONSUMER", Instances: []string{testRef("linux-151", "source")}}}
 		c.Channels["windows-local"] = ch
 	}
 	a, b := testFixture(t, setup), testFixture(t, setup)
@@ -166,7 +166,7 @@ func TestReplayMultiplePagesAndLiveBoundary(t *testing.T) {
 func TestSubscriptionCursorAndQuotaIsolation(t *testing.T) {
 	f := workerSubscriptionFixture(t)
 	apps := []protocol.AppInfo{{App: "rules", Ready: true, WorkerIDs: []string{"worker"}}}
-	left := f.connectWithApps("linux-151", apps)
+	left := f.connectWithApps("linux-151", append(apps, itemPublisher()))
 	right := f.connectWithApps("windows-local", apps)
 	f.s.mu.Lock()
 	next := cloneState(f.s.state)

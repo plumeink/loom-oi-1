@@ -48,15 +48,17 @@ func TestContainerBridgeForHostOnlyLoopbackPort(t *testing.T) {
 
 func TestConsumerPairingDiscoveryApprovalAndExecution(t *testing.T) {
 	f := testFixture(t, func(c *Config) {
-		c.Services = map[string]Service{"public": {Actions: []ServiceAction{}}, "private-other": {Actions: []ServiceAction{}, Access: Access{CredentialEnv: "OIS_TEST_CONSUMER"}}}
 	})
+	ch := f.connect("linux-151")
+	defer ch.Close()
+	f.connect("windows-local")
 	manifest := f.must("GET", "/.well-known/loom-oi", "", nil, 200).data
 	if manifest["product"] != "loom-oi" || manifest["protocol"] != "loom-oi-connect.v1" || manifest["instance_id"] == "" {
 		t.Fatal(manifest)
 	}
-	path := "/api/v1/consumer/services"
+	path := "/api/v1/consumer/instances"
 	unauth := f.must("GET", path, "", nil, 200)
-	if unauth.data["requires_pairing"] != true || strings.Contains(unauth.raw, "private-other") || !strings.Contains(unauth.raw, "public") {
+	if unauth.data["requires_pairing"] != true || strings.Contains(unauth.raw, "private-other") {
 		t.Fatal(unauth.raw)
 	}
 	p := f.must("POST", "/api/v1/consumer/pairings", "", map[string]any{}, 201).data
@@ -66,10 +68,10 @@ func TestConsumerPairingDiscoveryApprovalAndExecution(t *testing.T) {
 	if got := f.must("GET", verify, "", nil, 200); !strings.Contains(got.header.Get("Content-Type"), "text/html") || strings.Contains(got.raw, p["device_code"].(string)) || strings.Contains(got.raw, p["user_code"].(string)) {
 		t.Fatal("bad verification form")
 	}
-	f.must("GET", verify+"/services", "", nil, 401)
+	f.must("GET", verify+"/instances", "", nil, 401)
 	f.must("POST", tokenPath, "", exchange, 202)
 	f.must("POST", tokenPath, "", map[string]any{"device_code": "wrong"}, 401)
-	approval := map[string]any{"user_code": "wrong", "services": []string{"workbench"}}
+	approval := map[string]any{"user_code": "wrong", "instances": []string{testRef("linux-151", "bash")}}
 	f.must("POST", verify+"/approve", "secret-admin", approval, 400)
 	approval["user_code"] = p["user_code"]
 	otherOrigin := f.request("POST", verify+"/approve", "secret-admin", approval, map[string]string{"Origin": "https://not-oi.example"})
@@ -84,32 +86,26 @@ func TestConsumerPairingDiscoveryApprovalAndExecution(t *testing.T) {
 		t.Fatal("exchange retry issued a second grant")
 	}
 	granted := f.must("GET", path, bearer, nil, 200)
-	if granted.data["requires_pairing"] != false || len(granted.data["services"].([]any)) != 2 || !strings.Contains(granted.raw, "public") || strings.Contains(granted.raw, "private-other") || !strings.Contains(granted.raw, "inputSchema") || strings.Contains(granted.raw, "OIS_TEST_") {
+	if granted.data["requires_pairing"] != false || len(granted.data["instances"].([]any)) != 1 || strings.Contains(granted.raw, "private-other") || !strings.Contains(granted.raw, "inputSchema") || strings.Contains(granted.raw, "OIS_TEST_") {
 		t.Fatal(granted.raw)
 	}
-	f.must("GET", "/api/v1/services", bearer, nil, 403)
-	_, publicIdentity, accessErr := f.s.accessedServiceLocked("public", bearer, false, false)
-	if publicIdentity != "anonymous:public" || accessErr != nil {
-		t.Fatal("paired public invocation lost anonymous identity", publicIdentity, accessErr)
-	}
-	init := f.request("POST", "/mcp/workbench", bearer, rpc(1, "initialize", map[string]any{"protocolVersion": protocol.MCPVersion, "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "consumer", "version": "1"}}), map[string]string{"Accept": "application/json, text/event-stream"})
+	f.must("GET", "/api/v1/instances", bearer, nil, 403)
+	init := f.request("POST", "/mcp", bearer, rpc(1, "initialize", map[string]any{"protocolVersion": protocol.MCPVersion, "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "consumer", "version": "1"}}), map[string]string{"Accept": "application/json, text/event-stream"})
 	if init.status != 200 || init.header.Get("Mcp-Session-Id") == "" {
 		t.Fatal(init.raw)
 	}
-	req := map[string]any{"service": "private-other", "action": "none", "arguments": map[string]any{}}
+	req := map[string]any{"instance_ref": testRef("windows-local", "powershell"), "action": "none", "arguments": map[string]any{}}
 	f.must("POST", "/api/v1/exec", bearer, req, 403)
-	req["service"] = "workbench"
-	req["action"] = "linux_exec_command"
+	req["instance_ref"] = testRef("linux-151", "bash")
+	req["action"] = "exec_command"
 	req["expected_source"] = Source{Channel: "other", App: "shell", Action: "exec_command"}
 	if r := f.must("POST", "/api/v1/exec", bearer, req, 409); r.data["call_id"] != nil {
 		t.Fatal(r.raw)
 	}
-	delete(req, "expected_source")
+	req["expected_source"] = Source{Channel: "linux-151", App: "bash", Action: "exec_command"}
 	if r := f.request("POST", "/api/v1/exec", bearer, req, map[string]string{"Loom-Expected-Instance": "old"}); r.status != 409 {
 		t.Fatal(r.raw)
 	}
-	ch := f.connect("linux-151")
-	defer ch.Close()
 	done := make(chan reply, 1)
 	go func() { done <- f.request("POST", "/api/v1/exec", bearer, req, nil) }()
 	frame := readTestFrame(t, ch)
@@ -132,32 +128,31 @@ func TestConsumerPairingDiscoveryApprovalAndExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Close()
-	if next.state.InstanceID != manifest["instance_id"] || !next.state.ConsumerGrants[secretDigest(bearer)].permits("workbench", Access{CredentialEnv: "OIS_TEST_CONSUMER"}) {
+	if next.state.InstanceID != manifest["instance_id"] || !next.state.ConsumerGrants[secretDigest(bearer)].permits(testRef("linux-151", "bash"), Access{CredentialEnv: pairedOnly}) {
 		t.Fatal("lost identity/grant at restart")
 	}
 	f.must("DELETE", "/api/v1/consumer/grants/"+g["grant_id"].(string), "secret-admin", nil, 204)
 	f.must("GET", path, bearer, nil, 401)
-	f.must("POST", "/api/v1/exec", bearer, map[string]any{"service": "public", "action": "none", "arguments": map[string]any{}}, 401)
+	f.must("POST", "/api/v1/exec", bearer, map[string]any{"instance_ref": testRef("linux-151", "bash"), "action": "none", "arguments": map[string]any{}}, 401)
 	f.must("POST", tokenPath, "", exchange, 410)
 }
 
 func TestConsumerPairingExpiryLocalApprovalAndCatalogReadiness(t *testing.T) {
 	f := testFixture(t, func(c *Config) {
 		c.Admin.TokenEnv = ""
-		c.Services = map[string]Service{"offline": {Actions: []ServiceAction{{Name: "read", Source: Source{Channel: "windows-local", App: "unknown", Action: "read"}}}}}
 	})
-	r := f.must("GET", "/api/v1/consumer/services", "", nil, 200)
-	if !strings.Contains(r.raw, `"ready":false`) || !strings.Contains(r.raw, `"actions":[]`) {
+	r := f.must("GET", "/api/v1/consumer/instances", "", nil, 200)
+	if len(r.data["instances"].([]any)) != 0 {
 		t.Fatal(r.raw)
 	}
 	p := f.must("POST", "/api/v1/consumer/pairings", "", nil, 201).data
 	page := p["verification_path"].(string)
-	f.must("GET", page+"/services", "", nil, 401)
+	f.must("GET", page+"/instances", "", nil, 401)
 	key, err := os.ReadFile(f.s.cfg.Server.DataFile + ".pairing-key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.must("GET", page+"/services", strings.TrimSpace(string(key)), nil, 200)
+	f.must("GET", page+"/instances", strings.TrimSpace(string(key)), nil, 200)
 	// A remote HTTP peer cannot redeem a device code, including one spoofing a proxy header.
 	req := httptest.NewRequest("POST", "http://ois.example/api/v1/consumer/pairings", nil)
 	req.Header.Set("X-Forwarded-Proto", "https")
@@ -201,5 +196,38 @@ func TestConsumerPairingExpiryLocalApprovalAndCatalogReadiness(t *testing.T) {
 	defer again.Close()
 	if restored.state.InstanceID == "" || restored.state.InstanceID != again.state.InstanceID {
 		t.Fatal("instance id not stable")
+	}
+}
+
+func TestConsumerHostLabelsOnlyOnProtectedActions(t *testing.T) {
+	f := testFixture(t, func(c *Config) {
+	})
+	f.connect("linux-151")
+	f.connect("windows-local")
+	path := "/api/v1/consumer/instances"
+	anonymous := f.must("GET", path, "", nil, 200)
+	if strings.Contains(anonymous.raw, "host_name") || strings.Contains(anonymous.raw, "host_os") {
+		t.Fatal("anonymous discovery included device display metadata")
+	}
+	discovery := f.must("GET", path, "secret-consumer", nil, 200)
+	count := 0
+	for _, item := range discovery.data["instances"].([]any) {
+		service := item.(map[string]any)
+		for _, member := range service["actions"].([]any) {
+			action := member.(map[string]any)
+			if service["id"] == "public" {
+				if action["host_name"] != nil || action["host_os"] != nil {
+					t.Fatal("public action exposed private host fields")
+				}
+				continue
+			}
+			if action["host_name"] != action["host"] || action["host_os"] == nil {
+				t.Fatal("wrong action label", action["name"])
+			}
+			count++
+		}
+	}
+	if count != 4 {
+		t.Fatal("expected labels for four authorized actions", count)
 	}
 }

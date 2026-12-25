@@ -1,6 +1,14 @@
-# Service 与 File Store 首版目标
+# App 实例自动发布与授权
 
-2026-11-23 设计封板。实现基线为 beta `e40e35b7`。以下内容约定下一版要交付的能力，研发与真实桌面验收待执行。[目标与验收](../../../spec/goals/service.md)
+**已确认目标，待实现。** 使用者安装并启动应用后，宿主登记真实可用成员。OIS 自动发布策略允许的 Action 和 Event，不再要求创建或配置 Service。权限直接限定主体、实例、成员和资源范围。HTTP、MCP、原生调用及订阅按同一份授权目录工作。OI 可以完全独立运行。
+
+- 仅需共同使用多个能力时，消费端选择实例。需要跨应用执行新逻辑时，由实际 App 或 Code Mode 提供操作。
+- 工作区的项目绑定由 Workspace App 维护。RA 可按应用或设备组织选择，在 Run 内动态生成 Env。应用分组、设备分组和 Env 不产生发布或授权对象。
+- 按[实例契约](../../../spec/reference/service.md#instance-publication)核对权限和切换，按[独立验收](../../../spec/goals/service.md#instance-acceptance)验证。下文仅保留 File Store 首版及历史部署的设计依据。
+
+## 旧版 Service 与 File Store 目标
+
+2026-11-23 设计封板。实现基线为 beta `e40e35b7`。以下内容为当时的交付范围。[目标与验收](../../../spec/goals/service.md)
 
 ## 能力如何发布
 

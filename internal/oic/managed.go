@@ -69,7 +69,7 @@ func (h *Host) restoreWorkspaces() {
 
 func (h *Host) callManager(ctx context.Context, m *workspace.App, f protocol.Frame) protocol.Frame {
 	caller, ok := strings.CutPrefix(f.Context.AccessIdentity, "workspace-manager:")
-	if !ok || !isWorkspaceCaller(caller, f.Context.VMCPID) {
+	if !ok || !isWorkspaceCaller(caller, f.Context.InstanceRef) {
 		return workerError(f.CallID, "ACCESS_DENIED", "separate workspace management grant required")
 	}
 	h.lifecycle.Lock()

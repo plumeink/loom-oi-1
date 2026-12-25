@@ -61,7 +61,7 @@ func TestContentFormatFollowsDispatchedAction(t *testing.T) {
 	mcp := func() <-chan reply {
 		ch := make(chan reply, 1)
 		go func() {
-			ch <- f.mcpRequest(session, rpc(3, "tools/call", map[string]any{"name": "linux_exec_command", "arguments": map[string]any{}}))
+			ch <- f.mcpRequest(session, rpc(3, "tools/call", map[string]any{"name": f.mcpTool(session, "exec_command"), "arguments": map[string]any{}}))
 		}()
 		return ch
 	}
@@ -96,7 +96,7 @@ func TestLegacyConnectionDisablesOnlyImageAction(t *testing.T) {
 		t.Fatal(got)
 	}
 	image := awaitReply(t, f.asyncExec("linux_exec_command", map[string]any{}))
-	if image.status != 503 || image.errorCode() != "APP_UNAVAILABLE" {
+	if image.status != 404 || image.errorCode() != "NOT_FOUND" {
 		t.Fatal(image.raw)
 	}
 	plain := f.asyncExec("linux_write_stdin", map[string]any{})
@@ -124,7 +124,7 @@ func TestMCPExpandedResultOverBudgetLeavesChannelUsable(t *testing.T) {
 	session := f.initialize()
 	done := make(chan reply, 1)
 	go func() {
-		done <- f.mcpRequest(session, rpc(4, "tools/call", map[string]any{"name": "linux_exec_command"}))
+		done <- f.mcpRequest(session, rpc(4, "tools/call", map[string]any{"name": f.mcpTool(session, "exec_command")}))
 	}()
 	request := readTestFrame(t, ws)
 	// Legacy JSON appears as both serialized text and structured content.

@@ -40,21 +40,21 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 		fail(503, "UNAVAILABLE", "events require Core")
 		return
 	}
-	service, event := r.URL.Query().Get("service"), r.URL.Query().Get("event")
-	if !validID(service) || !validID(event) {
-		fail(400, "INVALID_REQUEST", "service and event are required")
+	instance, event := r.URL.Query().Get("instance_ref"), r.URL.Query().Get("event")
+	if !validID(instance) || !validID(event) {
+		fail(400, "INVALID_REQUEST", "instance_ref and event are required")
 		return
 	}
 	bearer := token(r)
 	s.mu.RLock()
-	src, ok := s.eventSourceLocked(service, event, bearer, r.TLS != nil)
+	src, ok := s.eventSourceLocked(instance, event, bearer, r.TLS != nil)
 	origin := s.originLocked(src)
 	s.mu.RUnlock()
 	if !ok {
 		fail(403, "FORBIDDEN", "event is not available")
 		return
 	}
-	binding := storage.Digest("events", origin, service, event, bearer)
+	binding := storage.Digest("events", origin, instance, event, bearer)
 	store := s.native.store
 	ctx := r.Context()
 	var seq int64
@@ -87,7 +87,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 	for ctx.Err() == nil {
 		s.mu.Lock()
 		err := s.refreshSharedLocked(ctx)
-		current, authorized := s.eventSourceLocked(service, event, bearer, r.TLS != nil)
+		current, authorized := s.eventSourceLocked(instance, event, bearer, r.TLS != nil)
 		valid := err == nil && authorized && s.originLocked(current) == origin && !s.closed
 		s.mu.Unlock()
 		if !valid {
@@ -122,7 +122,7 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 			pause(ctx, 250*time.Millisecond)
 			continue
 		}
-		body, err := json.Marshal(map[string]any{"event_id": id, "service": service, "event": event, "payload": json.RawMessage(data)})
+		body, err := json.Marshal(map[string]any{"event_id": id, "instance_ref": instance, "event": event, "payload": json.RawMessage(data)})
 		if err != nil {
 			return
 		}

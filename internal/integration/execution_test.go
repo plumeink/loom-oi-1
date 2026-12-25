@@ -57,12 +57,8 @@ func runExecutionTopology(t *testing.T, remote, replicas bool, commands map[stri
 	if surface == "sandbox-vision" {
 		keys = []string{"w", "a", "s", "d", "q"}
 	}
-	actions := func(app, ch string, names []string) executionObject {
-		members := []executionObject{}
-		for _, name := range names {
-			members = append(members, executionObject{"name": name, "source": protocol.Source{Channel: ch, App: app, Action: name}})
-		}
-		return executionObject{"access": executionObject{"credential_env": "OI_EXEC_APP"}, "actions": members}
+	grant := func(app, ch string, names []string) executionObject {
+		return executionObject{"app": app, "channel": ch, "access": executionObject{"credential_env": "OI_EXEC_APP"}, "actions": names}
 	}
 	programs := []string{"save_program", "publish_program", "start_program", "update_program", "stop_program", "get_program_state"}
 	channels := executionObject{"origin": executionObject{"expected_host_id": "origin", "credential_env": "OI_EXEC_ORIGIN"}}
@@ -73,24 +69,27 @@ func runExecutionTopology(t *testing.T, remote, replicas bool, commands map[stri
 		channels[device] = executionObject{"expected_host_id": device, "credential_env": "OI_EXEC_TARGET"}
 		hosts = map[string][]string{"origin": {"code-mode"}, device: {"computer-use"}}
 	}
+	controller, receiver := localRef("origin", "code-mode"), localRef(device, "computer-use")
 	cfg := executionObject{"version": 1, "server": executionObject{"listen": "127.0.0.1:0", "request_timeout_ms": 7000},
-		"channels": channels, "services": executionObject{"programs": actions("code-mode", "origin", programs), "device": actions("computer-use", device, targets)},
-		"execution_policies": executionObject{"programs": executionObject{
+		"channels": channels, "instance_grants": []executionObject{grant("code-mode", "origin", programs), grant("computer-use", device, targets)},
+		"execution_policies": executionObject{controller: executionObject{
 			"release_actions":     []string{"stop_input", "get_input_state"},
 			"observation_actions": []string{"capture_surface"}, "max_observations": 240,
-			"service": "device", "start": "start_program", "update": "update_program", "stop": "stop_program", "status": "get_program_state",
+			"instance_ref": receiver, "start": "start_program", "update": "update_program", "stop": "stop_program", "status": "get_program_state",
 			"surface_id": surface, "actions": targets, "keys": keys, "max_steps": 100, "max_duration_ms": 100, "ttl_ms": 15000, "allow_remote": remote,
 		}},
 	}
 	if surface == "sandbox-desktop" {
-		policy := cfg["execution_policies"].(executionObject)["programs"].(executionObject)
+		policy := cfg["execution_policies"].(executionObject)[controller].(executionObject)
 		policy["max_move"] = 8
 		policy["buttons"] = []string{"left"}
 	}
 	if fixture {
 		channels["origin"].(executionObject)["app_consumers"] = executionObject{
-			"code-mode": executionObject{"credential_env": "OI_EXEC_APP", "services": []string{"metadata"}, "local_actions": []string{"metadata/inspect"}}}
-		cfg["services"].(executionObject)["metadata"] = actions("computer-use", device, []string{"inspect"})
+			"code-mode": executionObject{"credential_env": "OI_EXEC_APP", "instances": []string{receiver}, "local_actions": []string{receiver + "/inspect"}}}
+		delete(cfg, "execution_policies")
+		cfg["instance_grants"].([]executionObject)[1] = grant("computer-use", device, []string{"inspect"})
+		commands["code-mode"] = append([]string{commands["code-mode"][0], "-test.run=^TestRouteWorker$", "--", device}, "route-worker", "code-mode")
 	}
 	if replicas {
 		t.Setenv("TRIAL_REDIS", "redis://"+miniredis.RunT(t).Addr())
@@ -116,7 +115,7 @@ func runExecutionTopology(t *testing.T, remote, replicas bool, commands map[stri
 	}
 	deps := executionObject{}
 	for _, name := range targets {
-		deps[name] = executionObject{"service": "device", "action": name, "expected_source": protocol.Source{Channel: device, App: "computer-use", Action: name}}
+		deps[name] = executionObject{"instance_ref": receiver, "action": name, "expected_source": protocol.Source{Channel: device, App: "computer-use", Action: name}}
 	}
 	for channel, apps := range hosts {
 		appConfig := executionObject{
@@ -257,8 +256,9 @@ func executionHTTP(t *testing.T, srv *httptest.Server, method, path, token strin
 }
 func programAction(t *testing.T, srv *httptest.Server, action string, args executionObject, status int) executionObject {
 	t.Helper()
-	res := executionHTTP(t, srv, "POST", "/api/v1/exec", "device-secret", executionObject{
-		"service": "programs", "action": action, "arguments": args}, status)
+	d := deviceTrial{server: srv, t: t}
+	row := d.instance("device-secret", "origin", "code-mode")
+	res := executionHTTP(t, srv, "POST", "/api/v1/exec", "device-secret", boundInput(row, action, args), status)
 	result, _ := res["result"].(executionObject)
 	return result
 }
@@ -357,7 +357,8 @@ func TestRouteWorker(t *testing.T) {
 				out.Encode(protocol.ResultFrame(frame.CallID, executionObject{"local": strings.HasPrefix(frame.CallID, "local_"), "identity": frame.Context.AccessIdentity, "idempotency_key": frame.Context.IdempotencyKey}))
 			} else {
 				parent = frame.CallID
-				out.Encode(protocol.Frame{Type: "request", Target: "service", Service: "metadata", Action: "inspect", CallID: "stable-operation", Input: executionObject{}})
+				channel := os.Args[len(os.Args)-3]
+				out.Encode(protocol.Frame{Type: "request", Target: "instance", InstanceRef: localRef(channel, "computer-use"), ExpectedSource: &protocol.Source{Channel: channel, App: "computer-use", Action: "inspect"}, Action: "inspect", CallID: "stable-operation", Input: executionObject{}})
 			}
 		case "result", "error":
 			if frame.ExecutionRoute != nil {
@@ -371,7 +372,7 @@ func TestRouteWorker(t *testing.T) {
 	}
 }
 
-func TestOrdinaryServiceLocalRouting(t *testing.T) {
+func TestOrdinaryInstanceLocalRouting(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -487,6 +488,9 @@ func TestExecutionWorkersControllerExit(t *testing.T) {
 				}
 				time.Sleep(30 * time.Millisecond)
 			}
+			// The controller no longer has a live directory entry. The
+			// caller's receipt must remain private even after withdrawal.
+			executionHTTP(t, srv, "GET", "/api/v1/executions/demo", "another-caller", nil, 404)
 			if err := host.Unload("code-mode"); err != nil {
 				t.Fatal(err)
 			}

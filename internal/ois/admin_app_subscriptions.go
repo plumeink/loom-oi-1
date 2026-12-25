@@ -16,7 +16,7 @@ import (
 func (s *Server) appSubscriptionViewLocked(id string, sub appSubscription, admin bool) map[string]any {
 	_, principal, granted := s.subscriberLocked(sub)
 	sourceMatches := false
-	for _, event := range s.state.Services[sub.Service].Events {
+	for _, event := range s.state.Bindings[sub.InstanceRef].Events {
 		if event.Name == sub.Event && event.Source == sub.Source {
 			sourceMatches = true
 			break
@@ -27,7 +27,7 @@ func (s *Server) appSubscriptionViewLocked(id string, sub appSubscription, admin
 	worker := online && s.workerRegisteredLocked(sub.Channel, sub.App, sub.Worker)
 	row := map[string]any{
 		"id": id, "channel": sub.Channel, "app": sub.App, "worker": sub.Worker,
-		"service": sub.Service, "event": sub.Event, "created_at": nil,
+		"instance_ref": sub.InstanceRef, "event": sub.Event, "created_at": nil,
 		"source_matches": sourceMatches, "principal_matches": principal != "" && principal == sub.Principal,
 		"channel_online": online, "worker_registered": worker, "active": worker && granted && sourceMatches,
 	}
@@ -103,7 +103,7 @@ func (s *Server) adminAppSubscriptions(w http.ResponseWriter, r *http.Request, p
 
 // Select only the most recent publication for each runtime subscription on
 // this page. Its revision is the target worker. Query Core after releasing
-// the event rows so a single-connection store can service both reads.
+// the event rows so a single-connection store can instance both reads.
 func (s *Server) addLastAppDeliveries(ctx context.Context, items []map[string]any) error {
 	if s.native == nil || len(items) == 0 {
 		return nil

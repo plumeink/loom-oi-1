@@ -140,13 +140,13 @@ def execute(config, frame):
     ctx = frame["context"]
     action = frame["handler"]
     identity = ctx["access_identity"]
-    service = ctx["vmcp_id"]
-    grants = [g for g in config["allowed_callers"] if identity == g["identity"] and service == g["service"]]
+    instance_ref = ctx["instance_ref"]
+    grants = [g for g in config["allowed_callers"] if identity == g["identity"] and instance_ref == g["instance_ref"]]
     demand(len(grants) == 1 and action in ACTIONS and action in grants[0]["actions"], "ACCESS_DENIED")
     root = Path(config["vault"]).resolve(strict=True)
     db = Path(config["receipts"]).resolve()
     demand(root.is_dir() and not db.is_relative_to(root))
-    key = digest(json.dumps([str(root), identity, service, ctx.get("idempotency_key") or frame["call_id"]]).encode())
+    key = digest(json.dumps([str(root), identity, instance_ref, ctx.get("idempotency_key") or frame["call_id"]]).encode())
     args = frame["input"]
     sig = digest(json.dumps([action, args], sort_keys=True).encode())
     with closing(sqlite3.connect(db, timeout=4, isolation_level=None)) as c:

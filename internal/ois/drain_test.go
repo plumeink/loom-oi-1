@@ -59,7 +59,7 @@ func TestDrainPersistsNativeOutcomeEvenOnDeadline(t *testing.T) {
 			deadline := time.Now().UTC().Add(10 * time.Second)
 			cmd := wire.Envelope{V: 1, Realm: "drain", From: "sender", To: "ois", Kind: "command", Type: "oi.invoke", SchemaVersion: 1,
 				MessageID: "first", RequestID: "read", CreatedAt: time.Now().UTC(), Deadline: &deadline, RoutingKey: "channel:windows-local",
-				Payload: json.RawMessage(`{"service":"workbench","action":"windows_exec_command","arguments":{"cmd":"slow"},"expected_source":{"channel":"windows-local","app":"powershell","action":"exec_command"}}`)}
+				Payload: json.RawMessage(`{"instance_ref":"` + testRef("windows-local", "powershell") + `","action":"exec_command","arguments":{"cmd":"slow"},"expected_source":{"channel":"windows-local","app":"powershell","action":"exec_command"}}`)}
 			principal := secretDigest("secret-consumer")
 			accept := func(command wire.Envelope) {
 				t.Helper()

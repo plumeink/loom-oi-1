@@ -33,13 +33,13 @@ var pairingPage []byte
 type consumerGrant struct {
 	Subjects          map[string]subjectGrant `json:"subjects,omitempty"`
 	ID                string                  `json:"id"`
-	Services          map[string]Access       `json:"services"`
+	Instances         map[string]Access       `json:"instances"`
 	Workspaces        bool                    `json:"workspaces,omitempty"`
 	WorkspaceManagers map[string]bool         `json:"workspace_managers,omitempty"`
 }
 
 func (g consumerGrant) permits(id string, access Access) bool {
-	old, ok := g.Services[id]
+	old, ok := g.Instances[id]
 	return ok && old == access && (access.CredentialEnv == "" || access.CredentialEnv == pairedOnly || os.Getenv(access.CredentialEnv) != "")
 }
 
@@ -68,19 +68,19 @@ func (s *Server) registerConsumerRoutes() {
 		}
 		writeJSON(w, 200, info)
 	})
-	s.mux.HandleFunc("GET /api/v1/consumer/services", s.consumerServices)
-	s.mux.HandleFunc("/api/v1/dav/{service}/{mapping}/{path...}", s.webDAV)
+	s.mux.HandleFunc("GET /api/v1/consumer/instances", s.consumerInstances)
+	s.mux.HandleFunc("/api/v1/dav/{instance_ref}/{mapping}/{path...}", s.webDAV)
 	s.mux.HandleFunc("POST /api/v1/consumer/pairings", s.startPairing)
 	s.mux.HandleFunc("POST /api/v1/consumer/pairings/{id}/token", s.exchangePairing)
 	s.mux.HandleFunc("GET /pair/{id}", s.pairingForm)
-	s.mux.HandleFunc("GET /pair/{id}/services", s.pairingScopes)
+	s.mux.HandleFunc("GET /pair/{id}/instances", s.pairingScopes)
 	s.mux.HandleFunc("POST /pair/{id}/approve", s.approvePairing)
 	s.mux.HandleFunc("POST /pair/{id}/reject", s.rejectPairing)
 	s.mux.HandleFunc("GET /api/v1/consumer/grants", s.manageGrants)
 	s.mux.HandleFunc("DELETE /api/v1/consumer/grants/{grant}", s.manageGrants)
 }
 
-func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
+func (s *Server) consumerInstances(w http.ResponseWriter, r *http.Request) {
 	limit, cursor, err := catalogPageRequest(r)
 	if err != nil {
 		writeError(w, 400, "", err)
@@ -94,37 +94,37 @@ func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
 	if (workspaceAccess || managementAccess) && s.workspaceDirty {
 		if err := s.reconcileWorkspacesLocked(); err != nil {
 			s.mu.Unlock()
-			writeError(w, 500, "", protocol.Err("INTERNAL_ERROR", "cannot persist managed workspace services"))
+			writeError(w, 500, "", protocol.Err("INTERNAL_ERROR", "cannot persist managed workspace instances"))
 			return
 		}
 	}
-	services := []map[string]any{}
+	instances := []map[string]any{}
 	workspacePairing := !workspaceAccess && (s.cfg.Workspaces.CredentialEnv != "" || s.hasWorkspaceAppsLocked())
-	requiresPairing := !paired && !workspaceAccess && (len(s.state.Services) == 0 || workspacePairing)
+	requiresPairing := !paired && !workspaceAccess && (len(s.state.Bindings) == 0 || workspacePairing)
 	acceptedBearer := paired || bearer == "" || workspaceAccess || managementAccess
 	if cfg := s.cfg.DeviceInvites; cfg != nil && matchesEnv(bearer, cfg.ConsumerEnv) {
 		// Discovery also works while the first device is still connecting.
 		acceptedBearer = true
 	}
-	for _, id := range keys(s.state.Services) {
-		svc, _, authErr := s.accessedServiceLocked(id, bearer, r.TLS != nil, false)
+	for _, id := range keys(s.state.Bindings) {
+		svc, _, authErr := s.authorizedBindingLocked(id, bearer, r.TLS != nil, false)
 		if authErr != nil {
 			if !paired && authErr.Code == "UNAUTHENTICATED" {
 				requiresPairing = true
 			}
 			continue
 		}
-		pub, isProjectService := s.state.WorkspacePublications[id]
+		pub, isProjectBinding := s.state.WorkspacePublications[id]
 		if pub.Withdrawn {
 			continue
 		}
-		if !isProjectService && s.state.WorkspaceHosts[id] != "" && len(s.workspaces[id]) == 0 {
+		if !isProjectBinding && s.state.WorkspaceHosts[id] != "" && len(s.workspaces[id]) == 0 {
 			continue
 		}
 		if svc.Access.CredentialEnv != "" {
 			acceptedBearer = true
 		}
-		if isProjectService && !s.workspaceManagers[id] && len(s.workspaces[id]) == 0 {
+		if isProjectBinding && !s.workspaceManagers[id] && len(s.workspaces[id]) == 0 {
 			// A live manager omitting a project has withdrawn its execution
 			// endpoint. Offline hosts retain a diagnostic-only catalog entry.
 			host := s.state.WorkspaceHosts[id]
@@ -133,7 +133,7 @@ func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
 			}
 			row := map[string]any{"id": id, "ready": false, "actions": []any{}, "error": "workspace registration unavailable"}
 			pub.describe(row, host)
-			services = append(services, row)
+			instances = append(instances, row)
 			continue
 		}
 		actions := make([]map[string]any, 0, len(svc.Actions))
@@ -151,6 +151,19 @@ func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			m := s.resolveMemberLocked(member)
+			// Device display metadata is informational, never part of the route.
+			// Do not expose the machine name through anonymous public instances.
+			if svc.Access.CredentialEnv != "" {
+				host := s.snapshots[m.Source.Channel].Host
+				if host.ID != "" && host.ID == info["host"] {
+					if host.Name != "" {
+						info["host_name"] = host.Name
+					}
+					if host.OS != "" {
+						info["host_os"] = host.OS
+					}
+				}
+			}
 			schema := m.InputSchema
 			if schema == nil {
 				ready = false
@@ -177,22 +190,34 @@ func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
 		}
 		if pub, ok := s.state.Published[id]; ok {
 			pub.describe(row)
-			row["ready"] = ready && s.registeredLocked(pub.Channel) != nil && s.registeredLocked(pub.Channel).registered
+			row["host"], row["app"], row["package"] = pub.Host, pub.App, pub.Package
+			if pub.Package == "" {
+				row["package"] = pub.App
+			}
+			live := s.registeredLocked(pub.Channel)
+			row["ready"] = ready && (s.sdkPeerLocked(pub.Channel) != "" || live != nil && live.registered)
+			if svc.Access.CredentialEnv != "" {
+				host := s.snapshots[pub.Channel].Host
+				if host.ID == pub.Host {
+					row["host_name"], row["host_os"] = host.Name, host.OS
+				}
+			}
 		}
-		if isProjectService {
+		if isProjectBinding {
 			pub.describe(row, s.state.WorkspaceHosts[id])
-		}
-		if profiles := s.workspaces[id]; len(profiles) != 0 {
-			row["workspaces"] = profiles
+			host := s.snapshots[pub.Channel].Host
+			if host.ID == s.state.WorkspaceHosts[id] {
+				row["host_name"], row["host_os"] = host.Name, host.OS
+			}
 		}
 		if !ready {
 			row["actions"] = []any{}
 			row["error"] = "published Action schema is unavailable"
 		}
-		services = append(services, row)
+		instances = append(instances, row)
 	}
 	id := s.state.InstanceID
-	reply := map[string]any{"instance_id": id, "services": services, "requires_pairing": requiresPairing}
+	reply := map[string]any{"instance_id": id, "instances": instances, "requires_pairing": requiresPairing}
 	if s.nativeBindingLocked(bearer) != nil && s.securePairing(r) {
 		reply["core_available"] = true
 	}
@@ -202,7 +227,7 @@ func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
 	if workspaceAccess && len(s.workspaceManagers) != 0 {
 		// An execution-only consumer may have zero projects (e.g. after
 		// deletion). Report Host readiness without exposing management
-		// Services, their Actions or an administrator credential.
+		// Instances, their Actions or an administrator credential.
 		hosts := make([]map[string]any, 0, len(s.workspaceManagers))
 		for _, mid := range keys(s.workspaceManagers) {
 			hosts = append(hosts, map[string]any{
@@ -226,7 +251,7 @@ func (s *Server) consumerServices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if limit != 0 {
-		s.writeCatalogPage(w, bearer, limit, cursor, reply, services)
+		s.writeCatalogPage(w, bearer, limit, cursor, reply, instances)
 		return
 	}
 	if !writeBoundedJSON(w, 200, reply) {
@@ -274,18 +299,18 @@ func (s *Server) catalogMAC(bearer string, payload []byte) []byte {
 	return h.Sum(nil)
 }
 
-func (s *Server) writeCatalogPage(w http.ResponseWriter, bearer string, limit int, cursor string, reply map[string]any, services []map[string]any) {
+func (s *Server) writeCatalogPage(w http.ResponseWriter, bearer string, limit int, cursor string, reply map[string]any, instances []map[string]any) {
 	// The source list and diagnostic fields are sorted. Stream one row at a
 	// time into the digest rather than serializing a second full catalog.
-	delete(reply, "services")
+	delete(reply, "instances")
 	digest := sha256.New()
 	enc := json.NewEncoder(digest)
 	if err := enc.Encode(reply); err != nil {
 		writeError(w, 500, "", protocol.Err("INTERNAL_ERROR", "cannot encode catalog metadata"))
 		return
 	}
-	sizes := make([]int, len(services))
-	for i, row := range services {
+	sizes := make([]int, len(instances))
+	for i, row := range instances {
 		raw, err := json.Marshal(row)
 		if err != nil {
 			writeError(w, 500, "", protocol.Err("INTERNAL_ERROR", "cannot encode catalog entry"))
@@ -309,21 +334,21 @@ func (s *Server) writeCatalogPage(w http.ResponseWriter, bearer string, limit in
 			return
 		}
 		start = int(binary.BigEndian.Uint64(raw))
-		if start <= 0 || start >= len(services) {
+		if start <= 0 || start >= len(instances) {
 			writeError(w, 400, "", protocol.Err("INVALID_CURSOR", "catalog offset is out of range"))
 			return
 		}
 	}
 	// Large Action schemas can exhaust the byte budget before the row limit.
-	// Keep Services whole and continue at the first omitted row.
+	// Keep Instances whole and continue at the first omitted row.
 	end, remaining := start, protocol.MaxFrameBytes
-	for end < len(services) && end-start < limit && sizes[end] <= remaining {
+	for end < len(instances) && end-start < limit && sizes[end] <= remaining {
 		remaining -= sizes[end]
 		end++
 	}
-	for end > start || len(services) == 0 {
-		reply["services"] = services[start:end]
-		if end < len(services) {
+	for end > start || len(instances) == 0 {
+		reply["instances"] = instances[start:end]
+		if end < len(instances) {
 			payload := binary.BigEndian.AppendUint64(nil, uint64(end))
 			payload = append(payload, rev...)
 			reply["next_cursor"] = base64.RawURLEncoding.EncodeToString(append(payload, s.catalogMAC(bearer, payload)...))
@@ -487,17 +512,17 @@ func (s *Server) pairingScopes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	privateIDs, publicIDs := []string{}, []string{}
-	for _, id := range keys(s.state.Services) {
-		if s.state.WorkspaceHosts[id] != "" {
+	for _, id := range keys(s.state.Bindings) {
+		if s.state.WorkspaceHosts[id] != "" || s.state.Published[id].DeviceApp {
 			continue
 		}
-		if s.state.Services[id].Access.CredentialEnv == "" {
+		if s.state.Bindings[id].Access.CredentialEnv == "" {
 			publicIDs = append(publicIDs, id)
 		} else {
 			privateIDs = append(privateIDs, id)
 		}
 	}
-	writeJSON(w, 200, map[string]any{"services": privateIDs, "public_services": publicIDs, "workspaces": true, "workspace_managers": keys(s.workspaceManagers)})
+	writeJSON(w, 200, map[string]any{"instances": privateIDs, "public_instances": publicIDs, "workspaces": true, "workspace_managers": keys(s.workspaceManagers)})
 }
 
 func (s *Server) approvePairing(w http.ResponseWriter, r *http.Request) {
@@ -506,13 +531,13 @@ func (s *Server) approvePairing(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		UserCode          string                  `json:"user_code"`
-		Services          []string                `json:"services"`
+		Instances         []string                `json:"instances"`
 		Workspaces        bool                    `json:"workspaces"`
 		WorkspaceManagers []string                `json:"workspace_managers"`
 		Subjects          map[string]subjectGrant `json:"subjects"`
 	}
-	if readJSON(w, r, &req) != nil || (len(req.Services) == 0 && !req.Workspaces && len(req.WorkspaceManagers) == 0) {
-		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "provide the user code and select at least one service"))
+	if readJSON(w, r, &req) != nil || (len(req.Instances) == 0 && !req.Workspaces && len(req.WorkspaceManagers) == 0) {
+		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "provide the user code and select at least one instance"))
 		return
 	}
 	s.mu.Lock()
@@ -530,7 +555,7 @@ func (s *Server) approvePairing(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "", protocol.Err("PAIRING_APPROVED", "pairing was already approved"))
 		return
 	}
-	grant := consumerGrant{ID: protocol.ID("grant_"), Services: map[string]Access{}, Workspaces: req.Workspaces}
+	grant := consumerGrant{ID: protocol.ID("grant_"), Instances: map[string]Access{}, Workspaces: req.Workspaces}
 	for _, manager := range req.WorkspaceManagers {
 		if !s.workspaceManagers[manager] {
 			writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "unknown or offline workspace manager"))
@@ -541,29 +566,29 @@ func (s *Server) approvePairing(w http.ResponseWriter, r *http.Request) {
 		}
 		grant.WorkspaceManagers[manager] = true
 	}
-	for _, id := range req.Services {
-		svc, ok := s.state.Services[id]
-		if !ok || s.state.WorkspaceHosts[id] != "" {
-			writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "unknown service"))
+	for _, id := range req.Instances {
+		svc, ok := s.state.Bindings[id]
+		if !ok || s.state.WorkspaceHosts[id] != "" || s.state.Published[id].DeviceApp {
+			writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "unknown instance"))
 			return
 		}
 		if svc.Access.CredentialEnv == "" {
 			continue
 		}
-		grant.Services[id] = svc.Access
+		grant.Instances[id] = svc.Access
 	}
-	if len(grant.Services) == 0 && !grant.Workspaces && len(grant.WorkspaceManagers) == 0 {
-		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "select at least one protected service"))
+	if len(grant.Instances) == 0 && !grant.Workspaces && len(grant.WorkspaceManagers) == 0 {
+		writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "select at least one protected instance"))
 		return
 	}
-	for service, subject := range req.Subjects {
-		if _, ok := grant.Services[service]; !ok || !s.subjectGrantValidLocked(service, subject) {
+	for instance, subject := range req.Subjects {
+		if _, ok := grant.Instances[instance]; !ok || !s.subjectGrantValidLocked(instance, subject) {
 			writeError(w, 400, "", protocol.Err("INVALID_REQUEST", "invalid subject, expiration or member scope"))
 			return
 		}
 	}
-	for service := range grant.Services {
-		if s.subjectKindLocked(service) != "" && req.Subjects[service].Kind == "" {
+	for instance := range grant.Instances {
+		if s.subjectKindLocked(instance) != "" && req.Subjects[instance].Kind == "" {
 			writeError(w, 400, "", protocol.Err("SUBJECT_REQUIRED", "explicit subject and member grant required"))
 			return
 		}
@@ -634,7 +659,7 @@ func (s *Server) manageGrants(w http.ResponseWriter, r *http.Request) {
 		grants := []map[string]any{}
 		for _, digest := range keys(s.state.ConsumerGrants) {
 			g := s.state.ConsumerGrants[digest]
-			grants = append(grants, map[string]any{"id": g.ID, "services": keys(g.Services), "workspaces": g.Workspaces, "workspace_managers": keys(g.WorkspaceManagers)})
+			grants = append(grants, map[string]any{"id": g.ID, "instances": keys(g.Instances), "workspaces": g.Workspaces, "workspace_managers": keys(g.WorkspaceManagers)})
 		}
 		writeJSON(w, 200, map[string]any{"grants": grants})
 		return

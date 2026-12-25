@@ -11,6 +11,22 @@
 
 `oic --config <配置路径> join --invite <临时邀请文件> --bundle <工作区 Bundle 清单>` 将本机确认、配对、安装、可选登录自启串联。目录、名称、写入、终端、Skills 和登录自启均由设备本人决定。文件读取为基础能力。终端拥有运行账户的系统权限，工作目录不能作为沙箱。保留 `connect` 和 `install` 作为独立操作，独立 OI 无需接入消费产品。
 
+<a id="app-management"></a>
+### 在本机允许或撤销应用管理
+
+使用 Registry 引导包接入时，`join` 另行询问是否允许该站点管理应用，默认关闭。明确同意会委托本次的 `bundle:workspace` 和选装的 `code-mode`，允许管理员从同一站点安装授权发布者的程序。程序以设备上的当前账户权限运行。仅选择 Code Mode 不开放远程管理。
+
+已配对设备不需要再次兑换邀请。下例选择已有的同源包。每次启用均以完整名单替换此前的委托，省略 `--delegate` 时不接管既有本机包。
+
+```sh
+oic --config oic.yaml app-management enable --connection default --publisher polaris-b --delegate bundle:workspace,code-mode --restart
+oic --config oic.yaml app-management disable --connection default --restart
+```
+
+- 用 `--expect-host` 和 `--expect-instance` 指定预期的设备和 OIS 身份，不一致时拒绝修改。连接须使用 HTTPS/WSS、已配对的设备凭据且无其他管理授权。
+- 可选 `--workspace-root <绝对目录>` 仅批准从 Registry 新装只读工作区 Bundle 使用这个目录。目录须在本机确认，不授权 Shell、写入和其他子应用。
+- `--restart` 使用当前程序重启 OIC 并保留登录启动设置。使用同版本运行中的 OIC 可省略该参数以重载连接。撤销授权保留本机的应用和数据，重新打开管理页面核对结果。
+
 ## 命令与参数
 
 从空目录启动 `ois start` 会为缺失的默认文件 `ois.yaml` 执行[初始化](../../../internal/ois/bootstrap.go)。新配置监听 `127.0.0.1:25100`，生成本机管理员凭据并启用本地 Core。也可用 `ois init` 预先创建并检查配置。手写文件省略监听地址时仍采用 `:25100`。首次使用 `oic start` 可以只初始化本机，接入已有 OIS 用 `oic connect`。设备配对与[消费授权](ois-api.md)分别管理。
@@ -114,6 +130,8 @@ OIS 的业务持久配置另由 `server.data_file` 指定，不必位于 `state_
 
 ## 新装与管理
 
+**命令状态。** 本页按当前二进制说明安装与调用。切换到[实例自动发布](service.md#instance-publication)后移除 Service 和 vMCP 相关配置、管理命令与调用参数。由实例登记触发发布，远程操作在获准目录中选择成员。下列命令行中引用 Service 的部分不进入目标协议。
+
 **OIC 管本机，也作为获准客户端使用 OIS。OIS 管接入关系、对外发布、授权和投递。** CLI 无需直接改数据库、写 Redis 或进入其他 Pod 的目录。
 
 ### 第一次接入
@@ -162,15 +180,27 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 安装来源、Bundle 计划、可选 Registry、版本选择和管理 Action 以[安装契约](packages.md)为准。本机 CLI 与内置 `oic` 管理 App 共用宿主实现及状态记录。远程调用者使用获授的管理 Service，不能直接操作本地控制接口。每次操作都要核对实际目标 Host、可用来源及管理范围。
 
+已连接的 OIS 启用[设备只读 Registry](packages.md#device-registry)后，`oic connections` 中该连接的 `registered` 变为 `true` 时即可查包。无需另填源地址或读取凭据。例如连接名为 `office` 时，可执行以下命令。
+
+```powershell
+oic registries
+oic search workspace --packages --registry office
+oic install office/bundle/official/workspace --version latest --dry-run --set root=F:/Loom --set name=project
+```
+
+`registries` 列出可用的名称与地址，`automatic` 列出自动源的连接、OIS 实例和 Service。已有手工源或默认选择不会被覆盖。无手工源且仅有一个自动源时，可以省略搜索的 `--registry` 并用短名安装。移除手工源用 `registry remove`，自动源随连接断开和重连。
+
+Registry 安装和升级可以显式指定 `--version latest`，例如 `oic upgrade bundle:workspace --version latest --restart`。OIC 逐页查找同一发布者、类型、名称、平台和架构下未废弃的三段数字版本，按数值选择最高版本（`1.10.0` 高于 `1.9.12`）。预发布标签、带前导零和非三段版本须填写确切版本。若类型或发布者不唯一，请用 `源名/app/发布者/包名` 或 `源名/bundle/发布者/包名` 指定。省略 `--version` 时仍要求结果唯一。URL 和本地包只能指定确切版本。
+
 | 命令 | 用途 |
 | --- | --- |
 | `oic config get [section]`、`oic config update --input <patch>` | 查看可见配置或按修订更新获准字段。 |
 | `oic registries`、`oic registry add <name> <endpoint>`、`oic registry remove <name>` | 列出、添加或移除可选发行源。管理源需独立授权，移除源保留已装内容。 |
 | `oic trust <url> --sha256 <digest>` | 在本机登记经过核实的可信来源和摘要，远程安装无法自行添加信任。 |
 | `oic search <keyword> --packages [--registry <name>]` | 在可用 Registry 查找可安装的包与版本。未带该选项的 `search` 查询远端 Service。 |
-| `oic install <source> [--sha256 digest] [--version version] [--dry-run] [--set k=v]…` | 来源可为本地清单、获准 URL 或能从已配置源解析的包名。安装普通包使其可供实例使用，安装 Bundle 按已确认计划处理依赖、配置和实例。`--set` 只填写声明的参数。 |
+| `oic install <source> [--sha256 digest] [--version version] [--dry-run] [--run [--name id]] [--set k=v]…` | 来源可为本地清单、获准 URL 或 Registry 包名。普通包加 `--run` 在安装计划中创建并启动实例，默认以包名为实例名。Bundle 自行声明实例，不能带 `--run`。用 `--set` 或 `--input JSON` 填写实例设置或 Bundle 输入。 |
 | `oic packages`、`oic inspect <package>` | 查询本机已安装包、来源、版本、配置要求、使用者与诊断。包可用和实例运行分别呈现。 |
-| `oic upgrade <package> [source] [--dry-run] [--sha256 digest] [--version version]`、`oic uninstall <package>` | 正在使用的包可先预览升级，检查版本、摘要、现有实例和 Service。实际升级前须停止受影响的实例。卸载会核对引用关系。 |
+| `oic upgrade <package> [source] [--dry-run 或 --restart] [--sha256 digest] [--version version]`、`oic uninstall <package>` | 正在使用的包可先预览升级。默认要求先停止受影响的实例，本机可用 `--restart` 让 OIC 处理停机和重启。卸载会核对引用关系。 |
 | `oic validate <app.yaml>` | 静态检查清单、契约和本机所需配置，报告缺失项，不启动 worker。 |
 | `oic load <app.yaml>`、`oic reload <instance>`、`oic unload <instance>` | 直接加载本机开发目录，重新读取或卸载对应实例。保留旧版按 App code 操作单实例的兼容入口。卸载实例不删除源文件。 |
 | `oic run <package> [--name <name>] [--set k=v]…` | 从已安装包创建并运行实例。相同包可有不同配置与实例身份。启动已有实例用 `app start`。 |
@@ -179,9 +209,44 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | `oic app configure <id> [--set k=v]…`、`oic app logs <id>`、`oic app remove <id>` | 校验和更新实例设置、查看该实例日志、释放实例。配置变更说明是否需要重启。释放前列出仍在使用的引用。 |
 | `oic test <instance.action> --input <input>` | 按本机权限直接验证实例的 Action，可能产生真实效果。该结果只说明本机执行情况。端到端验证另用 `call`。 |
 
-升级已安装的包时先运行 `oic upgrade <package> --dry-run`。Bundle 名写成 `bundle:<id>`。预览会下载或缓存核验过的产物，不写入安装计划或改变实例状态。成功结果中的 `version`、`sha256` 标识本次产物，`instances` 列出受影响实例，`requires_stop` 列出实际替换前须停止的实例或所属管理者。不兼容时返回错误，原实例继续服务。
+例如在 Windows 上从 `office` 安装 Workspace Bundle 和 Code Mode。示例使用[集成测试](../../../internal/integration/registry_upgrade_test.go)的初始版本和发布者，请按目标源的搜索结果替换。工作区默认只读。给 Code Mode 指定独立、持久且位于安装包之外的绝对目录，用于保存程序及执行记录。
 
-`service_compatible: true` 表示满足当前 Service 的名称与成员约束。`config_check: host_validated` 只覆盖宿主权限和启动帧校验。预览不启动新 worker，无法验证应用私有配置或端口可用性。实际升级时，停止清单中的实例后用 `--sha256` 固定预览过的产物，再启动原先运行的实例。显式停止的实例会保持停止，升级失败也不会自动启动。
+```powershell
+oic install office/bundle/official/workspace --version 1.9.0 --set root=F:/Loom --set name=project
+oic install office/app/official/code-mode --version 1.9.0 --run --set state_dir=F:/LoomState/code-mode
+oic upgrade bundle:workspace --version latest --restart
+oic upgrade code-mode --version latest --restart
+oic app inspect workspace-manager
+oic app inspect code-mode
+```
+
+可先运行 `oic upgrade <package> --version <version> --dry-run`。Bundle 名写成 `bundle:<id>`。未指定来源时，OIC 会核对原 Registry 的身份和服务绑定，并按原类型、发布者及包名查找目标版本。预览会下载或缓存核验过的产物，不写入安装计划或改变实例状态。成功结果中的 `version`、`sha256` 标识本次产物，`instances` 列出受影响实例，`requires_stop` 列出实际替换前须停止的实例或所属管理者。不兼容时返回错误，原实例继续服务。
+
+`service_compatible: true` 表示满足当前 Service 的名称与成员约束。`config_check: host_validated` 只覆盖宿主权限和启动帧校验。预览不启动新 worker，无法验证应用私有配置或端口可用性。实际升级可用 `--sha256` 固定预览过的产物。
+
+`--restart` 仅限本机。通过校验后 OIC 只重启受影响且设置为运行的实例，返回 `restarted` 列表。新 worker 启动失败时，OIC 尝试恢复旧包、安装记录和原实例，业务数据由应用管理。原本停用的实例保持停用。服务短时下线会中断在途调用，撤回发布时 OIS 会撤销对应的消费者配对授权。重启后请核对服务发布和消费权限。工作区管理实例先就绪，再恢复子实例，可调用 `list_workspaces` 核对项目状态。
+
+#### 本机复核 Bundle 新增授权
+
+遇到 `delegated scope changed` 时，先核对新旧清单。仅当本机安装的 Bundle 在原授权范围内新增固定设置时，才可使用 `--set` 填写新增输入，预览并确认一次性变更。目录根、目录字段、可用包列表、发布权限、管理服务和实例归属必须一致。不能替换原输入、已有固定设置或用户配置。远程 `upgrade_app` 不接受这项授权。
+
+例如，从原来已启用 `filesystem,shell,skills` 的工作区升级到增加了文件只读开关和 Skills 固定目录的版本。以下示例明确选择只读文件，保留原有终端能力。只读开关仅约束文件应用，终端仍以当前账户权限执行。确认需要文件写入时，在预览前选择 `read_only=false`。
+
+```powershell
+$options = @('upgrade', 'bundle:workspace', '--version', 'latest',
+             '--set', 'apps=filesystem,shell,skills', '--set', 'read_only=true')
+$review = oic @options --dry-run | ConvertFrom-Json
+$review | Select-Object version,sha256,requires_stop,delegation_changes | ConvertTo-Json -Depth 12
+```
+
+逐项检查 `added_settings` 中的子应用授权和 `added_config` 中的管理实例新增配置。接受后，在同一 PowerShell 会话中执行以下命令。变更前后使用同一组输入，必须同时固定制品摘要和本机预览返回的确认值。制品、原安装回执或管理实例修订改变后须重新预览。
+
+```powershell
+oic @options --restart --sha256 $review.sha256 --approve-delegation $review.delegation_approval
+oic test workspace-manager.list_workspaces --input '{}'
+```
+
+工作区和子实例继续沿用原 ID。新版新增 `directory_info` 或改变读写成员时，工作区的 `binding_revision` 会刷新，请核对新服务成员及修订。
 
 ### 本机 CLI 与内置 `oic` 管理 App 对照
 

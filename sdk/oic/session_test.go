@@ -147,7 +147,7 @@ func TestReconnectDoesNotReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	call := oic.Frame{Type: "invoke", App: "bridge", Action: "echo", CallID: "old", Context: oic.Caller{VMCPID: "echo", AccessIdentity: "owner", ActionRevision: "r0"}}
+	call := oic.Frame{Type: "invoke", App: "bridge", Action: "echo", CallID: "old", Context: oic.Caller{InstanceRef: "echo", AccessIdentity: "owner", ActionRevision: "r0"}}
 	send(second, call)
 	if f := receive(second); f.Error == nil || f.Error.Code != "REVISION_CONFLICT" {
 		t.Fatalf("unexpected stale call result: %+v", f)

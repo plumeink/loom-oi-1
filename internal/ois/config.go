@@ -45,7 +45,16 @@ type AdminConfig struct {
 	TokenFile string `yaml:"token_file,omitempty" json:"token_file,omitempty"`
 }
 
+type RegistrySource struct {
+	Channel       string `yaml:"channel" json:"channel"`
+	App           string `yaml:"app" json:"app"`
+	CredentialEnv string `yaml:"credential_env" json:"credential_env"`
+}
+
 type Config struct {
+	InstanceGrants    []InstanceGrant               `yaml:"instance_grants,omitempty" json:"instance_grants,omitempty"`
+	RegistryArtifacts *RegistryArtifactsConfig      `yaml:"registry_artifacts,omitempty" json:"registry_artifacts,omitempty"`
+	DeviceRegistry    *RegistrySource               `yaml:"device_registry,omitempty" json:"device_registry,omitempty"`
 	DeviceInvites     *DeviceInviteConfig           `yaml:"device_invites,omitempty" json:"device_invites,omitempty"`
 	ExecutionPolicies map[string]ExecutionPolicy    `yaml:"execution_policies,omitempty" json:"execution_policies,omitempty"`
 	Subscriptions     map[string]ActionSubscription `yaml:"subscriptions,omitempty" json:"subscriptions,omitempty"`
@@ -55,9 +64,6 @@ type Config struct {
 	Server            ServerConfig                  `yaml:"server" json:"server"`
 	Admin             AdminConfig                   `yaml:"admin" json:"admin"`
 	Channels          map[string]Channel            `yaml:"channels" json:"channels"`
-	Tools             map[string]Tool               `yaml:"tools" json:"tools"`
-	VMCPS             map[string]VMCP               `yaml:"vmcps" json:"vmcps"`
-	Services          map[string]Service            `yaml:"services,omitempty" json:"services,omitempty"`
 	Workspaces        WorkspaceConfig               `yaml:"workspaces,omitempty" json:"workspaces,omitempty"`
 }
 
@@ -66,9 +72,8 @@ type Channel struct {
 	DelegateActions         []string               `yaml:"delegate_actions,omitempty" json:"delegate_actions,omitempty"`
 	AppConsumers            map[string]AppConsumer `yaml:"app_consumers,omitempty" json:"app_consumers,omitempty"`
 	ManagementActions       []string               `yaml:"management_actions,omitempty" json:"management_actions,omitempty"`
-	PublishServices         []string               `yaml:"publish_services,omitempty" json:"publish_services,omitempty"`
 	ManagementCredentialEnv string                 `yaml:"management_credential_env,omitempty" json:"management_credential_env,omitempty"`
-	PublishCredentialEnv    string                 `yaml:"publish_credential_env,omitempty" json:"publish_credential_env,omitempty"`
+	ProjectCredentialEnv    string                 `yaml:"project_credential_env,omitempty" json:"project_credential_env,omitempty"`
 	Description             string                 `yaml:"description" json:"description"`
 	ExpectedHostID          string                 `yaml:"expected_host_id" json:"expected_host_id"`
 	CredentialEnv           string                 `yaml:"credential_env" json:"credential_env"`
@@ -79,13 +84,7 @@ type AppConsumer struct {
 	LocalActions  []string          `yaml:"local_actions,omitempty" json:"local_actions,omitempty"`
 	CredentialEnv string            `yaml:"credential_env" json:"credential_env"`
 	Credentials   map[string]string `yaml:"credentials,omitempty" json:"credentials,omitempty"`
-	Services      []string          `yaml:"services" json:"services"`
-}
-
-type Tool struct {
-	Description string         `yaml:"description" json:"description"`
-	InputSchema map[string]any `yaml:"input_schema" json:"input_schema"`
-	Source      Source         `yaml:"source" json:"source"`
+	Instances     []string          `yaml:"instances" json:"instances"`
 }
 
 type Access struct {
@@ -93,31 +92,23 @@ type Access struct {
 	RequireHTTPS  bool   `yaml:"require_https" json:"require_https"`
 }
 
-type VMCP struct {
-	Tools  []string `yaml:"tools" json:"tools"`
-	Access Access   `yaml:"access" json:"access"`
-}
-
 type persisted struct {
-	DeviceEnrollments     map[string]deviceEnrollment       `json:"device_enrollments,omitempty"`
-	HostPairings          map[string]*hostPairing           `json:"pending_devices,omitempty"`
-	ConsumerPairings      map[string]sharedConsumerPairing  `json:"pending_consumers,omitempty"`
-	AppSubscriptions      map[string]appSubscription        `json:"app_subscriptions,omitempty"`
-	Subscriptions         map[string]ActionSubscription     `json:"subscriptions,omitempty"`
-	Registrations         map[string]registration           `json:"registrations,omitempty"`
-	HostTokens            map[string]string                 `json:"host_token_hashes,omitempty"`
-	Published             map[string]hostPublication        `json:"host_publications,omitempty"`
-	Version               int                               `json:"version"`
-	InstanceID            string                            `json:"instance_id"`
-	ConsumerGrants        map[string]consumerGrant          `json:"consumer_grants,omitempty"`
-	Channels              map[string]Channel                `json:"channels"`
-	Tools                 map[string]Tool                   `json:"tools"`
-	VMCPS                 map[string]VMCP                   `json:"vmcps,omitempty"`
-	Services              map[string]Service                `json:"services"`
-	WorkspaceHosts        map[string]string                 `json:"workspace_hosts,omitempty"`
-	WorkspacePublications map[string]workspacePublication   `json:"workspace_publications,omitempty"`
-	WorkspaceSources      map[string]string                 `json:"workspace_sources,omitempty"`
-	LegacyBindings        map[string]legacyWorkspaceBinding `json:"legacy_workspace_bindings,omitempty"`
+	DeviceEnrollments     map[string]deviceEnrollment      `json:"device_enrollments,omitempty"`
+	HostPairings          map[string]*hostPairing          `json:"pending_devices,omitempty"`
+	ConsumerPairings      map[string]sharedConsumerPairing `json:"pending_consumers,omitempty"`
+	AppSubscriptions      map[string]appSubscription       `json:"app_subscriptions,omitempty"`
+	Subscriptions         map[string]ActionSubscription    `json:"subscriptions,omitempty"`
+	Registrations         map[string]registration          `json:"registrations,omitempty"`
+	HostTokens            map[string]string                `json:"host_token_hashes,omitempty"`
+	Published             map[string]hostPublication       `json:"host_publications,omitempty"`
+	Version               int                              `json:"version"`
+	InstanceID            string                           `json:"instance_id"`
+	ConsumerGrants        map[string]consumerGrant         `json:"consumer_grants,omitempty"`
+	Channels              map[string]Channel               `json:"channels"`
+	Bindings              map[string]instanceBinding       `json:"bindings"`
+	WorkspaceHosts        map[string]string                `json:"workspace_hosts,omitempty"`
+	WorkspacePublications map[string]workspacePublication  `json:"workspace_publications,omitempty"`
+	WorkspaceSources      map[string]string                `json:"workspace_sources,omitempty"`
 }
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
@@ -178,16 +169,6 @@ func loadConfig(path string) (Config, error) {
 	if cfg.Admin.TokenEnv != "" && os.Getenv(cfg.Admin.TokenEnv) == "" {
 		return cfg, fmt.Errorf("admin.token_env must name a nonempty environment variable")
 	}
-	for host, id := range cfg.Workspaces.ServiceIDs {
-		if !validID(host) || !validID(id) {
-			return cfg, fmt.Errorf("workspaces.service_ids requires valid Host and Service identifiers")
-		}
-	}
-	for host, project := range cfg.Workspaces.HostProjects {
-		if !validID(host) || !validID(project) || len(project) > 64 {
-			return cfg, fmt.Errorf("workspaces.host_projects requires a valid Host ID and a project ID of up to 64 characters")
-		}
-	}
 	legacy := cfg.Server.TLSCert != "" || cfg.Server.TLSKey != ""
 	if legacy && cfg.Server.HTTPS != nil {
 		return cfg, fmt.Errorf("server.https cannot be combined with legacy tls_cert/tls_key")
@@ -239,6 +220,17 @@ func loadConfig(path string) (Config, error) {
 			return cfg, err
 		}
 	}
+	if cfg.RegistryArtifacts != nil {
+		if err := cfg.RegistryArtifacts.validate(cfg); err != nil {
+			return cfg, err
+		}
+	}
+	if source := cfg.DeviceRegistry; source != nil && (!validID(source.Channel) || !validID(source.App) || !validID(source.CredentialEnv)) {
+		return cfg, fmt.Errorf("device_registry requires channel, app and credential_env")
+	}
+	if err := cfg.validateInstanceGrants(); err != nil {
+		return cfg, err
+	}
 	return cfg, nil
 }
 
@@ -286,20 +278,8 @@ func (c ServerConfig) httpsURL() string {
 	return ""
 }
 
-func (s *Server) vmcpEndpoint(id string, vm VMCP) string {
-	return s.serviceEndpoint(id, vm.Access)
-}
-
-func (s *Server) serviceEndpoint(id string, access Access) string {
-	base := s.cfg.Server.PublicURL
-	if access.RequireHTTPS {
-		base = s.cfg.Server.httpsURL()
-	}
-	return base + "/mcp/" + id
-}
-
 func validateState(st persisted, server ServerConfig) error {
-	if st.Version != 2 {
+	if st.Version != 3 {
 		return fmt.Errorf("unsupported persisted configuration version")
 	}
 	for id, ch := range st.Channels {
@@ -307,19 +287,11 @@ func validateState(st persisted, server ServerConfig) error {
 			return fmt.Errorf("channel requires a valid ID and expected_host_id")
 		}
 	}
-	for id, t := range st.Tools {
-		if !validID(id) || !validID(t.Source.App) || !validID(t.Source.Action) {
-			return fmt.Errorf("tool requires valid tool/app/action identifiers")
+	for id, svc := range st.Bindings {
+		if st.Published[id].Channel == "" && st.WorkspaceHosts[id] == "" {
+			return fmt.Errorf("binding %s has no registered instance", id)
 		}
-		if _, ok := st.Channels[t.Source.Channel]; !ok {
-			return fmt.Errorf("tool source references an unknown channel")
-		}
-		if t.InputSchema == nil {
-			return fmt.Errorf("tool input_schema must be an object")
-		}
-	}
-	for id, svc := range st.Services {
-		if err := validateService(id, svc, st.Channels, server); err != nil {
+		if err := validateBinding(id, svc, st.Channels, server); err != nil {
 			return err
 		}
 	}
@@ -329,29 +301,14 @@ func validateState(st persisted, server ServerConfig) error {
 		}
 	}
 	for id, host := range st.WorkspaceHosts {
-		svc, exists := st.Services[id]
-		if _, legacy := st.VMCPS[id]; !exists || legacy || !validID(host) || svc.Publish.MCP || svc.Access.CredentialEnv == "" {
-			return fmt.Errorf("invalid managed workspace service %q", id)
+		svc, exists := st.Bindings[id]
+		if !exists || !validID(host) || svc.Access.CredentialEnv == "" {
+			return fmt.Errorf("invalid managed workspace instance %q", id)
 		}
 	}
 	for id, pub := range st.WorkspacePublications {
 		if st.WorkspaceHosts[id] == "" || !validID(pub.Channel) || (pub.WorkspaceID != "" && !validID(pub.WorkspaceID)) {
 			return fmt.Errorf("invalid workspace publication %q", id)
-		}
-	}
-	for id, vm := range st.VMCPS {
-		if !validID(id) {
-			return fmt.Errorf("vMCP requires a valid ID")
-		}
-		if vm.Access.RequireHTTPS && server.httpsURL() == "" {
-			return fmt.Errorf("vMCP %s requires HTTPS but no HTTPS listener is configured", id)
-		}
-		seen := make(map[string]bool)
-		for _, name := range vm.Tools {
-			if _, ok := st.Tools[name]; !ok || seen[name] {
-				return fmt.Errorf("vMCP tools must reference existing, distinct tools")
-			}
-			seen[name] = true
 		}
 	}
 	return nil
@@ -373,15 +330,10 @@ func normalizeState(st *persisted) {
 	if st.Channels == nil {
 		st.Channels = make(map[string]Channel)
 	}
-	if st.Tools == nil {
-		st.Tools = make(map[string]Tool)
+	if st.Bindings == nil {
+		st.Bindings = make(map[string]instanceBinding)
 	}
-	if st.Services == nil {
-		st.Services = make(map[string]Service)
-	}
-	if st.VMCPS == nil {
-		st.VMCPS = make(map[string]VMCP)
-	}
+
 }
 
 func loadState(cfg Config) (persisted, error) {
@@ -393,7 +345,7 @@ func loadState(cfg Config) (persisted, error) {
 			return st, fmt.Errorf("read persistent OIS state: %w", err)
 		}
 	} else if bootstrap {
-		st = persisted{Version: 1, Channels: cfg.Channels, Tools: cfg.Tools, VMCPS: cfg.VMCPS, Services: cfg.Services, Subscriptions: cfg.Subscriptions}
+		st = persisted{Version: 3, Channels: cfg.Channels, Subscriptions: cfg.Subscriptions}
 	} else {
 		return st, err
 	}
@@ -402,23 +354,10 @@ func loadState(cfg Config) (persisted, error) {
 	if assignID {
 		st.InstanceID = protocol.ID("ois_")
 	}
-	migrate := st.Version == 1
-	if migrate {
-		for id := range st.VMCPS {
-			if _, collision := st.Services[id]; collision {
-				return st, fmt.Errorf("service and legacy vMCP share identifier %q", id)
-			}
-		}
-		st.Version = 2
-	}
-	for _, svc := range st.Services {
-		svc.defaultNames()
-	}
-	st.syncLegacyServices()
 	if err := validateState(st, cfg.Server); err != nil {
 		return st, err
 	}
-	if bootstrap || migrate || assignID {
+	if bootstrap || assignID {
 		err = writeState(cfg.Server.DataFile, st)
 	}
 	return st, err

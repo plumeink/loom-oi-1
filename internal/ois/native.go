@@ -20,7 +20,7 @@ import (
 	"github.com/wyw-ai/loom-oi/internal/protocol"
 )
 
-// Secrets are resolved by the host. A peer can consume only services granted
+// Secrets are resolved by the host. A peer can consume only instances granted
 // to its bound principal, never an identity selected in a command body.
 type CoreConfig struct {
 	Local       bool                `yaml:"local,omitempty" json:"local,omitempty"`
@@ -268,8 +268,8 @@ func (s *Server) nativeBindingLocked(bearer string) map[string]any {
 
 func (s *Server) executorLocked(bearer string) map[string]any {
 	var executor map[string]any
-	for id := range s.state.Services {
-		svc, _, err := s.accessedServiceLocked(id, bearer, true, false)
+	for id := range s.state.Bindings {
+		svc, _, err := s.authorizedBindingLocked(id, bearer, true, false)
 		if err != nil || s.state.Published[id].Aggregate {
 			continue
 		}
@@ -287,7 +287,7 @@ func (s *Server) executorLocked(bearer string) map[string]any {
 			if executor != nil {
 				return nil
 			}
-			executor = map[string]any{"service": id, "action": member.Name, "expected_source": src}
+			executor = map[string]any{"instance_ref": id, "action": member.Name, "expected_source": src}
 		}
 	}
 	return executor
@@ -420,8 +420,8 @@ func (s *Server) executeNative(ctx context.Context, w storage.Work) (string, out
 	d := json.NewDecoder(bytes.NewReader(e.Payload))
 	d.UseNumber()
 	d.DisallowUnknownFields()
-	if d.Decode(&req) != nil || !validID(req.Service) || !validID(req.Action) || req.ExpectedSource == nil || req.Arguments == nil || len(req.IdempotencyKey) > 200 || req.VMCP != "" || req.Tool != "" {
-		return reject("INVALID_REQUEST", "expected service, action, arguments and fixed source")
+	if d.Decode(&req) != nil || !validID(req.InstanceRef) || !validID(req.Action) || req.ExpectedSource == nil || req.Arguments == nil || len(req.IdempotencyKey) > 200 {
+		return reject("INVALID_REQUEST", "expected instance, action, arguments and fixed source")
 	}
 	s.mu.RLock()
 	sdk := s.sdkPeerLocked(req.ExpectedSource.Channel)
@@ -475,14 +475,14 @@ func (s *Server) executeNative(ctx context.Context, w storage.Work) (string, out
 		}
 		ctx = context.WithValue(ctx, delegatedToolsKey{}, req.Tools)
 		for name, b := range req.Bindings {
-			if !seen[name] || !validID(b.Service) || !validID(b.Action) || b.Source.Channel == "" || b.Source.App == "" || b.Source.Action == "" {
+			if !seen[name] || !b.valid() {
 				return reject("INVALID_REQUEST", "invalid local member binding")
 			}
 		}
 		directory = &localDirectory{tools: seen, bindings: req.Bindings, calls: map[string]*localAttempt{}}
 		ctx = context.WithValue(ctx, localDirectoryKey{}, directory)
 	}
-	id, res := s.invoke(ctx, req.Service, req.Action, req.Arguments, bearer, true, "", req.ExpectedSource, req.Workspace, req.IdempotencyKey, req.ExpectedRevision)
+	id, res := s.invoke(ctx, req.InstanceRef, req.Action, req.Arguments, bearer, true, "", req.ExpectedSource, req.IdempotencyKey, req.ExpectedRevision)
 	if directory != nil {
 		res.localCalls = directory.finish()
 	}

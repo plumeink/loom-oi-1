@@ -6,7 +6,7 @@ Browser 让 Agent 在受控端建立独立浏览器会话，用页面快照找�
 
 一个安装包提供一个 `app.code: browser`，18 项共用根 `runtime.command` 和一个常驻 Node.js / TypeScript worker。每个会话独占受管理的无头 Chromium 进程及浏览器上下文。源码规划在 `apps/browser/`，其中 `contract/` 保存契约和 Action 注册表，`src/protocol/` 负责 JSONL 收发，`src/runtime/` 管会话、事件和操作记录，`src/observations/` 管快照、元素身份与图像，`src/actions/` 实现各项操作。OIC 启动 worker、传递可信上下文与配置，OIS 按 `channel/app/action` 固定绑定提供给调用方的工具。[完整 Linux app.yaml](examples/browser/app.yaml) · [App 运行时协议](../app-runtime.md)
 
-OIC 的 `app_config.browser.state_dir` 是唯一必填项，须为服务账户有权读写的本机专用绝对目录，由提供方预先创建。默认视口为 1280 × 720 CSS 像素，设备像素比为 1，`headless=true`，`network_policy=environment` 沿用部署环境的网络边界。持久登录使用提供方配置的 `profiles[].alias/path/allowed_callers`，名单同时匹配可信的 `access_identity` 和 `vmcp_id`。同一实际 profile 目录同时只允许一个会话，获准共用目录的主体共享网站登录态。省略别名即使用临时 profile。[配置结构与限额](browser.schemas.json)
+OIC 的 `app_config.browser.state_dir` 是唯一必填项，须为服务账户有权读写的本机专用绝对目录，由提供方预先创建。默认视口为 1280 × 720 CSS 像素，设备像素比为 1，`headless=true`，`network_policy=environment` 沿用部署环境的网络边界。持久登录使用提供方配置的 `profiles[].alias/path/allowed_callers`，名单同时匹配可信的 `access_identity` 和 `instance_ref`。同一实际 profile 目录同时只允许一个会话，获准共用目录的主体共享网站登录态。省略别名即使用临时 profile。[配置结构与限额](browser.schemas.json)
 
 ## 18 个 Action
 

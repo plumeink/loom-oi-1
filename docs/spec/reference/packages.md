@@ -1,6 +1,8 @@
 # OIApp 分发、Bundle 与包管理
 
-**安装、授权与失败边界。** 当前实现见[设备管理接口](../../../internal/oic/management.go)、[安装器](../../../internal/oic/install.go)和 [CLI](cli.md)。[架构与时序](../architecture/system.md#distribution) · [联验](../goals/packages.md)
+**目标变更，待实现。** 按[实例发布契约](service.md#instance-publication)，启动并登记实例后自动发布。安装计划展示实际成员、来源、作用范围与权限差额。只装包不启动、只配对不授权，管理权和使用权分开。目标移除 `service` 声明、安装参数与托管申请，Registry 发现改用受信只读实例及获准查询操作，不通过 Service ID 选源。
+
+**现行实现。** 以下安装参数和命令按当前版本核对。[设备管理接口](../../../internal/oic/management.go) · [安装器](../../../internal/oic/install.go) · [CLI](cli.md) · [目标时序](../architecture/system.md#distribution) · [新版联验](../goals/packages.md)
 
 <a id="device-join"></a>
 ## 受托设备邀请
@@ -25,7 +27,47 @@ device_invites:
 python scripts/build-workspace.py --os windows --arch amd64 --device-archive --out oic-windows-amd64.zip
 ```
 
+接入包也可引用设备自动发现的 Registry。此时 ZIP 只携带客户端和安装清单，设备不需要预先填写 Registry 地址。
+
+```sh
+python scripts/build-workspace.py --os windows --arch amd64 --device-archive --registry-publisher polaris-b --offer-code-mode --out oic-windows-amd64.zip
+```
+
+安装清单只指定发布者和是否提供 Code Mode 选项。接入时必须匹配邀请中的站点与实例身份。安装器选择该发布者适配本机的最新非弃用版本，锁定摘要再安装，记录来源供后续 `oic upgrade bundle:workspace --version latest --restart` 和 `oic upgrade code-mode --version latest --restart` 使用。Code Mode 默认不勾选，选择后仅在本机启动。工作区的读写、Shell 和 Skills 独立确认。升级增加固定设置时需在设备上先预览，按 CLI 文档明确授权。如受邀设备的服务绑定修订发生变化，管理员需复核工作区的授权范围。
+
 接入包不包含邀请和服务器配置。同一制品可供多台设备使用，每台设备单独申请邀请、确认目录并生成自己的身份。命令见 [OIC 接入](cli.md)。
+
+<a id="device-operator"></a>
+### 受邀设备的管理接口
+
+只有启用了设备邀请的站点提供该入口。使用签发方专用凭据和 `Loom-Expected-Instance` 请求头。消费凭据、工作区执行授权和普通 Agent 不能管理设备。每次检查邀请绑定、Host 身份和当前通道，跨副本通过 Core 路由到持有连接的 OIS，持有方再次验证权限。设备须通过安全通道且已[在本机授权](cli.md#app-management)。内置管理 App 不对受邀通道发布为普通 Service。
+
+| 请求 | 正文与结果 |
+| --- | --- |
+| `POST /api/v1/host/devices` | 仅传 `subject`。列出该受托对象的设备、在线状态、平台、架构、管理状态和获准操作。离线时仍能识别设备。 |
+| `POST /api/v1/host/devices/{channel}/actions/{action}` | 传 `subject` 和 `arguments`。目标固定为该通道的内置 `oic`。返回站点身份、调用 ID 和操作结果。 |
+
+管理范围只包含 `get_host`、`list_apps`、`list_instances`、`list_registries`、`search_packages`、`plan_install`、`install_app`、`upgrade_app`、`uninstall_app`、`start_instance`、`stop_instance`、`remove_instance`。不能写入新来源、任意 Service 声明或管理策略。目录使用当前连接自动发现的 Registry，按设备平台与架构搜索，`publisher_allowed` 由设备核对。安装来源写作 `app/发布者/包名` 或 `bundle/发布者/包名`。提交时复查计划、来源和权限。
+
+只允许管理该连接安装的包，或本机按名称委托的同源同发布者包。升级绑定原来源和核对过的摘要。成员变化或扩大委托须转回本机评审。启动和停止不移除实例。管理实例停止后，`list_instances` 返回受管的直接子实例 `owned_instances` 及其 `cleanup_revision`。确认移除时须提交当前修订，执行前再次检查归属、运行状态和嵌套依赖。移除只删除已确认范围内的实例记录，保留文件。其他引用仍会阻止卸载。卸载 Bundle 后以 `retained_packages` 列出保留的包。
+
+### 设备应用的发布和资源生命周期
+
+- 安装单个应用时，`plan_install` 可以同时传 `instance` 和 `publish: true`。OIC 从获准发布者的应用静态契约生成发布范围，有明确的 Service 声明时以声明的成员为限。OIS 把受托对象、设备、计划和授权范围绑定到返回的 `plan_id`。仅在同一范围确认安装后才允许消费。设备自己声明元数据不能替代该确认。管理接口和工作区保留各自的授权流程。
+- OIS 在受邀站点的认证消费目录中返回 `metadata.device_app`、`enrollment_subject`、`publisher`、`package` 和 `instance`。消费方必须按受托对象隔离授权。服务关联具体 Host 和实例，停用后不可调用，重新启动恢复原范围。升级不得自行增加授权成员。移除后撤下发布。
+- 消费方调用时把目录中的 `revision` 作为 `expected_revision` 传入。OIS 与 OIC 都核对修订。只停启或重连不会更改修订。更换制品、变更配置、升级已授权的 Action 或删除后重装会生成新修订。收到 `BINDING_CHANGED` 时应重新发现服务并核对授权。
+- 应用在 app.yaml 的 `metadata.state_dir` 声明布尔值 `true`，或在包内 `contract/schemas.json` 的 `$defs.config.required` 声明需要 `state_dir`。显式配置优先。不接受发布端指定任意本机路径。预览不建目录，启动时按归属、包与实例隔离。Windows 创建受保护的私有 DACL，Linux 使用 0700。升级和卸载保留用户数据。
+- 预览及提交均复查来源、当前权限和摘要。复用已验证的同一制品前重新核对文件树。升级预览的临时记录不构成安装授权。替换或卸载完成后仅回收没有其他安装、有效预览、共享成员或运行实例引用的制品。回滚完成前不删除旧版本。
+
+### 升级后重新确认受邀工作区
+
+受邀设备升级 Workspace Bundle 后，如果目录绑定修订或成员改变，原消费授权不会自动转移。管理员须先确认设备上的项目目录、只读设置和实例，随后使用已配置的 OIS 管理员身份，经 HTTPS 或服务器回环地址完成以下操作。邀请签发者、设备和消费者均不能批准。
+
+1. 请求 `GET /api/v1/channels/{channel}/workspace-binding`，核对部署、通道、Host、原 Service、声明、项目 ID、包、目录策略及 `old_members`、`new_members`。服务端不提供本机真实目录路径。仅当 `active` 为 `false` 且 `confirmable` 为 `true` 时可以确认。
+2. 向同一路径发送 `POST`，JSON 正文仅包含本次已核对结果的 `service`、`old_revision`、`new_revision` 和 `review_id`。四项必填。设备必须在线，当前登记必须与预览一致。若返回 409，请重新核对，不能自动改用新结果提交。
+3. 再次请求 `GET` 核对 `active`，并用原消费身份检查服务目录。响应丢失时也应先核对当前状态。
+
+此操作只恢复原邀请的消费身份和同一个项目。允许保留或删除已授予的成员，唯一可新增的是原工作区管理器的同名执行辅助动作 `directory_info`。不能增加子实例、重新加入已删除的写权限、改绑成员来源或开放管理动作。更改后以新修订和成员为准，回滚安装包不会自动恢复旧权限。
 
 ## 一套宿主管理能力，两个入口
 
@@ -48,7 +90,7 @@ python scripts/build-workspace.py --os windows --arch amd64 --device-archive --o
 
 1. **本地路径。** 提供 `app.yaml` 与完整运行文件，或包含 `bundle.yaml` 和所引用子包的交付目录。安装记录要能定位持久可用的包内容。开发时直接从源码加载仍用 `oic load`。
 2. **发布地址。** 可从受信的 HTTP(S) 地址取清单和产物，或在本地检出 Git 仓库后按路径安装。Git 分支名、重定向后的地址和同名文件都不能代替确认过的内容版本。
-3. **可选 Registry。** 初始可无任何源，后续再按需添加。按源、类型、名称和版本解析，配置默认源后可用短名。App 和 Bundle 重名、同名源或版本不唯一时，返回带来源和类型的候选，要求明确选择。保留官方源和私有源各自的身份与访问配置，不因一个源失败转向另一个同名包。
+3. **可选 Registry。** OIC 可从已连接的 OIS 自动发现获准的只读源，也可以手工添加独立的源。按源、类型、名称和版本解析。App 和 Bundle 重名、同名源或版本不唯一时，返回带来源和类型的候选，要求明确选择。保留官方源和私有源各自的身份与访问配置，不因一个源失败转向另一个同名包。
 
 [当前安装器](../../../internal/oic/artifact.go)要求远程请求的最终来源与目标机批准的 SHA-256 匹配，含从 Registry 解析出的地址。可由本机管理员预先执行 `oic trust <source> --sha256 <digest>`。在请求中填入摘要或拥有查包权限均不能自行批准该来源。新来源须重新核实。
 
@@ -57,6 +99,38 @@ python scripts/build-workspace.py --os windows --arch amd64 --device-archive --o
 跨环境推荐将发行源作为独立的只读连接。目标 Host 按已核验的源 OIS 身份、Registry Service 和凭据引用通过 HTTPS 查包，无需把本机管理入口注册到源 OIS、让业务 OIS 共享 Redis 或给消费者安装权。隔离网可选本地镜像或离线交付。源不可用只影响依赖它的查询和下载，不中断已装实例。
 
 安装时由**目标 Host** 取得匹配的产物并核实长度和摘要。复用现行 File Store 时，上传和取件须满足同一存储域、Service 与消费身份的访问约束。仅有 `file_ref` 不足以跨身份下载。面向其他身份分发时，由发布方提供受控读取入口或限定产物和期限的下载凭证。缺少合法取件路径时，预览标明阻塞，不能把发布者凭据转交给 Agent。包体不进入模型消息或 Core 事件正文。
+
+<a id="device-registry"></a>
+
+### 从已连接的 OIS 发现 Registry
+
+OIS 管理员可在根配置中用 `device_registry` 指定**一个**受凭据保护的静态只读 Service。此设置向通过 WSS 完成身份验证并登记的设备开放查包。省略时不授予这项权限。已有 OIS 使用持久目录中的 Service，修改启动配置中的 `services` 不会覆盖持久目录。以下示例假定已配置 HTTPS 监听及获准的 `store` 通道。
+
+```yaml
+device_registry: registry
+services:
+  registry:
+    access: {require_https: true, credential_env: REGISTRY_READ}
+    actions:
+      - source: {channel: store, app: registry, action: search_packages}
+      - source: {channel: store, app: registry, action: resolve_package}
+```
+
+来源和设备通道都需凭据。Service 至少包含以上两项，可增加下表中其余四个查询成员。成员必须来自同一通道的 `registry` 实例，名称与原 Action 一致。混入写操作、别名或事件的 Service 不参与发现。另行授权发布者。服务端保留读取凭据，登记回执只携带部署、Service 与来源绑定。OIC 使用此连接查询，每次请求都核对绑定和权限。此授权不扩展通用 Service 目录、发布、订阅或设备管理权限。
+
+设备用 `oic registries` 检查源。自动源以连接名命名，断开后消失，重连时重新核实。远程管理只能使用本连接对应的自动源。手工源重名时优先，原默认项保持不变。短名按显式默认项、唯一手工源、无手工源时的唯一自动源依次选择。多个源无法唯一选择时请指定源。显式默认项离线时查询失败，已装实例继续运行。
+
+当 `plan_install` 或 `upgrade_app` 显式传入 `version: latest` 时，OIC 按[版本选择规则](cli.md#包分发与实例)查询此源的全部匹配页，最多 100 页。遇到重复版本、无有效候选、游标异常或超过页数上限时终止。选中后用确切类型、发布者、包名和版本重新解析，核对摘要和废弃状态。安装计划固定解析结果，提交不会重新选择版本。
+
+OIS 还可以在根配置加入 `registry_artifacts`，为内部产物提供按通道限制的 HTTPS 下载。将只读目录中的 ZIP 命名为 `<小写 SHA-256>.zip`。`access.json` 是从完整摘要到通道名数组的映射，`["*"]` 向所有获准设备开放，`["laptop"]` 只向指定通道开放。未列出的摘要不供发现和下载。只读目录和权限文件由部署方维护。
+
+```yaml
+registry_artifacts:
+  directory: /srv/oi/releases
+  origin: http://127.0.0.1:8851
+```
+
+上例要求原始产物地址精确匹配 `http://127.0.0.1:8851/<摘要>.zip`。OIS 返回其公开 HTTPS 地址下的 `/api/v1/registry/artifacts/<摘要>.zip`。设备连接地址须与该 HTTPS 地址一致。只有通过自动源解析到此同源路径的请求才附带设备通道凭据。手工输入的 URL 和第三方地址不会收到设备凭据，下载拒绝重定向。未配置 `registry_artifacts` 时保留 Registry 返回的原始地址。远程管理发起的安装仍需目标机按地址和摘要批准。
 
 <a id="bundle"></a>
 
@@ -116,14 +190,14 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 | `inspect_app` | `name` | 查看安装来源、契约、配置要求、共享引用与故障 |
 | `plan_install` | `source, sha256?, version?, inputs?, instance?, service?` | `inputs` 供 Bundle 使用，`instance`、`service` 供单包使用。预览变更、必要输入和权限差额，返回可核对的计划，未提交不启动实例 |
 | `install_app` | `plan_id` | 复核原计划，在获准范围内安装、初始化并申请发布，返回分项状态和稳定引用 |
-| `upgrade_app` | `name, source?, version?, sha256?, dry_run?` | `dry_run=true` 时可在原实例运行中[预览升级](cli.md#包分发与实例)，返回版本、摘要、宿主校验结果和需停止的实例。实际替换前须停止相应实例。 |
+| `upgrade_app` | `name, source?, version?, sha256?, dry_run?, restart?` | `dry_run=true` 时可在原实例运行中[预览升级](cli.md#包分发与实例)，返回版本、摘要、宿主校验结果和需停止的实例。一般调用须先停止受影响的实例。本机或明确获准的设备管理员可用 `restart=true` 请求停机、升级和恢复运行。管理员须指定已核对的摘要。 |
 | `uninstall_app` | `name` | 核对共享引用，仅卸载不再使用的内容 |
 | `list_instances` | `package?` | 查看获准实例、管理主体、修订、就绪和登记状态 |
 | `create_instance` | `package, name, config?` | 从已安装包创建独立实例，返回稳定身份 |
 | `update_instance` | `instance_id, patch, expected_revision` | 校验归属及配置修订，报告变更和重启要求 |
 | `start_instance` | `instance_id` | 启动已有实例，核对实际就绪、登记和发布状态 |
 | `stop_instance` | `instance_id` | 停止实例，保留定义并报告登记失效 |
-| `remove_instance` | `instance_id` | 核对引用、释放实例并撤回登记，保留业务文件 |
+| `remove_instance` | `instance_id, cleanup_revision?` | 核对引用、移除已停止的实例，保留业务文件。设备管理员同时移除关联的直接子实例时须提交清单修订 |
 | `list_registries` | 无 | 列出可见源、默认项和可用状态，空列表有效 |
 | `add_registry` | `name, endpoint, credential_ref?` | 按源管理授权核实并配置源，凭据由宿主解析 |
 | `remove_registry` | `name` | 解除源配置，保留已安装包及历史来源 |
@@ -139,8 +213,10 @@ oic install ./workspace-bundle/bundle.yaml --set root=F:/Loom --set name=canfuu-
 
 <a id="browser"></a>
 
-## 联验 · Agent 在 Windows 安装 Browser
+## 现行联验示例 · Agent 在 Windows 安装 Browser
 
-1. `canfuu-windows` 初始没有外部应用、工作区或 Registry。RA 已有获准的 Code Mode 执行器和该机的内置 `oic` 管理 Service。RA 在已选工具中用 `search_tools` 查找管理成员，经获准的 `code_exec` 调用 `get_host`、`list_apps`、`list_instances`，核对平台、安装和实例状态。直接用受信 HTTPS 来源和已确认的产物摘要调用 `plan_install`。验收使用带 Chromium 的 Windows [Browser 发行包](oiapps/browser.md)，在[现有清单](../../../apps/browser/app.yaml)基础上增加[可选 Service 声明](service.md#service-declaration)。目标机为 `app_config.browser.state_dir` 提供获准、已创建且服务账户可读写的专用绝对目录。
+以下步骤只用于复查当前版本。目标按[新版安装验收](../goals/packages.md#windows)执行。
+
+1. `canfuu-windows` 初始没有外部应用、工作区或 Registry。RA 已有获准的 Code Mode 执行器和该机的内置 `oic` 管理 Service。RA 在已选工具中用 `search_tools` 查找管理成员，经获准的 `code_exec` 用 `oic_get_host`、`oic_list_apps`、`oic_list_instances` 调用对应管理 Action，核对平台、安装和实例状态。直接用受信 HTTPS 来源和已确认的产物摘要调用 `plan_install`。验收使用带 Chromium 的 Windows [Browser 发行包](oiapps/browser.md)，在[现有清单](../../../apps/browser/app.yaml)基础上增加[可选 Service 声明](service.md#service-declaration)。目标机为 `app_config.browser.state_dir` 提供获准、已创建且服务账户可读写的专用绝对目录。
 2. 计划包括安装、启动一个 Browser 实例、申请私有 Service 和仅向指定调用身份开放 `create_session`、`open_tab`。RA 在同次确认中列出当前 Agent 和 Session 的接入范围与别名 `browser`。预授权覆盖或有权者一次合并确认后执行 `install_app(plan_id)`。OIC 核实就绪并代申请，OIS 核准发布与访问，RA 更新该 Agent 的获准范围并只选入发起 Session，保留默认选择及其他 Session。无需手建 Service，不放开其他 Browser 成员。
-3. RA 调用内置 `refresh_context({"scopes":["tools"]})` 后，在同一 Run 的下一次 ModelCall 用 `search_tools` 查到 `browser_create_session`、`browser_open_tab`。经 Code Mode 调用前者取得临时浏览器的 `session_id`，交给后者并传 `url=https://github.com/`。核对实际目标 Host、实例、标签、最终 URL 和导航结果。浏览器会话与 RA Session 各自独立。未授权、刷新失败或结果未知均不能报告已打开。[Windows 联验](../goals/packages.md#windows)
+3. RA 调用内置 `refresh_context({"scopes":["tools"]})` 后，在同一 Run 的下一次 ModelCall 用 `search_tools` 查到 `browser_create_session`、`browser_open_tab`。若有多个 Browser，按[目标规则](ra-workspaces.md#ra-selection)为两次调用指定同一个 `target`。经 Code Mode 调用前者取得临时浏览器的 `session_id`，交给后者并传 `url=https://github.com/`。核对实际目标 Host、实例、标签、最终 URL 和导航结果。浏览器会话与 RA Session 各自独立。未授权、刷新失败或结果未知均不能报告已打开。[Windows 联验](../goals/packages.md#windows)

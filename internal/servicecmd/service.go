@@ -386,7 +386,7 @@ func foreground(name, config, dir string, factory Factory) error {
 		var opErr error
 		switch r.URL.Path {
 		case "/status":
-			result = map[string]any{"running": true, "pid": c.PID, "service": name, "status": b.Status()}
+			result = map[string]any{"running": true, "pid": c.PID, "instance_ref": name, "status": b.Status()}
 		case "/manage":
 			m, ok := b.(interface {
 				LocalManage(context.Context, string, map[string]any) (any, error)

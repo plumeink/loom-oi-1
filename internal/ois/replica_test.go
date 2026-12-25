@@ -21,7 +21,9 @@ func replicaDatabase(t *testing.T) string {
 	t.Helper()
 	address := os.Getenv("LOOM_TEST_POSTGRES_URL")
 	if address == "" {
-		return filepath.Join(t.TempDir(), "shared.db") + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
+		// Replicas have independent connection pools. Acquire SQLite's write
+		// lock at BEGIN so a read-to-write upgrade cannot skip busy_timeout.
+		return filepath.Join(t.TempDir(), "shared.db") + "?_txlock=immediate"
 	}
 	db, err := sql.Open("pgx", address)
 	if err != nil {
@@ -58,7 +60,7 @@ func TestReplicaReconnect(t *testing.T) {
 	realm := protocol.ID("replica_")
 	cfg := func(c *Config) {
 		c.Core = &CoreConfig{Realm: realm, Endpoint: "ois", RedisURLEnv: "REPLICA_REDIS", DatabaseEnv: "REPLICA_DB", Peers: map[string]CorePeer{"agent": {KeyEnv: "REPLICA_KEY", ConsumerTokenEnv: "OIS_TEST_CONSUMER"}}}
-		c.Services = map[string]Service{"project": {Actions: []ServiceAction{{Name: "read_file", Source: Source{Channel: "windows-local", App: "filesystem", Action: "read_file"}}}, Access: Access{CredentialEnv: "OIS_TEST_CONSUMER"}}}
+		c.InstanceGrants = append(c.InstanceGrants, testGrant("windows-local", "filesystem"))
 	}
 	b := testFixture(t, cfg)
 	c := testFixture(t, cfg)
@@ -88,7 +90,7 @@ func TestReplicaReconnect(t *testing.T) {
 		t.Helper()
 		id := fmt.Sprintf("read-%d", n)
 		deadline := time.Now().UTC().Add(5 * time.Second)
-		e := wire.Envelope{V: 1, SchemaVersion: 1, Realm: realm, From: "agent", To: "ois", RequestID: id, Kind: "command", Type: "oi.invoke", MessageID: "message-" + id, CreatedAt: time.Now().UTC(), RoutingKey: "channel:windows-local", Deadline: &deadline, Payload: json.RawMessage(`{"service":"project","action":"read_file","expected_source":{"channel":"windows-local","app":"filesystem","action":"read_file"},"arguments":{"path":"README.md"}}`)}
+		e := wire.Envelope{V: 1, SchemaVersion: 1, Realm: realm, From: "agent", To: "ois", RequestID: id, Kind: "command", Type: "oi.invoke", MessageID: "message-" + id, CreatedAt: time.Now().UTC(), RoutingKey: "channel:windows-local", Deadline: &deadline, Payload: json.RawMessage(`{"instance_ref":"` + testRef("windows-local", "filesystem") + `","action":"read_file","expected_source":{"channel":"windows-local","app":"filesystem","action":"read_file"},"arguments":{"path":"README.md"}}`)}
 		if err := sender.Send(ctx, e); err != nil {
 			t.Fatal(err)
 		}
@@ -139,12 +141,12 @@ func TestReplicaReconnect(t *testing.T) {
 	// Start, approve and exchange on different replicas. The raw consumer
 	// credential must not be copied into the relay job or SQL catalog.
 	pair := b.must("POST", "/api/v1/consumer/pairings", "", nil, 201).data
-	c.must("POST", pair["verification_path"].(string)+"/approve", "secret-admin", map[string]any{"user_code": pair["user_code"], "services": []string{"project"}}, 200)
+	c.must("POST", pair["verification_path"].(string)+"/approve", "secret-admin", map[string]any{"user_code": pair["user_code"], "instances": []string{testRef("windows-local", "filesystem")}}, 200)
 	grant := b.must("POST", "/api/v1/consumer/pairings/"+pair["id"].(string)+"/token", "", map[string]any{"device_code": pair["device_code"]}, 200).data
 	for _, token := range []string{"secret-consumer", grant["access_token"].(string)} {
 		httpCall := make(chan reply, 1)
 		go func() {
-			httpCall <- b.request("POST", "/api/v1/exec", token, map[string]any{"service": "project", "action": "read_file", "arguments": map[string]string{"path": "via-b"}}, nil)
+			httpCall <- b.request("POST", "/api/v1/exec", token, map[string]any{"instance_ref": testRef("windows-local", "filesystem"), "action": "read_file", "expected_source": Source{Channel: "windows-local", App: "filesystem", Action: "read_file"}, "arguments": map[string]string{"path": "via-b"}}, nil)
 		}()
 		request := readTestFrame(t, conn)
 		if request.Input["path"] != "via-b" {
@@ -168,7 +170,7 @@ func TestReplicaReconnect(t *testing.T) {
 	if list := c.mcpRequest(sid, rpc(2, "tools/list", nil)); list.status != 200 || list.data["result"] == nil {
 		t.Fatalf("lost session after handover: %s", list.raw)
 	}
-	call := rpc(3, "tools/call", map[string]any{"name": "linux_exec_command", "arguments": map[string]any{"cmd": "read"}})
+	call := rpc(3, "tools/call", map[string]any{"name": c.mcpTool(sid, "exec_command"), "arguments": map[string]any{"cmd": "read"}})
 	done := make(chan reply, 1)
 	go func() { done <- b.mcpRequest(sid, call) }()
 	original := readTestFrame(t, linux)
@@ -231,7 +233,7 @@ func TestReplicaReconnect(t *testing.T) {
 
 func (f *fixture) mustDeleteMCP(t *testing.T, sid string) {
 	t.Helper()
-	r := f.request("DELETE", "/mcp/workbench", "secret-consumer", nil, map[string]string{"MCP-Session-Id": sid})
+	r := f.request("DELETE", "/mcp", "secret-consumer", nil, map[string]string{"MCP-Session-Id": sid})
 	if r.status != 204 {
 		t.Fatalf("MCP delete: %s", r.raw)
 	}

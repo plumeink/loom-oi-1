@@ -162,9 +162,9 @@ HTTPS/WSS 未设置 `ca_file` 时使用正常系统信任根。显式 CA 文件�
 
 **实例和路径。** 每个 Filesystem 实例固定一个 `root`，只读实例由 worker 执行 `read_only` 检查。为第二个根赋予独立 `app.code`、`app_config` 和 Tool 来源，例如 `filesystem-assets`。Browser 的 `state_dir`、持久 profile 设在私有目录，避免与 Filesystem 可访问根或其他可访问目录重叠。消费者仅可提交已授权的 profile 别名。每个 App 的字段约束见 [Filesystem](oiapps/filesystem.md) 和 [Browser](oiapps/browser.md)。
 
-**凭据与会话归属。** 保持管理、通道和消费者三个独立范围。以授权样例为例，OIS 进程读取 `OI_DEMO_ADMIN_TOKEN`、`OI_CHANNEL_TOKEN`、`OI_WORKBENCH_TOKEN`。OIC 用通道凭据接入，消费端用 `OI_WORKBENCH_TOKEN` 的值访问 `workbench`。OIS 注入 `access_identity = consumer:workbench:OI_WORKBENCH_TOKEN` 和 `vmcp_id = workbench`，其中后缀是凭据引用的**变量名**。Browser `profiles[].allowed_callers[]` 核对这两个字段，同一 vMCP 和凭据引用的所有客户端共享此主体。匿名 vMCP 生成 `anonymous:<vmcp_id>`，含登录态的 profile 默认不授权匿名主体。多个主体显式获准共用一个 profile 时，也共享该站点保留的登录状态。
+**凭据与会话归属。** 保持管理、通道和消费者三个独立范围。以授权样例为例，OIS 进程读取 `OI_DEMO_ADMIN_TOKEN`、`OI_CHANNEL_TOKEN`、`OI_WORKBENCH_TOKEN`。OIC 用通道凭据接入，消费端用 `OI_WORKBENCH_TOKEN` 的值访问 `workbench`。OIS 注入 `access_identity = consumer:workbench:OI_WORKBENCH_TOKEN` 和 `instance_ref = workbench`，其中后缀是凭据引用的**变量名**。Browser `profiles[].allowed_callers[]` 核对这两个字段，同一 vMCP 和凭据引用的所有客户端共享此主体。匿名 vMCP 生成 `anonymous:<instance_ref>`，含登录态的 profile 默认不授权匿名主体。多个主体显式获准共用一个 profile 时，也共享该站点保留的登录状态。
 
-Filesystem 游标和 Browser 会话句柄绑定可信主体、vMCP 与 worker 实例。`access_identity`、`vmcp_id` 由 OIS 从已认证的执行请求生成，业务参数无法改写这些值。OIS 经当次授权调用转发预览，持久状态继续只管理通道、工具和 vMCP 配置。两份 OS 样例是同一逻辑通道的替代部署。要让两台机器同时在线，为它们分配独立通道和 Tool 绑定。
+Filesystem 游标和 Browser 会话句柄绑定可信主体、实例引用与 worker 进程。`access_identity`、`instance_ref` 由 OIS 从已认证的执行请求生成，业务参数无法改写这些值。OIS 经当次授权调用转发预览，持久状态继续只管理通道、工具和 vMCP 配置。两份 OS 样例是同一逻辑通道的替代部署。要让两台机器同时在线，为它们分配独立通道和 Tool 绑定。
 
 ## 手写配置示例 · HTTP 且无 Token
 

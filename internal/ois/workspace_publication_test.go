@@ -28,7 +28,7 @@ func workspaceMemberApp(wid, code string, names ...string) protocol.AppInfo {
 
 func catalogByID(t *testing.T, f *fixture, bearer string) map[string]map[string]any {
 	t.Helper()
-	rows := f.must("GET", workspaceCatalogPath, bearer, nil, 200).data["services"].([]any)
+	rows := f.must("GET", workspaceCatalogPath, bearer, nil, 200).data["instances"].([]any)
 	out := map[string]map[string]any{}
 	for _, raw := range rows {
 		row := raw.(map[string]any)
@@ -46,7 +46,7 @@ func executeProjectCall(t *testing.T, f *fixture, ch *websocket.Conn, bearer str
 	done := make(chan reply, 1)
 	go func() { done <- f.request("POST", "/api/v1/exec", bearer, request, nil) }()
 	frame := readTestFrame(t, ch)
-	if frame.Type != "invoke" || frame.Context.VMCPID != request["service"] {
+	if frame.Type != "invoke" || frame.Context.InstanceRef != request["instance_ref"] {
 		t.Fatal(frame)
 	}
 	if err := ch.WriteJSON(protocol.ResultFrame(frame.CallID, map[string]bool{"ok": true})); err != nil {
@@ -69,13 +69,13 @@ func TestManagerGrantIsOptInAndScopedToOneHost(t *testing.T) {
 	}
 	pair := f.must("POST", "/api/v1/consumer/pairings", "", nil, 201).data
 	path := pair["verification_path"].(string)
-	scopes := f.must("GET", path+"/services", "secret-admin", nil, 200).data
+	scopes := f.must("GET", path+"/instances", "secret-admin", nil, 200).data
 	if managers := scopes["workspace_managers"].([]any); len(managers) != 1 || managers[0] != mid {
 		t.Fatal(scopes)
 	}
-	approval := map[string]any{"user_code": pair["user_code"], "services": []string{mid}}
+	approval := map[string]any{"user_code": pair["user_code"], "instances": []string{mid}}
 	f.must("POST", path+"/approve", "secret-admin", approval, 400)
-	delete(approval, "services")
+	delete(approval, "instances")
 	approval["workspace_managers"] = []string{managerID("windows-local")}
 	f.must("POST", path+"/approve", "secret-admin", approval, 400)
 	approval["workspace_managers"] = []string{mid}
@@ -87,7 +87,7 @@ func TestManagerGrantIsOptInAndScopedToOneHost(t *testing.T) {
 	if len(rows) != 1 || row["host"] != host || row["ready"] != true || row["metadata"].(map[string]any)["capabilities"].([]any)[0] != managerCapability || len(row["actions"].([]any)) != 8 {
 		t.Fatal(rows)
 	}
-	req := map[string]any{"service": mid, "action": "list_workspaces", "arguments": map[string]any{}, "idempotency_key": "request-1"}
+	req := map[string]any{"instance_ref": mid, "action": "list_workspaces", "arguments": map[string]any{}, "idempotency_key": "request-1"}
 	f.must("POST", "/api/v1/exec", bearer, req, 400)
 	req["expected_source"] = Source{Channel: host, App: manager.App, Action: "list_workspaces"}
 	frame := executeProjectCall(t, f, ch, bearer, req)
@@ -98,11 +98,11 @@ func TestManagerGrantIsOptInAndScopedToOneHost(t *testing.T) {
 	if rows := catalogByID(t, f, bearer); len(rows) != 1 || rows[mid] == nil {
 		t.Fatal(rows)
 	}
-	req["service"] = managerID("windows-local")
+	req["instance_ref"] = managerID("windows-local")
 	f.must("POST", "/api/v1/exec", bearer, req, 403)
-	f.must("DELETE", "/api/v1/services/workbench", "secret-admin", nil, 204)
+	f.must("DELETE", "/api/v1/instances/workbench", "secret-admin", nil, 404)
 	if rows := catalogByID(t, f, bearer); len(rows) != 1 {
-		t.Fatal("unrelated service deletion revoked manager grant")
+		t.Fatal("attempt to delete a binding revoked manager grant")
 	}
 	f.must("DELETE", "/api/v1/consumer/grants/"+g["grant_id"].(string), "secret-admin", nil, 204)
 	f.must("GET", workspaceCatalogPath, bearer, nil, 401)
@@ -136,16 +136,16 @@ func TestProjectPublicationAndFixedInstanceDispatch(t *testing.T) {
 	if len(rows) != 2 || len(rows[aid]["actions"].([]any)) != 2 || len(rows[bid]["actions"].([]any)) != 1 {
 		t.Fatal(rows)
 	}
-	if row := rows[aid]; row["workspace_id"] != "ws_a" || row["manager_service"] != managerID(host) || row["metadata"].(map[string]any)["capabilities"].([]any)[0] != projectCapability {
+	if row := rows[aid]; row["metadata"].(map[string]any)["workspace_id"] != "ws_a" || row["metadata"].(map[string]any)["manager_ref"] != managerID(host) || row["metadata"].(map[string]any)["capabilities"].([]any)[0] != projectCapability {
 		t.Fatal(row)
 	}
 	if mgmt := catalogByID(t, f, "management-secret"); len(mgmt) != 1 || mgmt[managerID(host)] == nil {
 		t.Fatal(mgmt)
 	}
-	f.must("DELETE", "/api/v1/services/"+aid, "secret-admin", nil, 409)
-	f.must("DELETE", "/api/v1/services/"+managerID(host), "secret-admin", nil, 409)
+	f.must("DELETE", "/api/v1/instances/"+aid, "secret-admin", nil, 404)
+	f.must("DELETE", "/api/v1/instances/"+managerID(host), "secret-admin", nil, 404)
 	selection := workspaceSelection{Ref: "ws_a", Revision: rows[aid]["revision"].(string)}
-	req := map[string]any{"service": aid, "action": "read", "arguments": map[string]any{}, "workspace": selection, "expected_source": Source{Channel: host, App: b.App, Action: "read"}}
+	req := map[string]any{"instance_ref": aid, "action": "read", "arguments": map[string]any{}, "expected_revision": selection.Revision, "expected_source": Source{Channel: host, App: b.App, Action: "read"}}
 	f.must("POST", "/api/v1/exec", "exec-secret", req, 409)
 	req["expected_source"] = Source{Channel: host, App: a.App, Action: "read"}
 	f.must("POST", "/api/v1/exec", "management-secret", req, 401)

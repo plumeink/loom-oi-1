@@ -27,7 +27,7 @@ func TestHostPairingAndPublication(t *testing.T) {
 	path := root + "/" + p["pairing_id"].(string)
 	exchange := map[string]any{"poll_token": p["poll_token"]}
 	f.must("POST", path+"/exchange", "", exchange, 202)
-	choice := map[string]any{"code": p["code"], "management_actions": []string{"get_host"}, "publish_services": []string{"browser"}}
+	choice := map[string]any{"code": p["code"], "management_actions": []string{"get_host"}}
 	f.must("POST", path+"/approve", "secret-consumer", choice, 401)
 	f.must("POST", path+"/approve", "secret-admin", choice, 200)
 	device := f.must("POST", path+"/exchange", "", exchange, 200).data
@@ -40,7 +40,7 @@ func TestHostPairingAndPublication(t *testing.T) {
 		t.Fatalf("bind %+v", r)
 	}
 	app := func(id string, actions ...string) protocol.AppInfo {
-		a := protocol.AppInfo{App: id, Ready: true, Service: &protocol.ServiceDeclaration{Name: id, Actions: actions, AutoPublish: true}}
+		a := protocol.AppInfo{App: id, Ready: true, Exports: &protocol.AppExports{Name: id, Actions: actions}}
 		for _, action := range actions {
 			a.Actions = append(a.Actions, protocol.ActionInfo{Name: action, Ready: true, InputSchema: map[string]any{"type": "object"}})
 		}
@@ -59,27 +59,27 @@ func TestHostPairingAndPublication(t *testing.T) {
 		}
 	}
 	register()
-	const list = "/api/v1/consumer/services"
+	const list = "/api/v1/consumer/instances"
 	r := f.must("GET", list, "", nil, 200)
 	if strings.Contains(r.raw, "oic-dev-machine") || strings.Contains(r.raw, "browser") {
 		t.Fatal("leaked protected services")
 	}
-	mgmt := f.must("GET", "/api/v1/services/oic-dev-machine", "secret-admin", nil, 200)
+	mgmt := f.must("GET", "/api/v1/instances/oic-dev-machine", "secret-admin", nil, 200)
 	if !strings.Contains(mgmt.raw, "loom.oic.v1") || strings.Contains(mgmt.raw, "uninstall_app") {
 		t.Fatal(mgmt.raw)
 	}
-	if strings.Contains(f.must("GET", "/api/v1/services/browser", "secret-admin", nil, 200).raw, "loom.oic.v1") {
+	if strings.Contains(f.must("GET", "/api/v1/instances/"+testRef("dev-machine", "browser"), "secret-admin", nil, 200).raw, "loom.oic.v1") {
 		t.Fatal("spoofed capability")
 	}
-	f.must("GET", "/api/v1/services/unapproved", "secret-admin", nil, 404)
+	f.must("GET", "/api/v1/instances/"+testRef("dev-machine", "unapproved"), "secret-admin", nil, 200)
 	cp := f.must("POST", "/api/v1/consumer/pairings", "", nil, 201).data
-	f.must("POST", "/pair/"+cp["id"].(string)+"/approve", "secret-admin", map[string]any{"user_code": cp["user_code"], "services": []string{"oic-dev-machine"}}, 200)
+	f.must("POST", "/pair/"+cp["id"].(string)+"/approve", "secret-admin", map[string]any{"user_code": cp["user_code"], "instances": []string{"oic-dev-machine"}}, 200)
 	grant := f.must("POST", "/api/v1/consumer/pairings/"+cp["id"].(string)+"/token", "", map[string]any{"device_code": cp["device_code"]}, 200).data
 	creds := grant["access_token"].(string)
 	if r := f.must("GET", list, creds, nil, 200); !strings.Contains(r.raw, "oic-dev-machine") || strings.Contains(r.raw, "browser") {
 		t.Fatalf("bad grant %s", r.raw)
 	}
-	body := map[string]any{"service": "oic-dev-machine", "action": "get_host", "arguments": map[string]any{}, "expected_source": Source{Channel: "dev-machine", App: "oic", Action: "get_host"}}
+	body := map[string]any{"instance_ref": "oic-dev-machine", "action": "get_host", "arguments": map[string]any{}, "expected_source": Source{Channel: "dev-machine", App: "oic", Action: "get_host"}}
 	responses := make(chan reply, 1)
 	go func() { responses <- f.request("POST", "/api/v1/exec", creds, body, nil) }()
 	frame := readTestFrame(t, c)

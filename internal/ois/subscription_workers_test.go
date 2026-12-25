@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/wyw-ai/loom-oi/internal/oic"
@@ -20,10 +21,8 @@ func workerSubscriptionFixture(t *testing.T) *fixture {
 		// on slow disks. Timeout behavior has its own short-deadline fixture.
 		cfg.Server.RequestTimeoutMS = 15000
 		cfg.Core = &CoreConfig{Realm: protocol.ID("test_"), Endpoint: "ois", RedisURLEnv: "WORKER_TEST_REDIS"}
-		cfg.Services = map[string]Service{
-			"feed": {Events: []ServiceEvent{{Name: "item", Source: EventSource{"linux-151", "source", "item"}}}, Access: Access{CredentialEnv: "OIS_TEST_CONSUMER"}},
-		}
-		grant := AppConsumer{CredentialEnv: "OIS_TEST_CONSUMER", Services: []string{"feed"}}
+		cfg.InstanceGrants = []InstanceGrant{testGrant("linux-151", "source")}
+		grant := AppConsumer{CredentialEnv: "OIS_TEST_CONSUMER", Instances: []string{testRef("linux-151", "source")}}
 		for id, ch := range cfg.Channels {
 			ch.AppConsumers = map[string]AppConsumer{"rules": grant, "oic": grant}
 			cfg.Channels[id] = ch
@@ -31,15 +30,19 @@ func workerSubscriptionFixture(t *testing.T) *fixture {
 	})
 }
 
+func itemPublisher() protocol.AppInfo {
+	return protocol.AppInfo{App: "source", Ready: true, Events: []protocol.EventInfo{{Name: "item"}}}
+}
+
 func TestWorkerSubscriptionsFollowFullRegistration(t *testing.T) {
 	f := workerSubscriptionFixture(t)
 	const channel = "windows-local"
 	apps := []protocol.AppInfo{{App: "rules", Ready: true, WorkerIDs: []string{"first", "second"}}}
-	link := f.connectWithApps("linux-151", apps)
+	link := f.connectWithApps("linux-151", append(apps, itemPublisher()))
 	subscribe := func(app, worker string, allowed bool) {
 		t.Helper()
 		id := protocol.ID("req_")
-		if err := link.WriteJSON(protocol.Frame{Type: "subscribe", CallID: id, ChildID: id, App: app, WorkerID: worker, Service: "feed", Event: "item"}); err != nil {
+		if err := link.WriteJSON(protocol.Frame{Type: "subscribe", CallID: id, ChildID: id, App: app, WorkerID: worker, InstanceRef: testRef("linux-151", "source"), Event: "item"}); err != nil {
 			t.Fatal(err)
 		}
 		reply := readTestFrame(t, link)
@@ -106,7 +109,7 @@ func TestStartupSubscriberProcess(t *testing.T) {
 		os.Exit(2)
 	}
 	out.Encode(protocol.Frame{Type: "ready", Protocol: 1, Handlers: []string{"probe"}})
-	out.Encode(protocol.Frame{Type: "subscribe", CallID: "listen", Service: "feed", Event: "item"})
+	out.Encode(protocol.Frame{Type: "subscribe", CallID: "listen", InstanceRef: testRef("linux-151", "source"), Event: "item"})
 	if in.Decode(&reply) != nil || reply.Type != "result" || reply.CallID != "listen" || os.WriteFile("receipt", reply.Result, 0600) != nil {
 		os.Exit(3)
 	}
@@ -115,6 +118,7 @@ func TestStartupSubscriberProcess(t *testing.T) {
 
 func TestStartupSubscriptionReclaimedAfterWorkerExit(t *testing.T) {
 	f := workerSubscriptionFixture(t)
+	source := f.connectWithApps("linux-151", []protocol.AppInfo{itemPublisher()})
 	dir := t.TempDir()
 	write := func(name string, data any) string {
 		t.Helper()
@@ -153,7 +157,9 @@ func TestStartupSubscriptionReclaimedAfterWorkerExit(t *testing.T) {
 			go func() { done <- h.Run(ctx) }()
 			t.Cleanup(func() { cancel(); <-done })
 		}
-		awaitCondition(t, func() bool {
+		// Wait for the real subprocess, including -race exit handling and
+		// propagation of the updated worker snapshot, within the fixture budget.
+		awaitConditionWithin(t, time.Duration(f.s.cfg.Server.RequestTimeoutMS)*time.Millisecond, func() bool {
 			data, _ := os.ReadFile(filepath.Join(dir, "receipt"))
 			var receipt struct {
 				ID string `json:"subscription_id"`
@@ -175,7 +181,6 @@ func TestStartupSubscriptionReclaimedAfterWorkerExit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	source := f.connectWithApps("linux-151", []protocol.AppInfo{{App: "source", Ready: true, Events: []protocol.EventInfo{{Name: "item"}}}})
 	if err := source.WriteJSON(protocol.Frame{Type: "publish", App: "source", CallID: "publish", EventID: "after-exit", Event: "item"}); err != nil {
 		t.Fatal(err)
 	}

@@ -21,9 +21,27 @@
 
 写入按实例、可信调用者、操作和 `request_id` 查重，重试先核权并核对原参数，再返回原回执。同键异参或基于旧修订的新写入均拒绝。一次并发修改只能有一份成功。暂停或撤销须能在程序不可用时完成。暂停保留配置和进度，恢复先说明可补范围。两种操作都阻止旧修订继续派发，释放该用途独占的等待、订阅和额度。共享订阅、其他用途的预留、源消息和 Code Mode 程序各自保留。
 
+<a id="chat-participation"></a>
+
+## 群聊参与与接管
+
+RA Chat 插件负责身份自动绑定、默认收件订阅、提及和回复识别、私有会话路由及显式回群。OIS 按获准实例转送事件和调用。规则引擎是可选的外部决策方。接管单位是同一 Chat 部署、接收 Actor 和 Scope。先停用该范围的直接唤醒，确认在途交办、最后覆盖位置与未处理范围，再启用外部规则。切回时同样先停规则，核对未知回执和未交办项。仅切换策略不能证明已经完成交接。规则无权使用 RA 受信多身份网关的任意身份调用能力。
+
+### 群消息与定向答复
+
+- 按群观察时，`params.after_position` 必填，整数 0 表示从该群最早可读记录开始。事件及补读只处理该位置之后的消息。选择当前已交接位置可避免重新唤醒旧消息。站点的 `sources[]` 须绑定单一身份 Chat 视图的完整 `receiver`，只授予读取该视图所需的 `message_received`、`get_message` 和 `read_history`。忽略自己的消息。可附加完整 `author`、`mention` 和文本条件，普通群消息无需原问题和引用。多个条件同时成立才命中。
+- 等待特定答复时，`params.author`、`params.reply_to` 须同时给出。从原问题开始补读，引用、作者和群必须一致。只允许这类规则设置 `review_due_ms`。两种起点互斥。内置处理分别为 `message` 和 `reply` 修订 `1`，也可以使用已授权、固定修订的 Code Mode。消息规则无过滤条件时默认只观察，不能靠遗漏字段订阅全群推理。
+- 普通群规则参数示例为 `{"after_position":18,"mention":{"issuer":"ra.lab","subject":"test"},"required_terms":["复现"]}`，配合 `handler: {"builtin":"message","revision":"1"}`。用 `preview_rule` 预演本人、其他群、未提及和有效消息后，再用 `apply_rule` 启用。查看 `get_rule` 的连续位置和 `list_decisions` 的回执。
+
+### 固定 RA 入口
+
+管理员在站点来源中设置 `deployment`、`receiver` 和 `ra_target`，在固定目标 `targets[]` 上设置 `mode: ra`。部署标识取与 RA 相同的 Chat 签发方，`ra_target` 必须等于固定实例引用。只允许指向已绑定到该接收 Agent 的 `call_agent`，规则参数不能选择另一个 Agent 或传入私有 Session ID。交办仅带消息定位和 `occasion_key = ["chat", deployment, scope_id]`。RA 将目标、调用身份和场合共同用于私有会话复用。切换交办方后不能假设沿用旧 Session，仍按群历史接续。
+
+同一接收身份、部署、群、消息和固定目标只应产生一次有效交办。原请求失去回复时仅用同一 OIC 调用标识、同一输入，在复核权限后重试。固定入口仅返回 `delivery_id`，不能据此推断推理完成或已有回信。没有状态查询与撤销能力时保留不确定结果。One 的注意力入口另有查询、撤销与复查协议，沿用下文的用途和原决定。跨执行器交接仍须按[接手契约](#handoff)核对，不能依赖跨实例自动去重。
+
 ## 一条规则如何生效
 
-以下是 `apply_rule` 的示例输入。One 在原事项登记等待，为这份执行配置给出受限的目的引用。`chat`、`checks` 和 `one` 是示例 Service，`r3` 代指保存回执给出的不可变修订字符串。接收视图绑定在 `chat_main` 上的 Jev。部署时从实际目录核实固定来源，应用保存具体绑定及版本。
+以下是 `apply_rule` 的示例输入。One 在原事项登记等待，为这份执行配置给出受限的目的引用。`chat`、`checks` 和 `one` 是从授权目录取得的实例引用（目标语义示例，含来源与范围），`r3` 代指保存回执给出的不可变修订字符串。接收视图绑定在 `chat_main` 上的 Jev。部署时从实际目录核实固定来源，应用保存具体绑定及版本。
 
 ```json
 {
@@ -32,12 +50,12 @@
     "rule_id": "follow-hansion-api",
     "purpose_ref": "review-api-v7",
     "enabled": true,
-    "source": {"service": "chat", "event": "message_received", "view_id": "view-jev", "scope_id": "scope-api"},
+    "source": {"instance_ref": "chat", "event": "message_received", "view_id": "view-jev", "scope_id": "scope-api"},
     "params": {"author": {"issuer": "chat.local", "subject": "hansion"}, "reply_to": "msg-api"},
-    "handler": {"service": "checks", "action": "api-reply-check", "revision": "r3"},
+    "handler": {"instance_ref": "checks", "action": "api-reply-check", "revision": "r3"},
     "budget": {"max_model_calls_per_event": 1},
     "effects": ["ignore", "observe", "wait", "call_agent"],
-    "target": {"service": "one", "action": "call_agent"}
+    "target": {"instance_ref": "one", "action": "call_agent"}
   }
 }
 ```
@@ -86,7 +104,7 @@
 
 ## 证据与受限推理
 
-例如 `api-reply-check` 要判断第七版接口的游标字段。身份、引用和结构化答复已足够时直接返回，未安装模型服务也可运行这种规则。有歧义时，按程序修订中声明的依赖走普通 OI Service。下表为来源签名，实际使用固定的发布成员和获准范围。
+例如 `api-reply-check` 要判断第七版接口的游标字段。身份、引用和结构化答复已足够时直接返回，未安装模型服务也可运行这种规则。有歧义时，按程序修订中声明的依赖调用获准的具体实例成员。下表为来源签名，实际使用固定的发布成员和获准范围。
 
 | 待核实的内容 | 可按需绑定的成员 | 采用结果前核对 |
 | --- | --- | --- |

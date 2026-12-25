@@ -11,9 +11,9 @@ func TestChannelResourceRoundTripsGrantsOnline(t *testing.T) {
 	ch := Channel{
 		ExpectedHostID: "linux-151", CredentialEnv: "OIS_TEST_LINUX",
 		ManagedApps: []string{"bash"}, DelegateActions: []string{"bash.exec_command"},
-		ManagementActions: []string{"install_app"}, PublishServices: []string{"terminal"},
-		ManagementCredentialEnv: "OIS_TEST_ADMIN", PublishCredentialEnv: "OIS_TEST_CONSUMER",
-		AppConsumers: map[string]AppConsumer{"bash": {Services: []string{"workbench"}, CredentialEnv: "OIS_TEST_CONSUMER"}},
+		ManagementActions:       []string{"install_app"},
+		ManagementCredentialEnv: "OIS_TEST_ADMIN", ProjectCredentialEnv: "OIS_TEST_CONSUMER",
+		AppConsumers: map[string]AppConsumer{"bash": {Instances: []string{"workbench"}, CredentialEnv: "OIS_TEST_CONSUMER"}},
 	}
 	f := testFixture(t, func(c *Config) { c.Channels["linux-151"] = ch })
 	f.connect("linux-151")
@@ -35,7 +35,7 @@ func TestChannelResourceRoundTripsGrantsOnline(t *testing.T) {
 	r.data["id"] = "other"
 	f.must("PUT", path, "secret-admin", r.data, 400)
 	r.data["id"] = "linux-151"
-	delete(r.data, "publish_services")
+	delete(r.data, "managed_apps")
 	f.must("PUT", path, "secret-admin", r.data, 409)
 	check(f.must("GET", path, "secret-admin", nil, 200))
 }

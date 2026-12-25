@@ -22,9 +22,10 @@ func deviceFixture(t *testing.T, ttl time.Duration) (*device, frame) {
 	req := frame{Handler: "capture_surface", Input: map[string]any{
 		"operation_id": "job", "controller_generation": 1.0, "intent_revision": 1.0, "surface_id": "sandbox"}}
 	req.Context.Identity = "user"
+	req.Context.InstanceRef = "device"
 	req.Context.Grant = executionGrant{Operation: "job", Generation: 1, Intent: 1,
 		Expires: time.Now().Add(ttl).UnixMilli(), Program: "walk", Revision: "approved",
-		Surface: "sandbox", Service: "device", Actions: []string{"capture_surface", "input_step", "stop_input", "get_input_state"},
+		Surface: "sandbox", InstanceRef: "device", Actions: []string{"capture_surface", "input_step", "stop_input", "get_input_state"},
 		Keys: []string{"d", "w"}, MaxDuration: 500, MaxSteps: 2, MaxObservations: 240}
 	return d, req
 }

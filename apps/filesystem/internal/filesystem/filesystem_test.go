@@ -93,7 +93,7 @@ func run(t *testing.T, s *Service, handler string, input Object) (Object, *Failu
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s.Call(context.Background(), Request{"call-1", handler, "identity", "vmcp", parsed.(Object)})
+	return s.Call(context.Background(), Request{"call-1", handler, "identity", "instanceRef", parsed.(Object)})
 }
 func ok(t *testing.T, s *Service, handler string, input Object) Object {
 	t.Helper()
@@ -174,7 +174,7 @@ func TestConfinementAndConflictingWrites(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, e := s.Call(context.Background(), Request{ID: content, Handler: "write_file", Identity: "same", VMCP: "vmcp", Input: Object{"path": "file", "mode": "replace", "content": content, "expected_revision": r["revision"]}})
+			_, e := s.Call(context.Background(), Request{ID: content, Handler: "write_file", Identity: "same", InstanceRef: "instanceRef", Input: Object{"path": "file", "mode": "replace", "content": content, "expected_revision": r["revision"]}})
 			results <- e
 		}()
 	}

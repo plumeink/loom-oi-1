@@ -23,7 +23,7 @@ func Err(code, message string) *Error { return &Error{Code: code, Message: messa
 
 type Context struct {
 	AccessIdentity string `json:"access_identity"`
-	VMCPID         string `json:"vmcp_id"`
+	InstanceRef    string `json:"instance_ref"`
 }
 
 // Frame contains only the start/ready/invoke/result/error/cancel worker

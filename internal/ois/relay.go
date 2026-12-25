@@ -16,16 +16,18 @@ import (
 // crosses the ownership boundary. Never write the bearer into a job.
 type relayGrantKey struct{}
 type relayScope struct {
-	Execution   *executionCall `json:"execution,omitempty"`
-	Origin      *appOrigin     `json:"origin,omitempty"`
-	Delegated   bool           `json:"delegated,omitempty"`
-	MCP         *mcpWork       `json:"mcp,omitempty"`
-	Paired      bool           `json:"paired"`
-	Secure      bool           `json:"secure"`
-	MCPIdentity string         `json:"mcp_identity,omitempty"`
-	Environment string         `json:"environment"`
-	Access      Access         `json:"access"`
-	Host        string         `json:"host"`
+	DeviceRecipient string         `json:"device_recipient,omitempty"`
+	DeviceRegistry  bool           `json:"device_registry,omitempty"`
+	Execution       *executionCall `json:"execution,omitempty"`
+	Origin          *appOrigin     `json:"origin,omitempty"`
+	Delegated       bool           `json:"delegated,omitempty"`
+	MCP             *mcpWork       `json:"mcp,omitempty"`
+	Paired          bool           `json:"paired"`
+	Secure          bool           `json:"secure"`
+	MCPIdentity     string         `json:"mcp_identity,omitempty"`
+	Environment     string         `json:"environment"`
+	Access          Access         `json:"access"`
+	Host            string         `json:"host"`
 }
 
 func (s *Server) relay(ctx context.Context, req execRequest, scope relayScope, bearer string) (string, outcome) {
@@ -93,8 +95,19 @@ func (s *Server) awaitRelayInterval(ctx context.Context, key, id string, interva
 }
 func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob) (string, outcome) {
 	req, scope := job.Request, job.Relay
+	if scope.DeviceRecipient != "" {
+		ctx, cancel := context.WithDeadline(ctx, *w.Command.Deadline)
+		defer cancel()
+		if p := s.cfg.DeviceInvites; p == nil || !matchesIssuerDigest(p, w.Principal) ||
+			*req.ExpectedSource != (Source{Channel: scope.Host, App: "oic", Action: req.Action}) {
+			return "", outcome{err: protocol.Err("FORBIDDEN", "device issuer or channel changed")}
+		}
+		// The owner repeats enrollment, device consent and action checks.
+		ctx = context.WithValue(ctx, nativeCommandKey{}, w)
+		return s.invokeDevice(ctx, scope.DeviceRecipient, *req.ExpectedSource, req.Arguments, "")
+	}
 	s.mu.RLock()
-	svc, ok := s.state.Services[req.Service]
+	svc, ok := s.state.Bindings[req.InstanceRef]
 	valid := ok && svc.Access == scope.Access && s.state.Channels[req.ExpectedSource.Channel].ExpectedHostID == scope.Host
 	s.mu.RUnlock()
 	bearer := ""
@@ -102,9 +115,15 @@ func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob)
 	defer cancel()
 	if scope.Origin != nil {
 		s.mu.RLock()
-		consumer, allowed := s.appScopeLocked(*scope.Origin, req.Service)
+		var consumer AppConsumer
+		var allowed bool
+		if scope.DeviceRegistry {
+			consumer, allowed = s.registryScopeLocked(*scope.Origin, req.InstanceRef, req.Action, req.ExpectedSource)
+		} else {
+			consumer, allowed = s.appScopeLocked(*scope.Origin, req.InstanceRef)
+		}
 		s.mu.RUnlock()
-		bearer = consumer.token(req.Service)
+		bearer = consumer.token(req.InstanceRef)
 		valid = valid && allowed && scope.Origin.principal(bearer) == w.Principal
 		ctx, stop := s.watchCancellation(ctx, w.ID)
 		defer stop()
@@ -112,7 +131,7 @@ func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob)
 			return "", outcome{err: protocol.Err("FORBIDDEN", "App consumer authorization changed")}
 		}
 		ctx = context.WithValue(ctx, nativeCommandKey{}, w)
-		return s.invoke(ctx, req.Service, req.Action, req.Arguments, bearer, true, "", req.ExpectedSource, nil, req.IdempotencyKey, req.ExpectedRevision)
+		return s.invoke(ctx, req.InstanceRef, req.Action, req.Arguments, bearer, true, "", req.ExpectedSource, req.IdempotencyKey, req.ExpectedRevision)
 	}
 	if scope.Paired {
 		ctx = context.WithValue(ctx, relayGrantKey{}, w.Principal)
@@ -137,5 +156,5 @@ func (s *Server) executeRelay(ctx context.Context, w storage.Work, job localJob)
 		defer stop()
 		ctx = tracked
 	}
-	return s.invoke(ctx, req.Service, req.Action, req.Arguments, bearer, scope.Secure, scope.MCPIdentity, req.ExpectedSource, req.Workspace, req.IdempotencyKey, req.ExpectedRevision)
+	return s.invoke(ctx, req.InstanceRef, req.Action, req.Arguments, bearer, scope.Secure, scope.MCPIdentity, req.ExpectedSource, req.IdempotencyKey, req.ExpectedRevision)
 }

@@ -36,6 +36,7 @@ class Model(BaseHTTPRequestHandler):
         current = messages[last]["content"].rsplit("\n本次事件\n", 1)[-1]
         msg = {"role": "assistant", "content": "仅供私人复查"}
         if "用途 v7" in current and not any(m["role"] == "tool" for m in messages[last:]):
+            clock, = [t["function"]["name"] for t in body["tools"] if t["function"]["description"] == "Check clock"]
             msg = {
                 "role": "assistant",
                 "content": None,
@@ -43,7 +44,7 @@ class Model(BaseHTTPRequestHandler):
                     {
                         "id": "fixture_" + secrets.token_hex(12),
                         "type": "function",
-                        "function": {"name": "time_dquery", "arguments": "{}"},
+                        "function": {"name": clock, "arguments": "{}"},
                     }
                 ],
             }
@@ -128,23 +129,30 @@ def test(stack, root, chat, one, ra):
             time.sleep(0.04)
         raise RuntimeError("local test process failed to start")
 
+    sys.path.insert(0, str(chat / "tests"))
+    from pg_fixture import isolated_database
+    database = isolated_database(stack)
+    with (root / "chat.pg").open("x", encoding="utf-8") as secret:
+        os.chmod(secret.name, 0o600)
+        secret.write(database)
+    bus = {key: os.environ[key] for key in ("LOOM_REDIS_URL", "LOOM_REDIS_STREAM", "LOOM_EVENT_BUS")}
     chat_key, attention = secrets.token_hex(32), secrets.token_hex(32)
     (root / "chat.token").write_text(chat_key, encoding="ascii")
     (root / "attention.token").write_text(attention, encoding="ascii")
     port = ephemeral()
     proc = service(
-        [sys.executable, "-B", str(chat / "server.py"), "--db", str(root / "chat.db"), "--port", str(port)],
+        [sys.executable, "-B", str(chat / "server.py"), "--port", str(port)],
         ONE_ISSUER="chat.local",
-        ONE_CHAT_TOKEN=chat_key,
+        ONE_CHAT_TOKEN=chat_key, LOOM_DATABASE_URL=database, **bus,
     )
     check_health(proc, port)
 
-    def send(user, **args):
+    def send(user, action="send_message", **args):
         actor = json.dumps({"issuer": "chat.local", "subject": user}).encode()
         with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as conn:
             conn.request(
                 "POST",
-                "/api/action/send_message",
+                "/api/action/" + action,
                 json.dumps(args).encode(),
                 {
                     "Authorization": "Bearer " + chat_key,
@@ -187,7 +195,7 @@ def test(stack, root, chat, one, ra):
     agent = service(
         [shutil.copy2(ra, root)],
         LOOM_HOME=str(root / "ra"),
-        LOOM_EVENT_BUS="local",
+        **bus,
         LOOM_BIND=f"127.0.0.1:{ra_port}",
         LOOM_DEFAULT_MODEL="test",
         ONE_HOST_TOKEN=host,
@@ -234,7 +242,11 @@ def test(stack, root, chat, one, ra):
     proxy.one, proxy.lost = one_port, []
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     stack.callback(proxy.shutdown)
-    print(json.dumps({**first, "chat_port": port, "one_port": proxy.server_port}), flush=True)
+    group = send("alice", "create_group", title="project",
+                 members=[{"issuer": "chat.local", "subject": name} for name in ("hansion", "bob")])["scope_id"]
+    receiver = [{"issuer": "chat.local", "subject": "alice"}]
+    boundary = send("bob", scope_id=group, content="already processed", mentions=receiver)
+    print(json.dumps({**first, "chat_port": port, "one_port": proxy.server_port, "group": boundary}), flush=True)
     if not sys.stdin.readline():
         return
     send("hansion", scope_id=first["scope_id"], content="晚上一起玩？")
@@ -245,7 +257,10 @@ def test(stack, root, chat, one, ra):
     }
     answer = send("hansion", **args)
     assert answer == send("hansion", **args)
-    print(json.dumps(answer), flush=True)
+    send("alice", scope_id=group, content="own message")
+    send("hansion", scope_id=group, content="no mention")
+    mention = send("bob", scope_id=group, content="please reproduce", mentions=receiver)
+    print(json.dumps({**answer, "group": mention}), flush=True)
     if not sys.stdin.readline():
         return
     with closing(sqlite3.connect(root / "rules.sqlite")) as db:

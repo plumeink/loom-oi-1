@@ -17,9 +17,9 @@ func TestEventRetentionAndReplayFloor(t *testing.T) {
 	f := testFixture(t, func(c *Config) {
 		c.Core = &CoreConfig{Realm: protocol.ID("test_"), Endpoint: "ois", RedisURLEnv: "RETENTION_TEST_REDIS", DatabaseEnv: "RETENTION_TEST_DB"}
 		c.Server.EventHistoryLimit = 2
-		c.Services = map[string]Service{"feed": {Events: []ServiceEvent{{Name: "item", Source: src}}, Access: Access{CredentialEnv: "OIS_TEST_CONSUMER"}}}
+		c.InstanceGrants = []InstanceGrant{testGrant("linux-151", "source")}
 		ch := c.Channels["windows-local"]
-		ch.AppConsumers = map[string]AppConsumer{"rules": {CredentialEnv: "OIS_TEST_CONSUMER", Services: []string{"feed"}}}
+		ch.AppConsumers = map[string]AppConsumer{"rules": {CredentialEnv: "OIS_TEST_CONSUMER", Instances: []string{testRef("linux-151", "source")}}}
 		c.Channels["windows-local"] = ch
 	})
 	source := f.connectWithApps(src.Channel, []protocol.AppInfo{{App: src.App, Ready: true, Events: []protocol.EventInfo{{Name: src.Event}}}})
@@ -65,9 +65,9 @@ func TestEventRetentionAndReplayFloor(t *testing.T) {
 	f.s.mu.RLock()
 	origin := f.s.originLocked(src)
 	f.s.mu.RUnlock()
-	binding := storage.Digest("events", origin, "feed", "item", "secret-consumer")
+	binding := storage.Digest("events", origin, testRef("linux-151", "source"), "item", "secret-consumer")
 	expired := f.s.eventCursor(binding, 0)
-	r := f.request("GET", "/api/v1/consumer/events?service=feed&event=item", "secret-consumer", nil, map[string]string{"Last-Event-ID": expired})
+	r := f.request("GET", "/api/v1/consumer/events?instance_ref="+testRef("linux-151", "source")+"&event=item", "secret-consumer", nil, map[string]string{"Last-Event-ID": expired})
 	if r.status != 410 || r.errorCode() != "CURSOR_EXPIRED" {
 		t.Fatalf("SSE accepted stale position: %v", r)
 	}

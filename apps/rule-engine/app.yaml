@@ -21,7 +21,7 @@ actions:
         rule_id: {type: string}
       additionalProperties: false
   apply_rule:
-    description: Create, replace or pause a complete rule by revision
+    description: Set or pause a rule by revision. Use after_position for group messages or author and reply_to for a specific reply.
     input_schema:
       type: object
       required: [spec, request_id]

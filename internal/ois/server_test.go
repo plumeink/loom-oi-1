@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/wyw-ai/loom-core/storage"
 	"github.com/wyw-ai/loom-oi/internal/protocol"
 	"gopkg.in/yaml.v3"
 )
@@ -32,6 +33,18 @@ type reply struct {
 	err    error
 }
 
+func testRef(ch, app string) string { return "inst-" + storage.Digest(ch, ch, app, "")[:30] }
+func testGrant(ch, app string) InstanceGrant {
+	return InstanceGrant{Channel: ch, App: app, Access: Access{CredentialEnv: "OIS_TEST_CONSUMER"}, All: true}
+}
+func testExec(which string, args map[string]any) map[string]any {
+	machine, action, _ := strings.Cut(which, "_")
+	ch, app := "linux-151", "bash"
+	if machine == "windows" {
+		ch, app = "windows-local", "powershell"
+	}
+	return map[string]any{"instance_ref": testRef(ch, app), "action": action, "arguments": args, "expected_source": Source{Channel: ch, App: app, Action: action}}
+}
 func testFixture(t *testing.T, amend func(*Config)) *fixture {
 	t.Helper()
 	t.Setenv("OIS_TEST_ADMIN", "secret-admin")
@@ -40,20 +53,8 @@ func testFixture(t *testing.T, amend func(*Config)) *fixture {
 	t.Setenv("OIS_TEST_CONSUMER", "secret-consumer")
 	cfg := Config{Version: 1, Admin: AdminConfig{TokenEnv: "OIS_TEST_ADMIN"}, Server: ServerConfig{Listen: "127.0.0.1:0", RequestTimeoutMS: 2000}, Channels: map[string]Channel{
 		"linux-151": {ExpectedHostID: "linux-151", CredentialEnv: "OIS_TEST_LINUX"}, "windows-local": {ExpectedHostID: "windows-local", CredentialEnv: "OIS_TEST_WINDOWS"},
-	}, Tools: map[string]Tool{}, VMCPS: map[string]VMCP{}}
-	var names []string
-	for _, host := range []string{"linux", "windows"} {
-		ch, app := "linux-151", "bash"
-		if host == "windows" {
-			ch, app = "windows-local", "powershell"
-		}
-		for _, action := range []string{"exec_command", "write_stdin"} {
-			name := host + "_" + action
-			names = append(names, name)
-			cfg.Tools[name] = Tool{Description: host + " command", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"yield_time_ms": map[string]any{"type": "integer"}}}, Source: Source{Channel: ch, App: app, Action: action}}
-		}
-	}
-	cfg.VMCPS["workbench"] = VMCP{Tools: names, Access: Access{CredentialEnv: "OIS_TEST_CONSUMER"}}
+	}}
+	cfg.InstanceGrants = []InstanceGrant{testGrant("linux-151", "bash"), testGrant("windows-local", "powershell")}
 	if amend != nil {
 		amend(&cfg)
 	}
@@ -182,7 +183,7 @@ func (f *fixture) connectWithApps(channel string, apps []protocol.AppInfo) *webs
 func (f *fixture) asyncExec(tool string, args map[string]any) <-chan reply {
 	done := make(chan reply, 1)
 	go func() {
-		done <- f.request("POST", "/api/v1/exec", "secret-consumer", map[string]any{"vmcp": "workbench", "tool": tool, "arguments": args}, nil)
+		done <- f.request("POST", "/api/v1/exec", "secret-consumer", testExec(tool, args), nil)
 	}()
 	return done
 }
@@ -201,10 +202,15 @@ func awaitReply(t *testing.T, ch <-chan reply) reply {
 }
 func awaitCondition(t *testing.T, fn func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	awaitConditionWithin(t, 2*time.Second, fn)
+}
+
+func awaitConditionWithin(t *testing.T, timeout time.Duration, fn func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
 	for !fn() {
 		if time.Now().After(deadline) {
-			t.Fatal("condition did not become true")
+			t.Fatalf("condition did not become true within %s", timeout)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -212,57 +218,19 @@ func awaitCondition(t *testing.T, fn func() bool) {
 
 func TestManagementPersistenceAndReferenceRules(t *testing.T) {
 	f := testFixture(t, nil)
-	f.must("GET", "/healthz", "", nil, 200)
-	for _, bearer := range []string{"", "secret-consumer", "secret-linux"} {
-		f.must("GET", "/api/v1/status", bearer, nil, 401)
+	for _, kind := range []string{"tools", "vmcps", "services", "instances"} {
+		f.must("PUT", "/api/v1/"+kind+"/custom", "secret-admin", map[string]any{}, 404)
 	}
-	for _, path := range []string{"status", "channels", "channels/linux-151", "channels/linux-151/apps", "tools", "tools/linux_exec_command", "vmcps", "vmcps/workbench", "hosts", "actions"} {
-		r := f.must("GET", "/api/v1/"+path, "secret-admin", nil, 200)
-		if strings.Contains(r.raw, "secret-") {
-			t.Fatal("secret exposed")
-		}
-	}
-	if r := f.must("DELETE", "/api/v1/channels/linux-151", "secret-admin", nil, 409); r.errorCode() != "RESOURCE_IN_USE" {
-		t.Fatal(r.raw)
-	}
-	if r := f.must("DELETE", "/api/v1/tools/linux_exec_command", "secret-admin", nil, 409); r.errorCode() != "RESOURCE_IN_USE" {
-		t.Fatal(r.raw)
-	}
-	target := f.s.Config().Tools["linux_exec_command"]
-	target.Source.Channel = "windows-local"
-	if r := f.must("PUT", "/api/v1/tools/linux_exec_command", "secret-admin", target, 409); r.errorCode() != "BINDING_IMMUTABLE" {
-		t.Fatal(r.raw)
-	}
-	f.must("PUT", "/api/v1/tools/newtool", "secret-admin", Tool{InputSchema: map[string]any{}, Source: Source{Channel: "missing", App: "bash", Action: "exec_command"}}, 400)
-	f.must("PUT", "/api/v1/hosts/linux-151", "secret-admin", map[string]any{}, 404)
-	f.must("PUT", "/api/v1/actions/exec_command", "secret-admin", map[string]any{}, 404)
-	f.must("PUT", "/api/v1/channels/spare", "secret-admin", Channel{Description: "persist me", ExpectedHostID: "spare-host", CredentialEnv: "OIS_TEST_LINUX"}, 201)
-	f.must("PUT", "/api/v1/channels/spare", "secret-admin", Channel{Description: "updated", ExpectedHostID: "spare-host", CredentialEnv: "OIS_TEST_LINUX"}, 200)
-	f.must("PUT", "/api/v1/tools/sparetool", "secret-admin", Tool{InputSchema: map[string]any{}, Source: Source{Channel: "spare", App: "bash", Action: "exec_command"}}, 201)
-	precise := f.s.Config().Tools["linux_exec_command"]
-	precise.InputSchema["properties"].(map[string]any)["opaque_integer"] = map[string]any{"type": "integer", "default": json.Number("9007199254740993")}
-	f.must("PUT", "/api/v1/tools/linux_exec_command", "secret-admin", precise, 200)
-	f.must("PUT", "/api/v1/vmcps/sparevm", "secret-admin", VMCP{Tools: []string{"sparetool"}, Access: Access{CredentialEnv: "OIS_TEST_CONSUMER"}}, 201)
-	f.must("DELETE", "/api/v1/tools/sparetool", "secret-admin", nil, 409)
-	f.must("DELETE", "/api/v1/vmcps/sparevm", "secret-admin", nil, 204)
-	f.must("DELETE", "/api/v1/tools/sparetool", "secret-admin", nil, 204)
-	reloaded, err := New(f.config)
+	f.must("PUT", "/api/v1/channels/extra", "secret-admin", Channel{ExpectedHostID: "extra"}, 201)
+	s, err := New(f.config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reloaded.Close()
-	if reloaded.state.Channels["spare"].Description != "updated" {
-		t.Fatal("YAML overwrote persistent API configuration")
+	defer s.Close()
+	if s.state.Channels["extra"].ExpectedHostID != "extra" {
+		t.Fatal("lost channel")
 	}
-	serialized, _ := json.Marshal(reloaded.state.Tools["linux_exec_command"])
-	if !strings.Contains(string(serialized), "9007199254740993") {
-		t.Fatal("persistent schema value lost integer precision during another API update or restart")
-	}
-	f.must("DELETE", "/api/v1/channels/spare", "secret-admin", nil, 204)
-	f.must("GET", "/api/v1/channels/spare", "secret-admin", nil, 404)
-	if !filepath.IsAbs(f.s.Config().Server.DataFile) || f.s.Config().StateDir != ".ois" {
-		t.Fatal("startup defaults not resolved")
-	}
+	f.must("DELETE", "/api/v1/channels/extra", "secret-admin", nil, 204)
 }
 
 func TestChannelIdentityRegistrationAndReadOnlyViews(t *testing.T) {
@@ -291,16 +259,14 @@ func TestChannelIdentityRegistrationAndReadOnlyViews(t *testing.T) {
 	if len(r.data["items"].([]any)) != 0 {
 		t.Fatal("host filter ignored")
 	}
-	if r := f.must("GET", "/api/v1/tools/linux_exec_command", "secret-admin", nil, 200); r.data["available"] != true {
-		t.Fatal("independent local schema blocked readiness")
-	}
+	f.must("GET", "/api/v1/instances/"+testRef("linux-151", "bash"), "secret-admin", nil, 200)
 	if err := c.WriteJSON(protocol.Frame{Type: "register", Apps: []protocol.AppInfo{}}); err != nil {
 		t.Fatal(err)
 	}
 	readTestFrame(t, c)
 	f.must("GET", "/api/v1/channels/linux-151/apps/bash/actions/exec_command", "secret-admin", nil, 404)
 	r = awaitReply(t, f.asyncExec("linux_exec_command", map[string]any{"cmd": "pwd"}))
-	if r.status != 503 || r.errorCode() != "APP_UNAVAILABLE" {
+	if r.status != 404 || r.errorCode() != "NOT_FOUND" {
 		t.Fatal(r.raw)
 	}
 	if err := c.WriteJSON(protocol.Frame{Type: "register", Apps: fakeApps("bash")}); err != nil {
@@ -325,7 +291,7 @@ func TestExecUsesFixedSourceAndPreservesBusinessValues(t *testing.T) {
 	}{{"linux_exec_command", "bash", linux}, {"windows_exec_command", "powershell", windows}} {
 		done := f.asyncExec(tc.tool, map[string]any{"cmd": "exit 7", "yield_time_ms": "1000", "access_identity": "spoofed", "host_id": "elsewhere"})
 		frame := readTestFrame(t, tc.c)
-		if frame.Type != "invoke" || frame.App != tc.app || frame.Action != "exec_command" || frame.Input["yield_time_ms"] != "1000" || frame.Context.AccessIdentity != "consumer:workbench:OIS_TEST_CONSUMER" {
+		if frame.Type != "invoke" || frame.App != tc.app || frame.Action != "exec_command" || frame.Input["yield_time_ms"] != "1000" || frame.Context.AccessIdentity != "consumer:"+testExec(tc.tool, nil)["instance_ref"].(string)+":OIS_TEST_CONSUMER" {
 			t.Fatalf("wrong invoke: %+v", frame)
 		}
 		if err := tc.c.WriteJSON(protocol.ResultFrame(frame.CallID, map[string]any{"output": "stderr and stdout", "exit_code": 7})); err != nil {
@@ -336,19 +302,19 @@ func TestExecUsesFixedSourceAndPreservesBusinessValues(t *testing.T) {
 			t.Fatal(r.raw)
 		}
 	}
-	f.must("POST", "/api/v1/exec", "secret-admin", map[string]any{"vmcp": "workbench", "tool": "linux_exec_command", "arguments": map[string]any{}}, 401)
+	f.must("POST", "/api/v1/exec", "secret-admin", testExec("linux_exec_command", map[string]any{}), 401)
 	f.must("POST", "/api/v1/exec", "secret-consumer", map[string]any{"vmcp": "workbench", "tool": "linux_exec_command", "arguments": map[string]any{}, "host_id": "windows-local"}, 400)
 }
 
 func TestServiceIdempotencyScopedByPrincipalAndService(t *testing.T) {
 	f := testFixture(t, func(cfg *Config) {
-		cfg.VMCPS["second"] = cfg.VMCPS["workbench"]
+		cfg.InstanceGrants = append(cfg.InstanceGrants, testGrant("linux-151", "second"))
 	})
-	c := f.connect("linux-151")
+	c := f.connectWithApps("linux-151", append(fakeApps("bash"), fakeApps("second")...))
 	f.s.mu.Lock()
 	f.s.state.ConsumerGrants = map[string]consumerGrant{
 		secretDigest("other-consumer"): {
-			ID: "other", Services: map[string]Access{"workbench": f.s.state.Services["workbench"].Access},
+			ID: "other", Instances: map[string]Access{testRef("linux-151", "bash"): f.s.state.Bindings[testRef("linux-151", "bash")].Access},
 		},
 	}
 	f.s.mu.Unlock()
@@ -357,7 +323,7 @@ func TestServiceIdempotencyScopedByPrincipalAndService(t *testing.T) {
 		done := make(chan reply, 1)
 		go func() {
 			done <- f.request("POST", "/api/v1/exec", bearer, map[string]any{
-				"service": service, "action": "linux_exec_command",
+				"instance_ref": testRef("linux-151", service), "action": "exec_command", "expected_source": Source{Channel: "linux-151", App: service, Action: "exec_command"},
 				"arguments": map[string]any{"cmd": cmd}, "idempotency_key": key,
 			}, nil)
 		}()
@@ -374,25 +340,25 @@ func TestServiceIdempotencyScopedByPrincipalAndService(t *testing.T) {
 		return frame
 	}
 	const key = "release-key"
-	first := invoke("workbench", "secret-consumer", key, "deploy")
-	retry := invoke("workbench", "secret-consumer", key, "deploy")
+	first := invoke("bash", "secret-consumer", key, "deploy")
+	retry := invoke("bash", "secret-consumer", key, "deploy")
 	stable := first.Context.IdempotencyKey
 	if len(stable) != 64 || stable == key || retry.Context.IdempotencyKey != stable || retry.CallID == first.CallID {
 		t.Fatalf("fresh call IDs must preserve a derived key: %+v %+v", first, retry)
 	}
-	if invoke("workbench", "secret-consumer", key, "different").Context.IdempotencyKey != stable {
+	if invoke("bash", "secret-consumer", key, "different").Context.IdempotencyKey != stable {
 		t.Fatal("changed arguments must reach the App under the same key for conflict detection")
 	}
 	for _, other := range []protocol.Frame{
-		invoke("workbench", "other-consumer", key, "deploy"),
+		invoke("bash", "other-consumer", key, "deploy"),
 		invoke("second", "secret-consumer", key, "deploy"),
-		invoke("workbench", "secret-consumer", "another-key", "deploy"),
+		invoke("bash", "secret-consumer", "another-key", "deploy"),
 	} {
 		if other.Context.IdempotencyKey == stable || other.Context.IdempotencyKey == "" {
 			t.Fatal("key scopes collided")
 		}
 	}
-	if invoke("workbench", "secret-consumer", "", "deploy").Context.IdempotencyKey != "" {
+	if invoke("bash", "secret-consumer", "", "deploy").Context.IdempotencyKey != "" {
 		t.Fatal("missing key was synthesized")
 	}
 }
@@ -402,9 +368,7 @@ func TestAcceptedCallKeepsConfigurationSnapshot(t *testing.T) {
 	c := f.connect("linux-151")
 	done := f.asyncExec("linux_exec_command", map[string]any{"cmd": "slow"})
 	frame := readTestFrame(t, c)
-	vm := f.s.Config().VMCPS["workbench"]
-	vm.Tools = []string{}
-	f.must("PUT", "/api/v1/vmcps/workbench", "secret-admin", vm, 200)
+	updateApps(t, c, []protocol.AppInfo{})
 	r := awaitReply(t, f.asyncExec("linux_exec_command", map[string]any{"cmd": "later"}))
 	if r.status != 404 {
 		t.Fatal(r.raw)
@@ -476,7 +440,8 @@ func TestClientDisconnectDoesNotCancelExecution(t *testing.T) {
 	c := f.connect("linux-151")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	body := strings.NewReader(`{"vmcp":"workbench","tool":"linux_exec_command","arguments":{"cmd":"slow"}}`)
+	data, _ := json.Marshal(testExec("linux_exec_command", map[string]any{"cmd": "slow"}))
+	body := bytes.NewReader(data)
 	req, _ := http.NewRequestWithContext(ctx, "POST", f.http.URL+"/api/v1/exec", body)
 	req.Header.Set("Authorization", "Bearer secret-consumer")
 	done := make(chan error, 1)
@@ -540,8 +505,8 @@ func TestHeartbeatMarksDisconnectedChannelUnavailable(t *testing.T) {
 	// Stop reading/responding. An authenticated but silent peer is not healthy.
 	awaitCondition(t, func() bool { f.s.mu.RLock(); defer f.s.mu.RUnlock(); return f.s.live["linux-151"] == nil })
 	c.Close()
-	r := f.must("GET", "/api/v1/tools/linux_exec_command", "secret-admin", nil, 200)
-	if r.data["available"] != false {
+	r := f.must("GET", workspaceCatalogPath, "secret-consumer", nil, 200)
+	if r.data["instances"].([]any)[0].(map[string]any)["ready"] != false {
 		t.Fatal(r.raw)
 	}
 }

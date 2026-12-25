@@ -117,7 +117,7 @@ func TestDeviceMultipleOIS(t *testing.T) {
 	if result := get()["preferences"].(map[string]any); result["display_name"] != "shared" {
 		t.Fatal(result)
 	}
-	if _, e := h.LocalManage(ctx, "cli:services", nil); e == nil || !strings.Contains(e.Error(), "connection") {
+	if _, e := h.LocalManage(ctx, "cli:catalog", nil); e == nil || !strings.Contains(e.Error(), "connection") {
 		t.Fatalf("ambiguous target: %v", e)
 	}
 	syncLinks := func(count int) {

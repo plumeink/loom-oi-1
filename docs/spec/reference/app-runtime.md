@@ -146,7 +146,7 @@ input_schema:
 | `handler` | 从已加载 Action 查出的入口名，不采用业务参数自报的任意入口 |
 | `input` | 本地输入对象；不能覆盖 runtime、启动 config 或可信 context |
 | `context.access_identity` | OIS 提供的非空可信访问身份 |
-| `context.vmcp_id` | OIS 提供的非空 vMCP 范围 |
+| `context.instance_ref` | OIS 提供的非空实例引用 |
 | `error.code` | 稳定错误码字符串 |
 | `error.message` | 错误说明 |
 | `error.details` | 可选对象，例如绑定字段或已写入输入字节数 |
@@ -158,7 +158,7 @@ input_schema:
 ```jsonl
 {"type":"start","protocol":1,"config":{"shell_kind":"bash","shell_path":"/usr/bin/bash","default_cwd":"/srv/workspace"}}
 {"type":"ready","protocol":1,"handlers":["exec_command","write_stdin"]}
-{"type":"invoke","call_id":"call-001","handler":"exec_command","input":{"cmd":"pwd","yield_time_ms":1000},"context":{"access_identity":"identity-1","vmcp_id":"workbench"}}
+{"type":"invoke","call_id":"call-001","handler":"exec_command","input":{"cmd":"pwd","yield_time_ms":1000},"context":{"access_identity":"identity-1","instance_ref":"workbench"}}
 {"type":"result","call_id":"call-001","result":{"output":"/srv/workspace\n","exit_code":0,"termination_reason":"exited","output_truncated":false,"omitted_bytes":0,"output_incomplete":false}}
 ```
 

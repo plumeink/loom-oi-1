@@ -84,7 +84,7 @@ func checkNativeCaller(t *testing.T, enabled bool) {
 		t.Fatalf("registration failed %s", r.Payload)
 	}
 	req := map[string]any{
-		"service": "workbench", "action": "linux_exec_command", "arguments": map[string]any{"caller": "not-trusted"},
+		"instance_ref": testRef("linux-151", "bash"), "action": "exec_command", "arguments": map[string]any{"caller": "not-trusted"},
 		"expected_source": Source{Channel: "linux-151", App: "bash", Action: "exec_command"},
 		"caller":          map[string]string{"subject": "trusted-4"}}
 	f.must(http.MethodPost, "/api/v1/exec", "secret-consumer", req, http.StatusBadRequest)
@@ -101,7 +101,7 @@ func checkNativeCaller(t *testing.T, enabled bool) {
 		Principal string            `json:"principal"`
 		Args      map[string]string `json:"arguments"`
 	}
-	if down.Kind != "command" || json.Unmarshal(down.Payload, &body) != nil || body.Caller["subject"] != "trusted-4" || body.Peer != "linux-151" || body.Principal != "consumer:workbench:OIS_TEST_CONSUMER" || body.Args["caller"] != "not-trusted" {
+	if down.Kind != "command" || json.Unmarshal(down.Payload, &body) != nil || body.Caller["subject"] != "trusted-4" || body.Peer != "linux-151" || body.Principal != "consumer:"+testRef("linux-151", "bash")+":OIS_TEST_CONSUMER" || body.Args["caller"] != "not-trusted" {
 		t.Fatalf("incorrect forwarded caller: %s", down.Payload)
 	}
 	if err := stream.Send(ctx, nativeReply(down, down.RequestID, outcome{result: json.RawMessage(`{"ok":true}`)})); err != nil {

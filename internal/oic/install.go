@@ -22,22 +22,22 @@ import (
 )
 
 type devicePackage struct {
-	Owner     string                       `json:"owner"`
-	Content   string                       `json:"content"`
-	Registry  *RegistryOrigin              `json:"registry,omitempty"`
-	Name      string                       `json:"name"`
-	Version   string                       `json:"version"`
-	Source    string                       `json:"source"`
-	SHA256    string                       `json:"sha256"`
-	Tree      string                       `json:"tree"`
-	Manifest  string                       `json:"manifest"`
-	Actions   []string                     `json:"actions"`
-	Service   *protocol.ServiceDeclaration `json:"service,omitempty"`
-	Contracts map[string]any               `json:"contracts,omitempty"`
+	Owner     string               `json:"owner"`
+	Content   string               `json:"content"`
+	Registry  *RegistryOrigin      `json:"registry,omitempty"`
+	Name      string               `json:"name"`
+	Version   string               `json:"version"`
+	Source    string               `json:"source"`
+	SHA256    string               `json:"sha256"`
+	Tree      string               `json:"tree"`
+	Manifest  string               `json:"manifest"`
+	Actions   []string             `json:"actions"`
+	Exports   *protocol.AppExports `json:"exports,omitempty"`
+	Contracts map[string]any       `json:"contracts,omitempty"`
 }
 
 func (p devicePackage) info() map[string]any {
-	return map[string]any{"name": p.Name, "version": p.Version, "registry": p.Registry, "source": p.Source, "sha256": p.SHA256, "actions": p.Actions, "service": p.Service}
+	return map[string]any{"name": p.Name, "version": p.Version, "registry": p.Registry, "source": p.Source, "sha256": p.SHA256, "actions": p.Actions, "exports": p.Exports}
 }
 
 // Keep Windows worker paths short without truncating the content identity.
@@ -63,18 +63,19 @@ func (h *Host) verifyPackage(ctx context.Context, p devicePackage) error {
 }
 
 type installPlan struct {
-	Registry  *RegistryOrigin  `json:"registry,omitempty"`
-	Host      string           `json:"host"`
-	Actor     string           `json:"actor"`
-	Source    string           `json:"source"`
-	SHA256    string           `json:"sha256"`
-	Tree      string           `json:"tree"`
-	Bundle    string           `json:"bundle,omitempty"`
-	Version   string           `json:"version,omitempty"`
-	Inputs    map[string]any   `json:"inputs,omitempty"`
-	Packages  []devicePackage  `json:"packages"`
-	Instances []deviceInstance `json:"instances"`
-	Upgrade   bool             `json:"upgrade"`
+	OperatorWorkspace bool             `json:"operator_workspace,omitempty"`
+	Registry          *RegistryOrigin  `json:"registry,omitempty"`
+	Host              string           `json:"host"`
+	Actor             string           `json:"actor"`
+	Source            string           `json:"source"`
+	SHA256            string           `json:"sha256"`
+	Tree              string           `json:"tree"`
+	Bundle            string           `json:"bundle,omitempty"`
+	Version           string           `json:"version,omitempty"`
+	Inputs            map[string]any   `json:"inputs,omitempty"`
+	Packages          []devicePackage  `json:"packages"`
+	Instances         []deviceInstance `json:"instances"`
+	Upgrade           bool             `json:"upgrade"`
 }
 type bundleManifest struct {
 	Version int                                  `yaml:"version"`
@@ -94,10 +95,36 @@ type bundleManifest struct {
 	} `yaml:"instances"`
 }
 
-func (h *Host) stage(ctx context.Context, source, expected string, expectedSize int64) (string, string, string, error) {
+func (h *Host) stage(ctx context.Context, source, expected string, origin RegistryOrigin) (string, string, string, error) {
 	cache := filepath.Join(h.StateDir(), "pkgs")
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		return "", "", "", err
+	}
+	if info, err := os.Lstat(cache); err != nil || !info.IsDir() {
+		return "", "", "", errors.New("expected a private package cache directory")
+	}
+	// resolveSource already rechecked the caller, release and Registry binding.
+	// Local sources are mutable and must be read again, even on a pinned upgrade.
+	if !filepath.IsAbs(source) {
+		if tree := h.cachedArtifact(source, expected, origin); tree != "" {
+			dir := h.artifactPath(tree)
+			info, err := os.Lstat(dir)
+			if !errors.Is(err, os.ErrNotExist) {
+				if err != nil || !info.IsDir() {
+					return "", "", "", errors.New("invalid cached package directory")
+				}
+				digest, err := packageTree(ctx, dir, "")
+				if err != nil || digest != tree {
+					return "", "", "", errors.New("cached artifact failed integrity check")
+				}
+				path, err := manifestIn(dir)
+				if err != nil {
+					return "", "", "", err
+				}
+				manifest, err := filepath.Rel(dir, path)
+				return manifest, tree, expected, err
+			}
+		}
 	}
 	stage, err := os.MkdirTemp(cache, ".incoming-")
 	if err != nil {
@@ -112,7 +139,7 @@ func (h *Host) stage(ctx context.Context, source, expected string, expectedSize 
 	digest := ""
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(stage, "download.zip")
-		if err = h.download(ctx, source, expected, file, expectedSize); err != nil {
+		if err = h.download(ctx, source, expected, file, origin); err != nil {
 			return "", "", "", err
 		}
 	}
@@ -169,7 +196,8 @@ func (h *Host) stage(ctx context.Context, source, expected string, expectedSize 
 		return "", "", "", errors.New("package SHA-256 mismatch")
 	}
 	dst := h.artifactPath(tree)
-	if _, err = os.Stat(dst); errors.Is(err, os.ErrNotExist) {
+	info, err = os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
 		// On Windows the first scan of large freshly extracted DLLs can
 		// briefly keep a handle open without FILE_SHARE_DELETE.
 		for delay := 50 * time.Millisecond; ; delay *= 2 {
@@ -184,6 +212,9 @@ func (h *Host) stage(ctx context.Context, source, expected string, expectedSize 
 			}
 		}
 	} else if err == nil {
+		if !info.IsDir() {
+			return "", "", "", errors.New("invalid cached package directory")
+		}
 		existing, e := packageTree(ctx, dst, "")
 		if e != nil || existing != tree {
 			return "", "", "", errors.New("existing artifact failed integrity check")
@@ -224,7 +255,7 @@ func (p *installPlan) addPackage(ctx context.Context, h *Host, manifest string) 
 		record.Version = "sha256:" + record.Content
 	}
 	record.Actions = slices.Sorted(maps.Keys(d.Actions))
-	record.Service = d.Service
+	record.Exports = d.Exports
 	if d.Workspace != nil {
 		var schema map[string]any
 		if err := parseObject(d.Workspace, &schema); err != nil {
@@ -397,22 +428,24 @@ func (p *installPlan) parseBundle(ctx context.Context, h *Host, manifest string)
 					return errors.New("instance delegation requires absolute roots")
 				}
 			}
-			if p.Actor != "local" {
+			x.Delegation = &grant
+			// A local read-only workspace approval or an upgrade retaining
+			// the exact previous delegation may reuse that existing scope.
+			if p.Actor != "local" && !(deviceGrantFor(ctx) != nil && (p.Upgrade || deviceGrantFor(ctx).workspaceScope(p, x))) {
 				policy := h.config.Management.InstanceManagers[item.ID]
 				if hashValue(policy) != hashValue(grant) {
 					return errors.New("local authorization for the exact instance scope is required")
 				}
 			}
-			x.Delegation = &grant
 		}
-		if e = p.addInstance(x, nil); e != nil {
+		if e = p.addInstance(x); e != nil {
 			return e
 		}
 	}
 	return nil
 }
 
-func (p *installPlan) addInstance(x deviceInstance, requested *protocol.ServiceDeclaration) error {
+func (p *installPlan) addInstance(x deviceInstance) error {
 	if !validInstanceName(x.Name) || reservedApp(x.Name) {
 		return errors.New("invalid instance name")
 	}
@@ -425,18 +458,10 @@ func (p *installPlan) addInstance(x deviceInstance, requested *protocol.ServiceD
 		if x.Package != pkg.Name {
 			continue
 		}
-		if requested != nil {
-			if requested.AutoPublish || pkg.Service == nil || requested.Name != pkg.Service.Name || len(requested.Actions) == 0 || len(requested.Actions) != len(slices.Compact(slices.Sorted(slices.Values(requested.Actions)))) {
-				return errors.New("requested service differs from declared service")
-			}
-			for _, action := range requested.Actions {
-				if !slices.Contains(pkg.Service.Actions, action) {
-					return errors.New("requested service exceeds declared actions")
-				}
-			}
-			x.Service = requested
-		} else {
-			x.Service = pkg.Service
+		if pkg.Exports != nil {
+			exports := *pkg.Exports
+			exports.Name = x.Name
+			x.Exports = &exports
 		}
 		x.Revision = hashValue(x)
 		p.Instances = append(p.Instances, x)
@@ -455,13 +480,13 @@ func parseObject(value any, into any) error {
 	return dec.Decode(into)
 }
 
-func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upgrade bool) (map[string]any, error) {
+func (h *Host) preparePlan(ctx context.Context, actor string, in map[string]any, upgrade bool) (*installPlan, error) {
 	var origin RegistryOrigin
 	source, expected, err := h.resolveSource(ctx, actor, in, &origin)
 	if err != nil {
 		return nil, err
 	}
-	manifest, tree, digest, err := h.stage(ctx, source, expected, origin.Size)
+	manifest, tree, digest, err := h.stage(ctx, source, expected, origin)
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +496,7 @@ func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upg
 	}
 	plan.Inputs, _ = in["inputs"].(map[string]any)
 	if filepath.Base(manifest) == "bundle.yaml" {
-		if in["instance"] != nil || in["service"] != nil {
+		if in["instance"] != nil {
 			return nil, errors.New("Bundle defines its own instances")
 		}
 		if err = plan.parseBundle(ctx, h, manifest); err != nil {
@@ -497,17 +522,14 @@ func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upg
 			if cfg.Name == "" {
 				cfg.Name = pkg.Name
 			}
-			var requested *protocol.ServiceDeclaration
-			if s := in["service"]; s != nil {
-				if err = parseObject(s, &requested); err != nil {
-					return nil, err
-				}
-			}
-			if err = plan.addInstance(deviceInstance{Name: cfg.Name, Package: pkg.Name, Desired: true, Config: cfg.Config, Owner: actor}, requested); err != nil {
+			if err = plan.addInstance(deviceInstance{Name: cfg.Name, Package: pkg.Name, Desired: true, Config: cfg.Config, Owner: actor}); err != nil {
 				return nil, err
 			}
-		} else if in["service"] != nil {
-			return nil, errors.New("publishing requires an instance")
+		}
+	}
+	if !upgrade && plan.Bundle == "" && len(plan.Instances) > 0 && deviceGrantFor(ctx) != nil {
+		if err := h.approveDeviceService(ctx, &plan); err != nil {
+			return nil, err
 		}
 	}
 	if plan.Registry != nil {
@@ -519,7 +541,7 @@ func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upg
 			return nil, errors.New("Registry and installed manifest do not match")
 		}
 	}
-	if v := str(in, "version"); v != "" && v != plan.Version {
+	if v := str(in, "version"); v != "" && v != "latest" && v != plan.Version {
 		return nil, errors.New("requested version does not match artifact")
 	}
 	if upgrade {
@@ -530,13 +552,21 @@ func (h *Host) preview(ctx context.Context, actor string, in map[string]any, upg
 		if str(in, "name") != target {
 			return nil, errors.New("upgrade must target the same package or bundle")
 		}
-		if err := h.retainInstances(&plan); err != nil {
-			return nil, err
-		}
-		if in["dry_run"] == true {
-			return h.previewUpgrade(plan)
-		}
-	} else if key := h.device.BundlePlans[plan.Bundle]; key != "" {
+	}
+	if err := h.validateOperatorPlan(ctx, &plan); err != nil {
+		return nil, err
+	}
+	plan.OperatorWorkspace = deviceGrantFor(ctx) != nil && plan.Bundle == "workspace"
+	return &plan, nil
+}
+
+func (h *Host) preview(ctx context.Context, actor string, in map[string]any) (map[string]any, error) {
+	p, err := h.preparePlan(ctx, actor, in, false)
+	if err != nil {
+		return nil, err
+	}
+	plan := *p
+	if key := h.device.BundlePlans[plan.Bundle]; key != "" {
 		prev := h.device.Plans[key]
 		if prev.Actor != actor || prev.Tree != plan.Tree || hashValue(prev.Inputs) != hashValue(plan.Inputs) {
 			return nil, errors.New("bundle already initialized with another plan; use upgrade")
@@ -577,11 +607,20 @@ func (h *Host) checkPlan(p installPlan, stopRequired map[string]bool) error {
 		}
 	}
 	for _, x := range p.Instances {
-		if err := h.validateSettings(p.Actor, x.Package, x.Config); err != nil {
+		// The only remote operator's delegated instance is a workspace
+		// matching the local root approval, or its retained upgrade.
+		if err := h.validateSettings(p.Actor, x.Package, x.Config); err != nil && !(p.OperatorWorkspace && x.Delegation != nil) {
 			return err
 		}
 		if _, exists := h.records[x.Name]; exists {
 			return errors.New("instance conflicts with a loaded App")
+		}
+		// A Bundle may change fixed settings without changing any binaries.
+		if p.Upgrade && x.Desired && x.Delegation != nil && x.Revision != h.device.Instances[x.Name].Revision {
+			if stopRequired == nil {
+				return fmt.Errorf("stop %s before changing its delegation", x.Name)
+			}
+			stopRequired[x.Name] = true
 		}
 		if existing, exists := h.device.Instances[x.Name]; exists && existing.Revision != x.Revision && !(p.Upgrade && x.Bundle != "" && existing.Owner == x.Owner && existing.Package == x.Package && existing.Bundle == x.Bundle) {
 			return errors.New("instance already belongs to another configuration")
@@ -601,20 +640,28 @@ func (h *Host) installResult(key string, p installPlan, done bool) map[string]an
 			instances = append(instances, h.instanceView(current))
 		}
 	}
-	return map[string]any{"host": p.Host, "channel": h.Config().Channel.ID, "plan_id": key, "packages": packages, "instances": instances, "installed": done, "bundle": p.Bundle, "sha256": p.SHA256}
+	return map[string]any{"host": p.Host, "channel": h.Config().Channel.ID, "plan_id": key, "packages": packages, "instances": instances, "installed": done, "bundle": p.Bundle, "version": p.Version, "sha256": p.SHA256}
 }
-func (h *Host) commitPlan(ctx context.Context, actor, key string, upgrade bool) (any, error) {
+func (h *Host) install(ctx context.Context, actor, key string) (any, error) {
 	plan, ok := h.device.Plans[key]
-	if !ok || plan.Actor != actor || plan.Host != h.config.Host.ID || (plan.Upgrade != upgrade && h.device.Completed[key] == "") || hashValue(plan) != key {
+	if !ok || plan.Actor != actor || plan.Host != h.config.Host.ID || (plan.Upgrade && h.device.Completed[key] == "") || hashValue(plan) != key {
 		return nil, errors.New("unknown or changed installation plan")
 	}
+	return h.commitPlan(ctx, key, plan, false)
+}
+
+func (h *Host) commitPlan(ctx context.Context, key string, plan installPlan, restart bool) (map[string]any, error) {
 	if h.device.Completed[key] != "" {
 		return h.installResult(key, plan, true), nil
 	}
-	if r := plan.Registry; r != nil && (h.device.Registries[r.Name] != r.Endpoint || h.device.RegistryIDs[r.Name] != r.Instance || h.registryService(r.Name) != r.Service || r.Binding != hashValue(h.device.RegistryBindings[r.Name])) {
+	if r := plan.Registry; r != nil && !h.registryMatches(r) {
 		return nil, errors.New("distribution source changed since preview")
 	}
-	if actor != "local" && h.trustedDigest(plan.Source) != plan.SHA256 {
+	if deviceGrantFor(ctx) != nil {
+		if err := h.recheckOperatorInstall(ctx, &plan); err != nil {
+			return nil, err
+		}
+	} else if plan.Actor != "local" && h.trustedDigest(plan.Source) != plan.SHA256 {
 		return nil, errors.New("package approval has changed")
 	}
 	if plan.Bundle != "" && !plan.Upgrade {
@@ -622,13 +669,33 @@ func (h *Host) commitPlan(ctx context.Context, actor, key string, upgrade bool) 
 			return nil, errors.New("bundle changed since preview; preview upgrade instead")
 		}
 	}
-	if err := h.checkPlan(plan, nil); err != nil {
+	var stopRequired map[string]bool
+	if restart {
+		stopRequired = map[string]bool{}
+	}
+	if err := h.checkPlan(plan, stopRequired); err != nil {
 		return nil, err
 	}
 	if err := h.verifyPackage(ctx, plan.Packages[0]); err != nil {
 		return nil, err
 	}
+	if len(stopRequired) > 0 {
+		return h.restartUpgrade(ctx, key, plan, slices.Sorted(maps.Keys(stopRequired)))
+	}
+	var start []string
+	if !plan.Upgrade {
+		for _, x := range plan.Instances {
+			if x.Desired {
+				start = append(start, x.Name)
+			}
+		}
+	}
+	return h.applyPlan(ctx, key, plan, start)
+}
+
+func (h *Host) applyPlan(ctx context.Context, key string, plan installPlan, start []string) (map[string]any, error) {
 	if err := h.change(func(d *deviceState) {
+		d.Plans[key] = plan
 		if plan.Bundle != "" {
 			if old := d.BundlePlans[plan.Bundle]; old != "" && old != key {
 				delete(d.Completed, old)
@@ -649,6 +716,12 @@ func (h *Host) commitPlan(ctx context.Context, actor, key string, upgrade bool) 
 			}
 		}
 		for _, i := range plan.Instances {
+			if i.DevicePublisher != "" {
+				i.DeviceInstallID = d.Instances[i.Name].DeviceInstallID
+				if i.DeviceInstallID == "" {
+					i.DeviceInstallID = protocol.ID("installation_")
+				}
+			}
 			if i.Delegation != nil {
 				g := *i.Delegation
 				g.SHA256 = d.Packages[i.Package].SHA256
@@ -659,11 +732,9 @@ func (h *Host) commitPlan(ctx context.Context, actor, key string, upgrade bool) 
 	}); err != nil {
 		return nil, err
 	}
-	for _, x := range plan.Instances {
-		if x.Desired {
-			if _, err := h.startDevice(ctx, h.device.Instances[x.Name]); err != nil {
-				return nil, fmt.Errorf("installed but instance %s failed: %w", x.Name, err)
-			}
+	for _, name := range start {
+		if _, err := h.startDevice(ctx, h.device.Instances[name]); err != nil {
+			return nil, fmt.Errorf("starting instance %s: %w", name, err)
 		}
 	}
 	if err := h.change(func(d *deviceState) { d.Completed[key] = plan.Tree }); err != nil {

@@ -44,12 +44,12 @@ type AppDefinition struct {
 		Platform string `yaml:"platform,omitempty" json:"platform,omitempty"`
 		Arch     string `yaml:"arch,omitempty" json:"arch,omitempty"`
 	} `yaml:"app" json:"app"`
-	Service   *protocol.ServiceDeclaration `yaml:"service,omitempty" json:"service,omitempty"`
-	Metadata  map[string]any               `yaml:"metadata,omitempty" json:"metadata,omitempty"`
-	Runtime   map[string]any               `yaml:"runtime" json:"runtime,omitempty"`
-	Actions   map[string]ActionDefinition  `yaml:"actions" json:"actions"`
-	Events    map[string]EventDefinition   `yaml:"events,omitempty" json:"events,omitempty"`
-	Workspace *WorkspacePackage            `yaml:"workspace,omitempty" json:"workspace,omitempty"`
+	Exports   *protocol.AppExports        `yaml:"exports,omitempty" json:"exports,omitempty"`
+	Metadata  map[string]any              `yaml:"metadata,omitempty" json:"metadata,omitempty"`
+	Runtime   map[string]any              `yaml:"runtime" json:"runtime,omitempty"`
+	Actions   map[string]ActionDefinition `yaml:"actions" json:"actions"`
+	Events    map[string]EventDefinition  `yaml:"events,omitempty" json:"events,omitempty"`
+	Workspace *WorkspacePackage           `yaml:"workspace,omitempty" json:"workspace,omitempty"`
 }
 
 // WorkspacePackage opts an installed App into Host-managed instances.
@@ -180,7 +180,10 @@ func readApp(path string, localConfig map[string]map[string]any) (*appSpec, erro
 	if d.App.Code == "oic" {
 		return nil, fmt.Errorf("oic is reserved for the host management App")
 	}
-	if err := validatePublication(d.Service, d.Actions); err != nil {
+	if d.Exports != nil {
+		d.Exports.Name = d.App.Code
+	}
+	if err := validatePublication(d.Exports, d.Actions); err != nil {
 		return nil, err
 	}
 	s := &appSpec{definition: d, path: abs, dir: filepath.Dir(abs), runtimes: map[string]runtimeSpec{}, actionRuntime: map[string]string{}}

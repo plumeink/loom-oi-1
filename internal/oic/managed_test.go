@@ -53,7 +53,7 @@ func restoredHost(t *testing.T, config string) *Host {
 }
 func managementFrame(action, key string, input map[string]any) protocol.Frame {
 	return protocol.Frame{Type: "invoke", CallID: protocol.ID("test-"), App: "workspace", Action: action, Input: input,
-		Context: protocol.Context{VMCPID: "mgr", AccessIdentity: "workspace-manager:paired:grant:mgr", IdempotencyKey: key}}
+		Context: protocol.Context{InstanceRef: "mgr", AccessIdentity: "workspace-manager:paired:grant:mgr", IdempotencyKey: key}}
 }
 func manage(t *testing.T, h *Host, action, key string, input map[string]any) map[string]any {
 	t.Helper()

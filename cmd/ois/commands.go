@@ -24,8 +24,8 @@ import (
 )
 
 var commands = []string{"init", "start", "stop", "restart", "status", "logs", "doctor", "version", "help", "get", "describe", "apply", "delete", "invite", "approve", "reject", "revoke", "trace"}
-var writable = []string{"channels", "tools", "vmcps", "services", "subscriptions"}
-var resources = []string{"hosts", "channels", "apps", "actions", "events", "services", "subscriptions", "app-subscriptions", "grants", "pairings", "requests", "instances", "tools", "vmcps"}
+var writable = []string{"channels", "subscriptions"}
+var resources = []string{"hosts", "channels", "apps", "actions", "events", "subscriptions", "app-subscriptions", "grants", "pairings", "requests", "instances", "replicas"}
 
 type options struct {
 	config string
@@ -118,7 +118,7 @@ ois apply -f <file> | delete <resource> <id> [--dry-run]
 ois invite --input @host.json --output <secret-file>
 ois approve <pairing-id> --input @approval.json | reject <pairing-id>
 ois revoke <grant-id> | trace <request-id-or-event-id>
-Definitions use {kind: services|channels|subscriptions, id: ..., spec: {...}}.
+Definitions use {kind: channels|subscriptions, id: ..., spec: {...}}.
 All commands support --json. Pass --input - to read from stdin.`)
 		return err
 	case "version":

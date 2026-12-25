@@ -83,7 +83,7 @@ func TestManagedSkillsAreBoundToWorkerServiceCallerAndRoot(t *testing.T) {
 			t.Fatal("untrusted identity accepted")
 		}
 	}
-	cfg["allowed_callers"] = []map[string]any{{"service": "work", "identity": "consumer:work:TOKEN", "root_ids": []string{"workspace-shared"}}}
+	cfg["allowed_callers"] = []map[string]any{{"instance_ref": "work", "identity": "consumer:work:TOKEN", "root_ids": []string{"workspace-shared"}}}
 	if _, err = call(makeLibrary(), owner, "list_skills", map[string]any{}); err == nil {
 		t.Fatal("implicit grant bypassed explicit allowlist")
 	}
@@ -113,7 +113,7 @@ func TestDisclosureGrantsAndReload(t *testing.T) {
 		}
 	}
 	cfg, _ := json.Marshal(map[string]any{"workspace": workspace, "home": home, "allowed_callers": []map[string]any{
-		{"service": full.Service, "identity": full.Identity}, {"service": limited.Service, "identity": limited.Identity, "root_ids": []string{"home-codex"}}}})
+		{"instance_ref": full.InstanceRef, "identity": full.Identity}, {"instance_ref": limited.InstanceRef, "identity": limited.Identity, "root_ids": []string{"home-codex"}}}})
 	lib, err := configure(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func TestLinkedRootCannotJoinAnotherGrant(t *testing.T) {
 	}
 	c := caller{"reader", "consumer:reader:TEST"}
 	cfg, _ := json.Marshal(map[string]any{"workspace": workspace, "home": workspace, "allowed_callers": []map[string]any{
-		{"service": c.Service, "identity": c.Identity, "root_ids": []string{"workspace-shared"}},
+		{"instance_ref": c.InstanceRef, "identity": c.Identity, "root_ids": []string{"workspace-shared"}},
 	}})
 	lib, err := configure(cfg)
 	if err != nil {

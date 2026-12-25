@@ -33,20 +33,20 @@ func (h *Host) consumer(ctx context.Context, verb string, in map[string]any) (ma
 	defer cancel()
 	ref := str(in, "ref")
 	switch verb {
-	case "services", "describe", "search", "call", "listen":
+	case "catalog", "describe", "search", "call", "listen":
 		catalog, err := p.cliRequest(ctx, protocol.Frame{Type: "catalog"})
 		if err != nil {
 			return nil, err
 		}
-		if verb == "services" {
+		if verb == "catalog" {
 			return catalogPage(catalog, in)
 		}
 		if ref == "" {
-			return nil, errors.New("missing service or member reference")
+			return nil, errors.New("missing instance or member reference")
 		}
 		if verb == "search" {
 			var result []any
-			rows, _ := catalog["services"].([]any)
+			rows, _ := catalog["instances"].([]any)
 			for _, row := range rows {
 				data, _ := json.Marshal(row)
 				if strings.Contains(strings.ToLower(string(data)), strings.ToLower(ref)) {
@@ -56,7 +56,7 @@ func (h *Host) consumer(ctx context.Context, verb string, in map[string]any) (ma
 			if result == nil {
 				result = []any{}
 			}
-			catalog["services"] = result
+			catalog["instances"] = result
 			return catalogPage(catalog, in)
 		}
 		kind := "actions"
@@ -71,10 +71,10 @@ func (h *Host) consumer(ctx context.Context, verb string, in map[string]any) (ma
 			if member == nil {
 				return svc, nil
 			}
-			return map[string]any{"service": serviceID(svc), "revision": svc["revision"], "member": member}, nil
+			return map[string]any{"instance_ref": instanceRef(svc), "revision": svc["revision"], "member": member}, nil
 		}
 		if verb == "listen" {
-			return p.openListener(ctx, serviceID(svc), str(member, "name"))
+			return p.openListener(ctx, instanceRef(svc), str(member, "name"))
 		}
 		src, _ := member["source"].(map[string]any)
 		source := &protocol.Source{Channel: str(src, "channel"), App: str(src, "app"), Action: str(src, "action")}
@@ -89,7 +89,7 @@ func (h *Host) consumer(ctx context.Context, verb string, in map[string]any) (ma
 		if len(id) > 200 || strings.ContainsAny(id, "\r\n\t ") {
 			return nil, errors.New("invalid request id")
 		}
-		result, err := p.cliRequest(ctx, protocol.Frame{Type: "request", Target: "service", Service: serviceID(svc), Action: str(member, "name"), ExpectedSource: source, ExpectedRevision: str(svc, "revision"), ChildID: id, Input: args})
+		result, err := p.cliRequest(ctx, protocol.Frame{Type: "request", Target: "instance", InstanceRef: instanceRef(svc), Action: str(member, "name"), ExpectedSource: source, ExpectedRevision: str(svc, "revision"), ChildID: id, Input: args})
 		if err != nil {
 			return nil, fmt.Errorf("request %s: %w", id, err)
 		}
@@ -149,14 +149,14 @@ func catalogPage(catalog, in map[string]any) (map[string]any, error) {
 		}
 		limit = n
 	}
-	rows, _ := catalog["services"].([]any)
+	rows, _ := catalog["instances"].([]any)
 	revision := hashValue([]any{catalog, str(in, "ref")})
 	start := 0
 	if cur := str(in, "cursor"); cur != "" {
 		rev, off, ok := strings.Cut(cur, ".")
 		pos, e := strconv.Atoi(off)
 		if !ok || e != nil || rev != revision || pos < 0 || pos >= len(rows) {
-			return nil, errors.New("catalog changed or cursor invalid; list services again")
+			return nil, errors.New("catalog changed or cursor invalid; list catalog again")
 		}
 		start = pos
 	}
@@ -164,12 +164,12 @@ func catalogPage(catalog, in map[string]any) (map[string]any, error) {
 	if end < len(rows) {
 		catalog["next_cursor"] = revision + "." + strconv.Itoa(end)
 	}
-	catalog["services"] = rows[start:end]
+	catalog["instances"] = rows[start:end]
 	return catalog, nil
 }
 
-func serviceID(s map[string]any) string {
-	for _, key := range []string{"id", "service", "name"} {
+func instanceRef(s map[string]any) string {
+	for _, key := range []string{"id", "instance_ref", "name"} {
 		if v := str(s, key); v != "" {
 			return v
 		}
@@ -180,11 +180,11 @@ func serviceID(s map[string]any) string {
 // Resolve dotted names only against the authorized directory. An explicit
 // service/action pair also works when either identifier contains a dot.
 func resolveReference(catalog map[string]any, ref, kind string, allowService bool) (svc, member map[string]any, err error) {
-	rows, _ := catalog["services"].([]any)
+	rows, _ := catalog["instances"].([]any)
 	var matches []string
 	for _, row := range rows {
 		s, _ := row.(map[string]any)
-		id := serviceID(s)
+		id := instanceRef(s)
 		if id == "" {
 			continue
 		}
@@ -206,7 +206,7 @@ func resolveReference(catalog map[string]any, ref, kind string, allowService boo
 		}
 	}
 	if len(matches) == 0 {
-		return nil, nil, errors.New("service or member is not visible on this connection")
+		return nil, nil, errors.New("instance or member is not visible on this connection")
 	}
 	if len(matches) > 1 {
 		return nil, nil, fmt.Errorf("ambiguous reference, choose one of %s", strings.Join(matches, ", "))
@@ -243,7 +243,7 @@ func (p *connection) openListener(ctx context.Context, service, event string) (m
 	l := &cliListener{queue: make(chan protocol.Frame, 64)}
 	l.last.Store(time.Now().Unix())
 	p.listeners.Store(id, l)
-	result, e := p.cliRequest(ctx, protocol.Frame{Type: "subscribe", Service: service, Event: event, WorkerID: id})
+	result, e := p.cliRequest(ctx, protocol.Frame{Type: "subscribe", InstanceRef: service, Event: event, WorkerID: id})
 	if e != nil || str(result, "subscription_id") == "" {
 		p.listeners.Delete(id)
 		if e == nil {

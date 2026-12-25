@@ -12,7 +12,7 @@ import (
 )
 
 func (s *Server) declaredSourceLocked(sub ActionSubscription, src EventSource) bool {
-	for _, e := range s.state.Services[sub.Source.Service].Events {
+	for _, e := range s.state.Bindings[sub.Source.InstanceRef].Events {
 		if e.Name == sub.Source.Event && e.Source == src {
 			return true
 		}
@@ -25,7 +25,7 @@ func (s *Server) stageDelivery(ctx context.Context, tx *sql.Tx, event, subscript
 }
 
 // Never include the original arguments, receipt result, principal digest,
-// service credentials, or a worker-supplied error message in diagnostics.
+// instance credentials, or a worker-supplied error message in diagnostics.
 func traceRecord(r storage.RequestRecord) map[string]any {
 	e := r.Command
 	row := map[string]any{"request_id": e.RequestID, "message_id": e.MessageID, "direction": r.Direction, "status": r.Stage, "created_at": e.CreatedAt, "source": e.From, "target": e.To, "type": e.Type}

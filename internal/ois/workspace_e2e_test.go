@@ -107,7 +107,7 @@ func TestWorkspaceHTTPManagedInstancesEndToEnd(t *testing.T) {
 	stop := start()
 	manage := func(action, key string, args obj, status int) obj {
 		t.Helper()
-		request := obj{"service": manager, "action": action, "expected_source": Source{Channel: host, App: "workspace", Action: action}, "arguments": args, "idempotency_key": key}
+		request := obj{"instance_ref": manager, "action": action, "expected_source": Source{Channel: host, App: "workspace", Action: action}, "arguments": args, "idempotency_key": key}
 		out := f.must("POST", "/api/v1/exec", token, request, status)
 		if status != 200 {
 			return out.data
@@ -148,7 +148,7 @@ func TestWorkspaceHTTPManagedInstancesEndToEnd(t *testing.T) {
 		awaitCondition(t, func() bool { return catalogByID(t, f, token)[sid]["ready"] == true })
 		row := catalogByID(t, f, token)[sid]
 		src := row["actions"].([]any)[0].(obj)["source"]
-		req := obj{"service": sid, "action": "probe", "expected_source": src, "arguments": obj{}, "workspace": workspaceSelection{wid, row["revision"].(string)}}
+		req := obj{"instance_ref": sid, "action": "probe", "expected_source": src, "arguments": obj{}, "expected_revision": row["revision"]}
 		bindings[label] = req
 		result := f.must("POST", "/api/v1/exec", token, req, 200).data["result"].(obj)
 		if result["marker"] != label {
@@ -160,31 +160,10 @@ func TestWorkspaceHTTPManagedInstancesEndToEnd(t *testing.T) {
 		t.Fatal("two workspaces used the same worker")
 	}
 	a := projects["project-a"]
-	// A manually published alias is deduplicable and reaches that very
-	// same instance, but never grants execution by itself.
-	binding := bindings["project-a"]
-	src := Source{Channel: host, App: binding["expected_source"].(obj)["app"].(string), Action: "probe"}
-	f.must("PUT", "/api/v1/services/also", "secret-admin", Service{Actions: []ServiceAction{
-		{Name: "alias_probe", Source: src},
-		{Name: "manager_alias", Source: Source{Channel: host, App: "workspace", Action: "list_workspaces"}},
-	}}, 201)
-	rows := catalogByID(t, f, token)
-	aliases := rows["also"]["actions"].([]any)
-	if len(aliases) != 1 || len(catalogByID(t, f, "")["also"]["actions"].([]any)) != 0 {
-		t.Fatal("management or execution alias leaked", aliases)
+	f.must("PUT", "/api/v1/instances/also", "secret-admin", bindings["project-a"], 404)
+	if catalogByID(t, f, token)["also"] != nil {
+		t.Fatal("manual alias published")
 	}
-	canonical := rows[projectID(a)]["actions"].([]any)[0].(obj)
-	for _, k := range []string{"workspace_id", "revision", "execution_scope", "access_scope"} {
-		if canonical[k] == nil || aliases[0].(obj)[k] != canonical[k] {
-			t.Fatal("alias disagrees with canonical binding", k)
-		}
-	}
-	alias := obj{"service": "also", "action": "alias_probe", "expected_source": src, "arguments": obj{}, "workspace": binding["workspace"]}
-	f.must("POST", "/api/v1/exec", "", alias, 401)
-	if got := f.must("POST", "/api/v1/exec", token, alias, 200).data["result"].(obj); got["marker"] != "project-a" {
-		t.Fatal(got)
-	}
-	f.must("POST", "/api/v1/exec", token, obj{"service": "also", "action": "manager_alias", "arguments": obj{}}, 403)
 	id := obj{"workspace_id": a}
 	current := manage("get_workspace", "", id, 200)
 	change := obj{"workspace_id": a, "revision": current["revision"], "changes": obj{"name": "Renamed"}}
@@ -200,9 +179,6 @@ func TestWorkspaceHTTPManagedInstancesEndToEnd(t *testing.T) {
 	probe("project-a")
 	manage("stop_workspace", "stop", id, 200)
 	awaitCondition(t, func() bool { return catalogByID(t, f, token)[projectID(a)] == nil })
-	if got := catalogByID(t, f, token)["also"]["actions"].([]any); len(got) != 0 {
-		t.Fatal("cached alias of a stopped instance was still advertised", got)
-	}
 	manage("start_workspace", "start", id, 200)
 	awaitCondition(t, func() bool { return catalogByID(t, f, token)[projectID(a)]["ready"] == true })
 	f.must("POST", "/api/v1/exec", token, bindings["project-a"], 409)

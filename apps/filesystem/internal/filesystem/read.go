@@ -33,7 +33,7 @@ type pageToken struct {
 }
 
 func (s *Service) binding(q Request, p string) string {
-	j, _ := json.Marshal([]string{q.Handler, p, q.Identity, q.VMCP})
+	j, _ := json.Marshal([]string{q.Handler, p, q.Identity, q.InstanceRef})
 	return revision(j)
 }
 func (s *Service) token(q Request, p, version string, off int64, pos position) string {

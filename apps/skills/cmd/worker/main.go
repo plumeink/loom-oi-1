@@ -13,8 +13,8 @@ import (
 )
 
 type caller struct {
-	Service  string `json:"vmcp_id"`
-	Identity string `json:"access_identity"`
+	InstanceRef string `json:"instance_ref"`
+	Identity    string `json:"access_identity"`
 }
 type invocation struct {
 	Type     string          `json:"type"`
@@ -92,7 +92,7 @@ func serve(input io.Reader, output io.Writer) error {
 			mu.Unlock()
 			continue
 		}
-		if msg.Type != "invoke" || msg.Caller.Service == "" || msg.Caller.Identity == "" {
+		if msg.Type != "invoke" || msg.Caller.InstanceRef == "" || msg.Caller.Identity == "" {
 			mu.Unlock()
 			reject(msg.ID, problem("ACCESS_DENIED", "trusted caller is required"))
 			continue

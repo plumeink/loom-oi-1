@@ -47,7 +47,7 @@ func TestDeviceInvitePolicy(t *testing.T) {
 		f.must("POST", invitePath, inviteIssuer, body, 400)
 	}
 	f.must("GET", "/api/v1/channels", inviteIssuer, nil, 403)
-	f.must("GET", "/api/v1/consumer/services", inviteIssuer, nil, 403)
+	f.must("GET", "/api/v1/consumer/instances", inviteIssuer, nil, 403)
 	r := httptest.NewRequest("POST", "http://remote.example"+invitePath, strings.NewReader(`{"subject":"recipient"}`))
 	r.Header.Set("Authorization", "Bearer "+inviteIssuer)
 	w := httptest.NewRecorder()
@@ -110,7 +110,7 @@ func TestDeviceEnrollmentPublication(t *testing.T) {
 func testDevicePublication(t *testing.T, f *fixture) {
 	const manager = "workspace-manager"
 	const project = manager + "-one"
-	const catalog = "/api/v1/consumer/services"
+	const catalog = "/api/v1/consumer/instances"
 	a := f.must("POST", invitePath, inviteIssuer, map[string]string{"subject": inviteSubject}, 201).data
 	host := a["host_id"].(string)
 	exchange := "/api/v1/host/pairings/" + a["pairing_id"].(string) + "/exchange"
@@ -118,15 +118,15 @@ func testDevicePublication(t *testing.T, f *fixture) {
 	device := f.must("POST", exchange, "", poll, 200).data
 	key := device["token"].(string)
 	managerApp := fakeApps(manager)[0]
-	managerApp.Service = &protocol.ServiceDeclaration{Name: manager, Actions: []string{"exec_command"}, AutoPublish: true}
+	managerApp.Exports = &protocol.AppExports{Name: manager, Actions: []string{"exec_command"}}
 	managerApp.Metadata = map[string]any{"capabilities": []string{projectCapability}, "enrollment_subject": "fake"}
 	projectInfo := protocol.Publication{
 		ID: project, Revision: "r1", Members: []protocol.PublishedMember{{Name: "read", App: "files", Action: "exec_command"}},
-		Metadata: map[string]any{"capabilities": []string{projectCapability}, "enrollment_subject": "fake"},
+		Metadata: map[string]any{"workspace_id": "one", "manager_ref": manager, "capabilities": []string{projectCapability}, "enrollment_subject": "fake"},
 	}
 	other, wrong, management := projectInfo, projectInfo, projectInfo
 	other.ID = manager + "-two"
-	wrong.ID, wrong.Metadata = manager+"-different", map[string]any{"capabilities": []string{"other"}}
+	wrong.ID, wrong.Metadata = manager+"-different", map[string]any{"workspace_id": "other", "manager_ref": manager, "capabilities": []string{"other"}}
 	management.ID = manager + "-unsafe"
 	management.Members = []protocol.PublishedMember{{Name: "admin", App: manager, Action: "exec_command"}}
 	legacy := fakeApps("legacy")[0]
@@ -155,7 +155,7 @@ func testDevicePublication(t *testing.T, f *fixture) {
 	check := func(expected bool) {
 		t.Helper()
 		r := f.must("GET", catalog, inviteConsumer, nil, 200)
-		rows := r.data["services"].([]any)
+		rows := r.data["instances"].([]any)
 		if !expected {
 			if len(rows) != 0 {
 				t.Fatalf("unapproved access: %s", r.raw)
@@ -174,11 +174,11 @@ func testDevicePublication(t *testing.T, f *fixture) {
 	check(false)
 	register(wrong, management, projectInfo, other)
 	check(true)
-	f.must("GET", "/api/v1/services/"+managerID(host), "secret-admin", nil, 404)
+	f.must("GET", "/api/v1/instances/"+managerID(host), "secret-admin", nil, 404)
 	for _, id := range []string{manager, wrong.ID, management.ID, other.ID} {
-		body := map[string]any{"service": id, "action": "read", "arguments": map[string]any{}}
+		body := map[string]any{"instance_ref": id, "action": "read", "arguments": map[string]any{}}
 		f.must("POST", "/api/v1/exec", inviteConsumer, body, 401)
-		if strings.Contains(f.must("GET", "/api/v1/services/"+id, "secret-admin", nil, 200).raw, "enrollment_subject") {
+		if strings.Contains(f.must("GET", "/api/v1/instances/"+id, "secret-admin", nil, 200).raw, "enrollment_subject") {
 			t.Fatal("accepted forged enrollment metadata")
 		}
 	}
@@ -198,7 +198,7 @@ func testDevicePublication(t *testing.T, f *fixture) {
 	check(false)
 	s.mu.RLock()
 	second := hostPublication{Host: "second", Channel: "second", App: manager, Aggregate: true}
-	alias := managedServiceID(s.state, s.state.Channels[host], nil, project, second)
+	alias := managedInstanceRef(s.state, s.state.Channels[host], nil, project, second)
 	s.mu.RUnlock()
 	if alias != project+"--second" {
 		t.Fatalf("another device took the enrolled name during withdrawal: %s", alias)
@@ -214,14 +214,14 @@ func testDevicePublication(t *testing.T, f *fixture) {
 	register(other, projectInfo)
 	check(true)
 	body := map[string]any{
-		"service": project, "action": "read", "arguments": map[string]any{},
+		"instance_ref": project, "action": "read", "arguments": map[string]any{},
 		"expected_source":   Source{Channel: host, App: "files", Action: "exec_command"},
 		"expected_revision": projectInfo.Revision,
 	}
 	result := make(chan reply, 1)
 	go func() { result <- f.request("POST", "/api/v1/exec", inviteConsumer, body, nil) }()
 	call := readTestFrame(t, c)
-	if call.Type != "invoke" || call.App != "files" || call.Context.VMCPID != project {
+	if call.Type != "invoke" || call.App != "files" || call.Context.InstanceRef != project {
 		t.Fatal(call)
 	}
 	if err := c.WriteJSON(protocol.ResultFrame(call.CallID, true)); err != nil {

@@ -48,7 +48,12 @@ func TestLoginHookIsolated(t *testing.T) {
 	}
 }
 func TestUnsupportedFlags(t *testing.T) {
-	for _, a := range [][]string{{"connect", "--invite", "file", "url"}, {"run", "x", "--dry-run"}, {"search", "file", "--limit", "0"}, {"app", "stop", "x", "--input", "{}"}, {"config", "get", "--set", "x=y"}} {
+	for _, a := range [][]string{
+		{"connect", "--invite", "file", "url"}, {"run", "x", "--dry-run"}, {"search", "file", "--limit", "0"},
+		{"app", "stop", "x", "--input", "{}"}, {"config", "get", "--set", "x=y"},
+		{"upgrade", "x", "--restart", "--dry-run"}, {"install", "x", "--name", "other"},
+		{"install", "x", "--run", "--input", "{}", "--set", "x=y"},
+	} {
 		var b bytes.Buffer
 		if e := run(a, &b, &b); e == nil {
 			t.Fatal(a)

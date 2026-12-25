@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rule_engine import Rules, material
 
-SCOPE = {"service": "chat", "event": "message_received", "view_id": "jev", "scope_id": "api"}
+SCOPE = {"instance_ref": "inst-chat-a", "event": "message_received", "view_id": "jev", "scope_id": "api"}
 AUTHOR = {"issuer": "chat.local", "subject": "hansion"}
 QUESTION = {"scope_id": "api", "message_id": "v7", "position": 15}
 MSG = {
@@ -30,7 +30,7 @@ SPEC = {
     "source": SCOPE,
     "params": {"author": AUTHOR, "reply_to": "v7", "required_terms": ["next_cursor", "末页"]},
     "handler": {"builtin": "reply", "revision": "1"},
-    "target": {"service": "one", "action": "call_agent"},
+    "target": {"instance_ref": "inst-one-a", "action": "call_agent"},
     "effects": ["wait", "ignore", "observe", "call_agent"],
 }
 
@@ -42,12 +42,13 @@ class Trial(unittest.TestCase):
         self.config = {
             "db": str(Path(tmp.name, "rules.sqlite")),
             "operator": "test",
-            "sources": [dict(SCOPE, channel="c", app="chat", source_event="incoming")],
-            "targets": [{"service": "one", "action": "call_agent", "channel": "c", "app": "one"}],
+            "sources": [dict(SCOPE, channel="c", app="chat")],
+            "targets": [{"instance_ref": "inst-one-a", "action": "call_agent", "channel": "c", "app": "one"}],
         }
         self.body = dict(MSG)
         self.history = []
         self.wakes = []
+        self.deliveries = []
         self.subscribed = []
         self.denied = False
         self.lost = False
@@ -61,32 +62,37 @@ class Trial(unittest.TestCase):
             if self.denied:
                 raise ValueError("denied")
 
-            def row(name, actions):
+            def row(ref, app, actions):
                 return {
-                    "id": name,
+                    "id": ref,
                     "ready": True,
                     "actions": [
-                        {"name": n, "source": {"channel": "c", "app": name, "action": n}} for n in actions
+                        {"name": n, "source": {"channel": "c", "app": app, "action": n}} for n in actions
                     ],
                 }
 
             events = [
-                {"name": "message_received", "source": {"channel": "c", "app": "chat", "event": "incoming"}}
+                {"name": "message_received", "source": {"channel": "c", "app": "chat", "event": "message_received"}}
             ]
             return {
-                "services": [
-                    dict(row("chat", ["get_message", "read_history"]), events=events),
-                    row("one", ["call_agent", "get_attention", "revoke_attention"]),
-                    row("model-use", ["evaluate_signal", "get_operation"]),
+                "instances": [
+                    dict(row("inst-chat-a", "chat", ["get_message", "read_history"]), events=events),
+                    row("inst-one-a", "one", ["call_agent", "get_attention", "revoke_attention"]),
+                    row("model-use", "model-use", ["evaluate_signal", "get_operation"]),
                 ]
             }
         if f["type"] == "subscribe":
+            self.assertEqual(f["instance_ref"], SCOPE["instance_ref"])
+            self.assertEqual(f["event"], SCOPE["event"])
             cursor = f.get("cursor", "zero")
             self.subscribed.append(cursor)
             return {"subscription_id": "sub", "cursor": cursor, "active": True}
         if f["type"] == "unsubscribe":
             self.subscribed.append(None)
             return {}
+        self.assertEqual((f["type"], f["target"]), ("request", "instance"))
+        app = {"inst-chat-a": "chat", "inst-one-a": "one", "model-use": "model-use"}[f["instance_ref"]]
+        self.assertEqual(f["expected_source"], {"channel": "c", "app": app, "action": f["action"]})
         if f["action"] == "get_message":
             if f["input"]["message_id"] == "v8":
                 return dict(QUESTION, message_id="v8", position=17)
@@ -109,10 +115,11 @@ class Trial(unittest.TestCase):
                 ra=getattr(self, "ra", {}),
                 state="withdrawn" if revoke else result,
             )
-        if f["service"] == "model-use":
+        if f["instance_ref"] == "model-use":
             return self.signal(f)
         self.assertEqual(f["action"], "call_agent")
         self.assertEqual(set(f["input"]), {"content", "occasion_key"})
+        self.deliveries.append(f)
         self.wakes.append(f["input"]["occasion_key"])
         if self.lost:
             raise TimeoutError()
@@ -146,7 +153,7 @@ class Trial(unittest.TestCase):
         self.rules.accept(
             {
                 "subscription_id": "sub",
-                "service": "chat",
+                "instance_ref": "inst-chat-a",
                 "event": "message_received",
                 "event_id": event,
                 "previous_cursor": prev,
@@ -154,6 +161,148 @@ class Trial(unittest.TestCase):
                 "payload": MSG,
             }
         )
+
+    def message_rule(self, **kwargs):
+        self.config["sources"][0].update(
+            receiver={"issuer": "ra.lab", "subject": "test"}, deployment="chat-main", ra_target="inst-one-a"
+        )
+        self.config["targets"][0]["mode"] = "ra"
+        params = {"after_position": 15, "required_terms": ["next_cursor"]}
+        params.update(kwargs)
+        return dict(SPEC, params=params, handler={"builtin": "message", "revision": "1"})
+
+    def test_group_filters_no_reply_or_author_and_reject_own_echo(self):
+        rule = self.message_rule()
+        plain = {k: v for k, v in MSG.items() if k != "reply_to_message_id"}
+        actor = self.config["sources"][0]["receiver"]
+        def preview(spec, *messages):
+            rows = self.call("preview_rule", rule=spec, samples=[{"mock": m} for m in messages])
+            return [r["effect"] for r in rows["items"]]
+
+        self.assertEqual(
+            preview(rule, plain, dict(plain, content={"text": "next_cursor"}), dict(plain, position=15),
+                    dict(plain, scope_id="other"), dict(plain, author=actor), dict(plain, content="no")),
+            ["call_agent", "call_agent", "ignore", "ignore", "ignore", "observe"],
+        )
+        mention = self.message_rule(required_terms=[], mention=actor)
+        self.assertEqual(preview(mention, plain, dict(plain, mentions=[actor]),
+                                 dict(plain, mentions=[dict(actor, issuer="other")])),
+                         ["ignore", "call_agent", "ignore"])
+        author = self.message_rule(author=AUTHOR)
+        self.assertEqual(preview(author, plain, dict(plain, author=dict(AUTHOR, issuer="other"))),
+                         ["call_agent", "ignore"])
+        self.assertTrue(material(plain).startswith("chat_"))
+        self.assertEqual(self.wakes, [])
+
+    def test_group_requires_explicit_boundary_binding_and_intent(self):
+        rule = self.message_rule()
+        for extra in [
+            {"after_position": -1}, {"after_position": True}, {"after_position": 2**63},
+            {"review_due_ms": 1}, {"reply_to": "v7"}, {"required_terms": []},
+            {"author": {"subject": "test"}}, {"mention": AUTHOR},
+        ]:
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.rules.validate(dict(rule, params={**rule["params"], **extra}))
+        self.config["sources"][0].pop("receiver")
+        with self.assertRaises(ValueError):
+            self.rules.validate(rule)
+        self.config["targets"][0].pop("mode")
+        for field in ["author", "reply_to"]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.rules.validate(dict(SPEC, params={k: v for k, v in SPEC["params"].items() if k != field}))
+
+    def test_group_entry_pinned_to_receiver_even_with_multiple_authorized_targets(self):
+        spec = self.message_rule()
+        other = dict(self.config["targets"][0], instance_ref="inst-other")
+        self.config["targets"].append(other)
+        switched = dict(spec, target={"instance_ref": "inst-other", "action": "call_agent"})
+        with self.assertRaisesRegex(ValueError, "not bound"):
+            self.rules.validate(switched)
+        self.config["targets"][0].pop("mode")
+        with self.assertRaisesRegex(ValueError, "assigned"):
+            self.rules.validate(spec)
+
+    def test_ordinary_message_deduplicates_live_history_and_two_purposes(self):
+        first = self.message_rule()
+        second = dict(first, rule_id="other", purpose_ref="another", params={"after_position": 15, "author": AUTHOR})
+        for spec in (first, second):
+            self.call("apply_rule", request_id=spec["rule_id"], spec=spec)
+        self.body.pop("reply_to_message_id")
+        self.rules.tick()
+        self.accept("zero", "one", "first")
+        self.history = [self.body]
+        self.rules.next_check = 0
+        while self.rules.tick():
+            pass
+        self.assertEqual(self.wakes, [["chat", "chat-main", "api"]])
+        self.assertEqual(self.state()["history_position"], 16)
+        results = self.call("list_decisions")["items"]
+        self.assertEqual(sorted(d["status"] for d in results), ["coalesced", "delivered"])
+        self.assertFalse(self.state()["pending_confirmation"])
+        self.restart()
+        self.accept("one", "two", "replay")
+        while self.rules.tick():
+            pass
+        self.assertEqual(len(self.wakes), 1)
+        self.body = dict(self.body, position=17, message_id="next")
+        self.history.append(self.body)
+        self.restart()
+        while self.rules.tick():
+            pass
+        self.assertEqual(self.wakes, [["chat", "chat-main", "api"]] * 2)
+        self.assertNotEqual(self.deliveries[0]["call_id"], self.deliveries[1]["call_id"])
+        content = json.loads(self.deliveries[-1]["input"]["content"])
+        self.assertEqual(content, {"type": "chat.message_received", "message": {
+            "message_id": "next", "scope_id": "api", "position": 17}})
+        self.assertNotIn("get_attention", self.calls)
+
+    def test_group_replay_on_lost_ack_uses_original_request_and_rechecks_grants(self):
+        self.call("apply_rule", request_id="first", spec=self.message_rule())
+        self.lost = True
+        self.history = [MSG]
+        self.rules.tick()
+        self.assertEqual(self.decisions()[0]["status"], "unknown")
+        self.denied = True
+        self.poll()
+        self.assertEqual(len(self.wakes), 1)
+        self.denied = self.lost = False
+        self.poll()
+        self.assertEqual(len(self.wakes), 2)
+        self.assertEqual(self.deliveries[0], self.deliveries[1])
+        self.assertEqual(self.decisions()[0]["status"], "delivered")
+        self.assertFalse(self.state()["pending_confirmation"])
+
+    def test_group_pause_after_lost_ack_never_resubmits(self):
+        spec = self.message_rule()
+        self.call("apply_rule", request_id="first", spec=spec)
+        self.lost = True
+        self.history = [MSG]
+        self.rules.tick()
+        self.call("apply_rule", request_id="pause", spec=dict(spec, enabled=False), expected_revision=1)
+        self.poll()
+        self.assertEqual(len(self.wakes), 1)
+        self.assertEqual(self.decisions()[0]["status"], "unknown")
+        self.assertEqual(self.calls, [])
+
+    def test_group_lookback_starts_at_zero_and_resumes(self):
+        spec = self.message_rule(after_position=0)
+        self.call("apply_rule", request_id="first", spec=spec)
+        self.rules.tick()
+        self.assertEqual(self.state()["history_position"], 0)
+        self.body = dict(self.body, position=1)
+        self.history = [self.body]
+        self.restart()
+        self.assertEqual(self.state()["history_position"], 1)
+        self.assertEqual(len(self.wakes), 1)
+
+    def test_same_event_from_another_instance_cannot_advance_the_stream(self):
+        self.apply()
+        before = self.state()["subscription"]
+        with self.assertRaises(ValueError):
+            self.rules.accept(dict(SCOPE, instance_ref="inst-chat-b", subscription_id="sub",
+                                   event_id="wrong", previous_cursor="zero", cursor="next", payload=MSG))
+        self.assertEqual(self.state()["subscription"], before)
+        self.assertFalse(self.wakes or self.decisions())
 
     def test_preview_has_no_effects(self):
         mocks = [
@@ -499,7 +648,7 @@ class Trial(unittest.TestCase):
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.body = dict(MSG, content="与上次一致。")
-        signal = {"service": "model-use", "action": "evaluate_signal", "revision": "v1", "model_ref": "m"}
+        signal = {"instance_ref": "model-use", "action": "evaluate_signal", "revision": "v1", "model_ref": "m"}
         self.config.update(
             allow_recompute=True,
             signals=[
@@ -519,7 +668,7 @@ class Trial(unittest.TestCase):
         )
         rule = dict(SPEC, signal=signal, budget={"max_model_calls_per_event": 1})
         grant = {
-            "service": "model-use",
+            "instance_ref": "model-use",
             "identity": "test",
             "routes": ["m"],
             "actions": ["evaluate_signal", "get_operation"],
@@ -552,7 +701,7 @@ class Trial(unittest.TestCase):
             result = worker.execute(
                 config,
                 {
-                    "context": {"vmcp_id": "model-use", "access_identity": "test"},
+                    "context": {"instance_ref": "model-use", "access_identity": "test"},
                     "handler": f["action"],
                     "input": f["input"],
                 },

@@ -109,7 +109,7 @@ func (h *Host) installGrant(p *connection, f protocol.Frame) (*worker, *protocol
 	deny := func() (*worker, *protocol.Error) {
 		return nil, protocol.Err("FORBIDDEN", "inactive or stale execution binding")
 	}
-	if r == nil || g == nil || g.OperationID == "" || g.ControllerGeneration < 1 || g.Service != r.Service || g.IntentRevision < 1 || r.ExpiresAtMS != g.ExpiresAtMS {
+	if r == nil || g == nil || g.OperationID == "" || g.ControllerGeneration < 1 || g.InstanceRef != r.InstanceRef || g.IntentRevision < 1 || r.ExpiresAtMS != g.ExpiresAtMS {
 		return deny()
 	}
 	ctl := r.Mode != "device"
@@ -297,7 +297,7 @@ func (h *Host) executionRequest(ctx context.Context, p *connection, w *worker, f
 	if integer(f.Input["intent_revision"]) < g.IntentRevision {
 		return workerError(f.CallID, "INTENT_SUPERSEDED", "discarded before device dispatch")
 	}
-	if !ok || f.Target != "service" || f.ParentCallID != "" || f.Service != g.Service || !slices.Contains(g.Actions, f.Action) ||
+	if !ok || f.Target != "instance" || f.ParentCallID != "" || f.InstanceRef != g.InstanceRef || !slices.Contains(g.Actions, f.Action) ||
 		f.ExpectedSource != nil && *f.ExpectedSource != target || f.ExpectedRevision != "" || f.Input["operation_id"] != g.OperationID ||
 		f.Input["surface_id"] != g.SurfaceID || integer(f.Input["intent_revision"]) != g.IntentRevision || integer(f.Input["controller_generation"]) != g.ControllerGeneration {
 		return deny()
@@ -365,7 +365,7 @@ func (h *Host) executionRequest(ctx context.Context, p *connection, w *worker, f
 	if r.Local {
 		r.Mode = "device"
 		request := protocol.Frame{Type: "invoke", CallID: protocol.ID("local_"), App: target.App, Action: target.Action, Input: f.Input, ExecutionRoute: &r,
-			Context: protocol.Context{AccessIdentity: r.Identity, VMCPID: g.Service, ExecutionGrant: &g, IdempotencyKey: hashValue([]string{g.OperationID, f.CallID})}}
+			Context: protocol.Context{AccessIdentity: r.Identity, InstanceRef: g.InstanceRef, ExecutionGrant: &g, IdempotencyKey: hashValue([]string{g.OperationID, f.CallID})}}
 		reply := h.receiveInvoke(ctx, p, request)
 		reply.CallID = f.CallID
 		x.local.Add(1)

@@ -17,19 +17,20 @@ import (
 // The single-connection v1 fields remain the primary profile. Extra OIS
 // deployments have independent credentials, grants and link lifetimes.
 type ConnectionConfig struct {
-	Name           string   `yaml:"name,omitempty" json:"name,omitempty"`
-	URL            string   `yaml:"url" json:"url"`
-	CredentialFile string   `yaml:"credential_file,omitempty" json:"-"`
-	CredentialEnv  string   `yaml:"credential_env,omitempty" json:"-"`
-	InstanceID     string   `yaml:"instance_id,omitempty" json:"instance_id,omitempty"`
-	CAFile         string   `yaml:"ca_file,omitempty" json:"-"`
-	ChannelID      string   `yaml:"channel_id,omitempty" json:"channel_id,omitempty"`
-	Management     []string `yaml:"management_actions,omitempty" json:"management_actions,omitempty"`
-	Paused         bool     `yaml:"paused,omitempty" json:"paused,omitempty"`
-	Apps           []string `yaml:"apps,omitempty" json:"apps,omitempty"`
-	ConsumerEnv    string   `yaml:"consumer_env,omitempty" json:"-"`
-	ConsumerFile   string   `yaml:"consumer_file,omitempty" json:"-"`
-	AdminEnv       string   `yaml:"admin_env,omitempty" json:"-"`
+	AppManagement  *AppManagementGrant `yaml:"app_management,omitempty" json:"-"`
+	Name           string              `yaml:"name,omitempty" json:"name,omitempty"`
+	URL            string              `yaml:"url" json:"url"`
+	CredentialFile string              `yaml:"credential_file,omitempty" json:"-"`
+	CredentialEnv  string              `yaml:"credential_env,omitempty" json:"-"`
+	InstanceID     string              `yaml:"instance_id,omitempty" json:"instance_id,omitempty"`
+	CAFile         string              `yaml:"ca_file,omitempty" json:"-"`
+	ChannelID      string              `yaml:"channel_id,omitempty" json:"channel_id,omitempty"`
+	Management     []string            `yaml:"management_actions,omitempty" json:"management_actions,omitempty"`
+	Paused         bool                `yaml:"paused,omitempty" json:"paused,omitempty"`
+	Apps           []string            `yaml:"apps,omitempty" json:"apps,omitempty"`
+	ConsumerEnv    string              `yaml:"consumer_env,omitempty" json:"-"`
+	ConsumerFile   string              `yaml:"consumer_file,omitempty" json:"-"`
+	AdminEnv       string              `yaml:"admin_env,omitempty" json:"-"`
 }
 
 func (c Config) primary() ConnectionConfig {
@@ -79,6 +80,9 @@ func (c *Config) validateProfiles(base string) error {
 		return errors.New("too many OIS connections")
 	}
 	for name, p := range c.profiles() {
+		if err := p.validateAppManagement(c.Host.ID); err != nil {
+			return err
+		}
 		if !projectID.MatchString(name) || p.Name != "" && p.Name != name || p.ChannelID == "" {
 			return fmt.Errorf("invalid connection %q", name)
 		}
@@ -132,7 +136,7 @@ func (p ConnectionConfig) baseURL() string {
 
 func (p ConnectionConfig) allows(app, action string) bool {
 	if app == "oic" {
-		return len(p.Management) > 0 && (action == "" || slices.Contains(p.Management, action))
+		return len(p.managementActions()) > 0 && (action == "" || slices.Contains(p.managementActions(), action))
 	}
 	return len(p.Apps) == 0 || slices.Contains(p.Apps, app)
 }
@@ -142,9 +146,9 @@ func (p ConnectionConfig) filter(info protocol.AppInfo) (protocol.AppInfo, bool)
 	}
 	if info.App == "oic" {
 		info.Actions = slices.DeleteFunc(slices.Clone(info.Actions), func(a protocol.ActionInfo) bool { return !p.allows(info.App, a.Name) })
-		svc := *info.Service
-		svc.Actions = slices.Clone(p.Management)
-		info.Service = &svc
+		svc := *info.Exports
+		svc.Actions = slices.Clone(p.managementActions())
+		info.Exports = &svc
 	}
 	info.Publications = slices.DeleteFunc(slices.Clone(info.Publications), func(pub protocol.Publication) bool {
 		return slices.ContainsFunc(pub.Members, func(m protocol.PublishedMember) bool { return !p.allows(m.App, m.Action) })
@@ -163,7 +167,7 @@ func (h *Host) connectionStatus() map[string]any {
 	for _, name := range slices.Sorted(maps.Keys(profiles)) {
 		p := profiles[name]
 		peer := h.peers[name]
-		v := map[string]any{"name": name, "url": p.URL, "instance_id": p.InstanceID, "channel_id": p.ChannelID, "management_actions": p.Management, "paused": p.Paused, "connected": peer != nil, "registered": false}
+		v := map[string]any{"name": name, "url": p.URL, "instance_id": p.InstanceID, "channel_id": p.ChannelID, "management_actions": p.managementActions(), "paused": p.Paused, "connected": peer != nil, "registered": false}
 		if peer != nil {
 			v["registered"] = peer.confirmed != nil
 			v["published"] = slices.Sorted(maps.Keys(peer.published))

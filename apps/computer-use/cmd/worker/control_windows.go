@@ -22,7 +22,7 @@ type executionGrant struct {
 	Expires         int64    `json:"expires_at_ms"`
 	Program         string   `json:"program_id"`
 	Revision        string   `json:"revision"`
-	Service         string   `json:"service"`
+	InstanceRef     string   `json:"instance_ref"`
 	Surface         string   `json:"surface_id"`
 	Actions         []string `json:"actions"`
 	Keys            []string `json:"keys"`
@@ -186,9 +186,8 @@ func (d *device) invoke(f frame) (map[string]any, error) {
 		return map[string]any{"items": items}, nil
 	}
 	if d.mode == "" || g.Surface != d.mode || g.Operation == "" || len(g.Operation) > 128 || g.Generation < 1 || g.Intent < 1 ||
-		g.Revision == "" || g.Program == "" || g.Service == "" || a["operation_id"] != g.Operation || a["surface_id"] != g.Surface ||
-		!slices.Contains(g.Actions, f.Handler) || (f.Context.Service != "" && f.Context.Service != g.Service) ||
-		(f.Context.VMCP != "" && f.Context.VMCP != g.Service) {
+		g.Revision == "" || g.Program == "" || g.InstanceRef == "" || a["operation_id"] != g.Operation || a["surface_id"] != g.Surface ||
+		!slices.Contains(g.Actions, f.Handler) || f.Context.InstanceRef != g.InstanceRef {
 		return nil, deny
 	}
 	switch f.Handler {

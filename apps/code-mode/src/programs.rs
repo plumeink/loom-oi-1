@@ -321,7 +321,7 @@ impl Host {
                         target.is_object()
                             && self.grants[id][name] == *target
                             && target["expected_source"]["app"] != "code-mode"
-                            && ["service", "action"]
+                            && ["instance_ref", "action"]
                                 .iter()
                                 .all(|k| field(target, k).is_ok())
                             && ["channel", "app", "action"].iter().all(|k| field(
@@ -444,7 +444,7 @@ impl Host {
         })? {
             let (index, name, raw, state, out) = row?;
             let f: Value = serde_json::from_str(&raw)?;
-            items.push(json!({"index":index,"name":name,"request_id":f["call_id"],"service":f["service"],"action":f["action"],"source":f["expected_source"],"status":state.as_deref().unwrap_or("unknown"),"result_ref":out.map(|_|format!("execution:{parent}/{index}"))}));
+            items.push(json!({"index":index,"name":name,"request_id":f["call_id"],"instance_ref":f["instance_ref"],"action":f["action"],"source":f["expected_source"],"status":state.as_deref().unwrap_or("unknown"),"result_ref":out.map(|_|format!("execution:{parent}/{index}"))}));
         }
         Ok(items.into())
     }
@@ -457,7 +457,7 @@ impl Host {
             f["context"]["idempotency_key"]
                 .as_str()
                 .filter(|v| !v.is_empty())
-                .map(|k| digest(&json!([actor, f["context"]["vmcp_id"], k])))
+                .map(|k| digest(&json!([actor, f["context"]["instance_ref"], k])))
         } else {
             None
         };
@@ -646,8 +646,8 @@ impl Host {
                     if let Some(s) = binding.get("input_schema") {
                         validate(s, &frame["input"])?
                     }
-                    frame["target"] = "service".into();
-                    for k in ["service", "action", "expected_source"] {
+                    frame["target"] = "instance".into();
+                    for k in ["instance_ref", "action", "expected_source"] {
                         frame[k] = binding[k].clone();
                     }
                 }

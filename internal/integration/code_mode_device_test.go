@@ -55,7 +55,7 @@ func TestDeviceCodeMode(t *testing.T) {
 	app := read("../../apps/code-mode/app.yaml")
 	// This administrator opts into the full program editor for this test.
 	// A production executor should normally expose only execute.
-	manifest := write("package/app.yaml", append(app, []byte("\nservice: {name: code-mode, actions: [execute, save_program, get_program, list_programs, test_program, publish_program, unpublish_program, delete_program, list_executions]}\n")...))
+	manifest := write("package/app.yaml", append(app, []byte("\nexports: {actions: [execute, save_program, get_program, list_programs, test_program, publish_program, unpublish_program, delete_program, list_executions]}\n")...))
 	t.Setenv("OI_TEST_CODE_CHANNEL", "channel-key")
 	t.Setenv("OI_TEST_CODE_AUTHOR", "author-key")
 	t.Setenv("OI_TEST_CODE_ADMIN", "admin-secret")
@@ -65,6 +65,7 @@ func TestDeviceCodeMode(t *testing.T) {
 	}
 	write("files/first.txt", []byte("first-live-file"))
 	write("files/second.txt", []byte("second-live-file"))
+	reader := instanceRef("canfuu-windows", "canfuu-windows", "filesystem", "filesystem")
 	cfg := write("ois.yaml", []byte(`version: 1
 admin: {token_env: OI_TEST_CODE_ADMIN}
 server: {listen: '127.0.0.1:25100'}
@@ -72,15 +73,11 @@ channels:
   canfuu-windows:
     expected_host_id: canfuu-windows
     credential_env: OI_TEST_CODE_CHANNEL
-    publish_services: [code-mode]
-    publish_credential_env: OI_TEST_CODE_AUTHOR
     app_consumers:
-      code-mode: {credential_env: OI_TEST_CODE_READ, services: [reader]}
-services:
-  reader:
-    access: {credential_env: OI_TEST_CODE_READ}
-    actions:
-      - {name: read, source: {channel: canfuu-windows, app: filesystem, action: read_file}}
+      code-mode: {credential_env: OI_TEST_CODE_READ, instances: [`+reader+`]}
+instance_grants:
+  - {channel: canfuu-windows, app: filesystem, actions: [read_file], access: {credential_env: OI_TEST_CODE_READ}}
+  - {channel: canfuu-windows, app: code-mode, all: true, access: {credential_env: OI_TEST_CODE_AUTHOR}}
 `))
 	s, e := ois.New(cfg)
 	if e != nil {
@@ -101,8 +98,8 @@ app_config:
     approved_dependencies:
       read_pair:
         read:
-          service: reader
-          action: read
+          instance_ref: `+reader+`
+          action: read_file
           expected_source: {channel: canfuu-windows, app: filesystem, action: read_file}
 `, server.URL, filepath.ToSlash(filepath.Join(dir, "files")), filepath.ToSlash(filepath.Join(dir, "state")))))
 	run := func(args ...string) {
@@ -145,16 +142,16 @@ app_config:
 		return res.StatusCode, obj
 	}
 	const author = "author-key"
-	const svc = "code-mode"
+	svc := instanceRef("canfuu-windows", "canfuu-windows", "code-mode", "code-mode")
 	const id = "read_pair"
 	wait := func(name, revision string) {
 		t.Helper()
 		for end := time.Now().Add(12 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-			status, obj := request("GET", "/api/v1/consumer/services", author, nil)
+			status, obj := request("GET", "/api/v1/consumer/instances", author, nil)
 			if status != 200 {
 				continue
 			}
-			for _, x := range obj["services"].([]any) {
+			for _, x := range obj["instances"].([]any) {
 				row := x.(map[string]any)
 				if row["id"] != svc || row["ready"] != true {
 					continue
@@ -171,18 +168,18 @@ app_config:
 	}
 	denied := func(token, name string, input map[string]any) {
 		t.Helper()
-		status, obj := request("POST", "/api/v1/exec", token, map[string]any{"service": svc, "action": name, "arguments": input})
+		status, obj := request("POST", "/api/v1/exec", token, map[string]any{"instance_ref": svc, "expected_source": map[string]any{"channel": "canfuu-windows", "app": "code-mode", "action": name}, "action": name, "arguments": input})
 		if status < 400 || obj["error"] == nil {
 			t.Fatalf("unexpected access to %s: %v", name, obj)
 		}
 	}
 	call := func(token, name string, input map[string]any) map[string]any {
 		t.Helper()
-		return d.call(token, svc, svc, name, input)
+		return d.call(token, svc, "code-mode", name, input)
 	}
 	wait("save_program", "")
 	schema := map[string]any{"type": "object", "properties": map[string]any{"msg": map[string]any{"type": "string"}}}
-	target := map[string]any{"service": "reader", "action": "read", "expected_source": map[string]any{"channel": "canfuu-windows", "app": "filesystem", "action": "read_file"}}
+	target := map[string]any{"instance_ref": reader, "action": "read_file", "expected_source": map[string]any{"channel": "canfuu-windows", "app": "filesystem", "action": "read_file"}}
 	program := map[string]any{"id": id, "code": `local pair = tools.parallel({{id="read",args={path="first.txt"}},{id="read",args={path="second.txt"}}});return {first=pair[1],second=pair[2],msg=input.msg}`, "description": "Read two allowed files", "schema": map[string]any{"input": schema, "output": map[string]any{"type": "object"}}, "dependencies": map[string]any{"read": target}}
 	revision := call(author, "save_program", program)["revision"].(string)
 	verify := func(result map[string]any) {
@@ -203,7 +200,7 @@ app_config:
 	wait(id, revision)
 	verify(call(author, id, input))
 	p := d.post("/api/v1/consumer/pairings", "", map[string]any{})
-	grant := d.post(p["verification_path"].(string)+"/approve", "admin-secret", map[string]any{"user_code": p["user_code"], "services": []string{svc}})
+	grant := d.post(p["verification_path"].(string)+"/approve", "admin-secret", map[string]any{"user_code": p["user_code"], "instances": []string{svc}})
 	peer := d.post("/api/v1/consumer/pairings/"+p["id"].(string)+"/token", "", map[string]any{"device_code": p["device_code"]})["access_token"].(string)
 	if len(call(peer, "list_executions", map[string]any{})["items"].([]any)) != 0 {
 		t.Fatal("other caller saw private history")
@@ -214,8 +211,8 @@ app_config:
 	denied(peer, "get_program", map[string]any{"id": id})
 	denied(peer, "unpublish_program", map[string]any{"id": id})
 	denied(peer, "save_program", program)
-	if status, _ := request("POST", "/api/v1/exec", peer, map[string]any{"service": "reader", "action": "read", "arguments": map[string]any{"path": "first.txt"}}); status != 403 {
-		t.Fatal("peer got read service access", status)
+	if status, _ := request("POST", "/api/v1/exec", peer, map[string]any{"instance_ref": reader, "action": "read_file", "arguments": map[string]any{"path": "first.txt"}}); status != 403 {
+		t.Fatal("peer got filesystem access", status)
 	}
 	verify(call(peer, id, input))
 	if r := call(peer, "list_executions", map[string]any{})["items"].([]any); len(r) != 1 || r[0].(map[string]any)["revision"] != revision || len(r[0].(map[string]any)["children"].([]any)) != 2 {

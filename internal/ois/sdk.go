@@ -119,13 +119,13 @@ func (s *Server) acceptSDKEvent(ctx context.Context, id string, d transport.Deli
 
 type nativeCallerKey struct{}
 
-func (s *Server) invokeSDK(ctx context.Context, target, principal, service, action string, args map[string]any, source Source, stable string) (string, outcome) {
+func (s *Server) invokeSDK(ctx context.Context, target, principal, instance, action string, args map[string]any, source Source, stable string) (string, outcome) {
 	id := protocol.ID("call_")
 	reject := func(code, msg string) (string, outcome) { return id, outcome{err: protocol.Err(code, msg)} }
 	if s.native == nil || ctx.Err() != nil {
 		return reject("CHANNEL_UNAVAILABLE", "SDK not available")
 	}
-	payload := map[string]any{"service": service, "action": action, "arguments": args, "principal": principal, "expected_source": source}
+	payload := map[string]any{"instance_ref": instance, "action": action, "arguments": args, "principal": principal, "expected_source": source}
 	deadline := time.Now().UTC().Add(duration(s.cfg.Server.RequestTimeoutMS))
 	if upstream, ok := ctx.Value(nativeCommandKey{}).(storage.Work); ok {
 		if time.Now().After(*upstream.Command.Deadline) {

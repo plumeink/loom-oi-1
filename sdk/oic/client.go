@@ -89,7 +89,9 @@ func (c Config) verify(ctx context.Context, endpoint string, tc *tls.Config) err
 		return err
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = tc
+	// net/http may set ALPN to h2 during identity verification. The WebSocket
+	// upgrade below requires its own HTTP/1.1 handshake on the same origin.
+	tr.TLSClientConfig = tc.Clone()
 	client := http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
 	res, err := client.Do(req)

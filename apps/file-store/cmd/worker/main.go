@@ -21,9 +21,8 @@ type frame struct {
 	Input    json.RawMessage `json:"input"`
 	Config   json.RawMessage `json:"config"`
 	Context  struct {
-		Identity string `json:"access_identity"`
-		VMCP     string `json:"vmcp_id"`
-		Service  string `json:"service_id"`
+		Identity    string `json:"access_identity"`
+		InstanceRef string `json:"instance_ref"`
 	} `json:"context"`
 }
 
@@ -91,7 +90,7 @@ func serve(input io.Reader, output io.Writer) error {
 			mu.Unlock()
 			continue
 		}
-		if req.Type != "invoke" || req.Context.Identity == "" || (req.Context.VMCP == "" && req.Context.Service == "") {
+		if req.Type != "invoke" || req.Context.Identity == "" || req.Context.InstanceRef == "" {
 			mu.Unlock()
 			reject(req.ID, fail("INVALID_ARGUMENT", "trusted invocation context required"))
 			continue
@@ -114,10 +113,7 @@ func serve(input io.Reader, output io.Writer) error {
 			defer wg.Done()
 			defer cancel()
 			defer func() { mu.Lock(); delete(calls, req.ID); mu.Unlock() }()
-			grant := req.Context.Service
-			if grant == "" {
-				grant = req.Context.VMCP
-			}
+			grant := req.Context.InstanceRef
 			val, err := svc.call(ctx, namespace(cfg.Store, grant, req.Context.Identity), req.Handler, req.Input)
 			if err != nil {
 				reject(req.ID, err)

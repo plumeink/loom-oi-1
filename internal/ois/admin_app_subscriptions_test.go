@@ -18,10 +18,9 @@ func TestAdminAppSubscriptions(t *testing.T) {
 	realm := protocol.ID("test_")
 	config := func(cfg *Config) {
 		cfg.Core = &CoreConfig{Realm: realm, Endpoint: "ois", RedisURLEnv: "ADMIN_TEST_REDIS", DatabaseEnv: "ADMIN_TEST_DB"}
-		cfg.Services = map[string]Service{
-			"wechat": {Events: []ServiceEvent{{Name: "message", Source: EventSource{"linux-151", "wechat", "incoming"}}}, Access: Access{CredentialEnv: "ADMIN_FEED_KEY"}},
-		}
-		scope := AppConsumer{CredentialEnv: "OIS_TEST_CONSUMER", Services: []string{"wechat"}}
+		cfg.InstanceGrants = []InstanceGrant{testGrant("linux-151", "wechat")}
+		cfg.InstanceGrants[0].Access.CredentialEnv = "ADMIN_FEED_KEY"
+		scope := AppConsumer{CredentialEnv: "OIS_TEST_CONSUMER", Instances: []string{testRef("linux-151", "wechat")}}
 		for id, ch := range cfg.Channels {
 			ch.AppConsumers = map[string]AppConsumer{"rules": scope, "oic": scope}
 			cfg.Channels[id] = ch
@@ -46,7 +45,7 @@ func TestAdminAppSubscriptions(t *testing.T) {
 		return result
 	}
 	subscribe := func(worker string) string {
-		return ask(consumer, protocol.Frame{Type: "subscribe", App: "rules", WorkerID: worker, ChildID: "listen", Service: "wechat", Event: "message"})["subscription_id"].(string)
+		return ask(consumer, protocol.Frame{Type: "subscribe", App: "rules", WorkerID: worker, ChildID: "listen", InstanceRef: testRef("linux-151", "wechat"), Event: "incoming"})["subscription_id"].(string)
 	}
 	const list = "/api/v1/app-subscriptions"
 	const admin = "secret-admin"
@@ -71,7 +70,7 @@ func TestAdminAppSubscriptions(t *testing.T) {
 	}
 	view := f.must("GET", path, admin, nil, 200)
 	row := view.data
-	if row["id"] != first || row["channel"] != "windows-local" || row["app"] != "rules" || row["worker"] != "a" || row["service"] != "wechat" || row["event"] != "message" || row["source"].(map[string]any)["event"] != "incoming" ||
+	if row["id"] != first || row["channel"] != "windows-local" || row["app"] != "rules" || row["worker"] != "a" || row["instance_ref"] != testRef("linux-151", "wechat") || row["event"] != "incoming" || row["source"].(map[string]any)["event"] != "incoming" ||
 		row["active"] != true || row["principal_matches"] != true || row["source_matches"] != true || row["worker_registered"] != true || row["principal_fingerprint"] == nil || row["last_delivery"] != nil {
 		t.Fatalf("invalid view: %v", row)
 	}

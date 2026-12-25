@@ -56,8 +56,8 @@ func TestEventWorkerProcess(t *testing.T) {
 				req.Payload = map[string]any{"sender": "alice", "content": "817"}
 			case "listen":
 				req.Type = "subscribe"
-				req.Service = "wechat"
-				req.Event = "message_received"
+				req.InstanceRef = localRef("sender", "wechat")
+				req.Event = "incoming"
 			case "stop":
 				req.Type = "unsubscribe"
 				req.SubscriptionID = f.Input["id"].(string)
@@ -97,24 +97,15 @@ channels:
   expected_host_id: receiver
   credential_env: E2E_HOST_B
   app_consumers:
-   rules: {credential_env: E2E_APP_TOKEN, services: [wechat]}
-services:
- wechat:
-  access: {credential_env: E2E_APP_TOKEN}
-  events: [{name: message_received, source: {channel: sender, app: wechat, event: incoming}}]
-  actions: [{name: publish, source: {channel: sender, app: wechat, action: publish}}]
- today-use:
-  access: {credential_env: E2E_APP_TOKEN}
-  actions: [{name: record_message, source: {channel: receiver, app: today-use, action: record_message}}]
- rules:
-  access: {credential_env: E2E_APP_TOKEN}
-  actions:
-   - {name: listen, source: {channel: receiver, app: rules, action: listen}}
-   - {name: stop, source: {channel: receiver, app: rules, action: stop}}
+   rules: {credential_env: E2E_APP_TOKEN, instances: [` + localRef("sender", "wechat") + `]}
+instance_grants:
+ - {channel: sender, app: wechat, actions: [publish], events: [incoming], access: {credential_env: E2E_APP_TOKEN}}
+ - {channel: receiver, app: today-use, actions: [record_message], access: {credential_env: E2E_APP_TOKEN}}
+ - {channel: receiver, app: rules, actions: [listen, stop], access: {credential_env: E2E_APP_TOKEN}}
 subscriptions:
  wechat-to-today:
-  source: {service: wechat, event: message_received}
-  target: {service: today-use, action: record_message}
+  source: {instance_ref: ` + localRef("sender", "wechat") + `, event: incoming}
+  target: {instance_ref: ` + localRef("receiver", "today-use") + `, action: record_message}
   credential_env: E2E_APP_TOKEN
   input_mapping: {text: content}
 `
@@ -182,9 +173,13 @@ subscriptions:
 			deviceTrial{t: t, server: server, host: host}.waitFor(app)
 		}
 	}
-	call := func(service, action, id string) map[string]any {
+	call := func(app, action, id string) map[string]any {
+		channel := "receiver"
+		if app == "wechat" {
+			channel = "sender"
+		}
 		args := map[string]any{"id": id}
-		res := deviceTrial{t: t, server: server}.post("/api/v1/exec", "private-token", map[string]any{"service": service, "action": action, "arguments": args})
+		res := deviceTrial{t: t, server: server}.post("/api/v1/exec", "private-token", map[string]any{"instance_ref": localRef(channel, app), "expected_source": protocol.Source{Channel: channel, App: app, Action: action}, "action": action, "arguments": args})
 		result, ok := res["result"].(map[string]any)
 		if !ok {
 			t.Fatalf("unexpected result: %+v", res)
@@ -194,7 +189,7 @@ subscriptions:
 	sub := call("rules", "listen", "")["subscription_id"].(string)
 	open := func(last string) *http.Response {
 		client := &http.Client{Timeout: 6 * time.Second}
-		req, _ := http.NewRequest(http.MethodGet, server.URL+"/api/v1/consumer/events?service=wechat&event=message_received", nil)
+		req, _ := http.NewRequest(http.MethodGet, server.URL+"/api/v1/consumer/events?instance_ref="+localRef("sender", "wechat")+"&event=incoming", nil)
 		req.Header.Set("Authorization", "Bearer private-token")
 		if last != "" {
 			req.Header.Set("Last-Event-ID", last)

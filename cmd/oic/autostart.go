@@ -52,7 +52,8 @@ func loginEntry(platform, home, appdata, exe, config string) (string, []byte, er
 	return path, []byte(body), nil
 }
 
-func (c command) loginHook(out io.Writer) error {
+func (c command) loginHook(out io.Writer) error { return c.setLoginHook(out, false) }
+func (c command) setLoginHook(out io.Writer, onlyExisting bool) error {
 	if e := c.validateFlags(); e != nil {
 		return e
 	}
@@ -81,6 +82,13 @@ func (c command) loginHook(out io.Writer) error {
 	}
 	if st, err := os.Lstat(path); err == nil && !st.Mode().IsRegular() {
 		return errors.New("refusing non-file login hook")
+	} else if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if onlyExisting {
+			return nil
+		}
 	}
 	enable := c.args[1] == "enable"
 	if enable {

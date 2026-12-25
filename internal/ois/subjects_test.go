@@ -46,7 +46,7 @@ func TestSignedSubjectAuthorization(t *testing.T) {
 	const service = "office"
 	s.state.InstanceID = "ois-one"
 	s.state.Published = map[string]hostPublication{service: {Host: "host", Aggregate: true, Metadata: map[string]any{}}}
-	s.state.Services = map[string]Service{service: {Actions: []ServiceAction{{Name: "write_file"}, {Name: "archive_directory"}}}}
+	s.state.Bindings = map[string]instanceBinding{service: {Actions: []BoundAction{{Name: "write_file"}, {Name: "archive_directory"}}}}
 	s.state.ConsumerGrants = map[string]consumerGrant{}
 	deadline := time.Now().Add(2 * time.Minute)
 	claim := nativeSubject{Deployment: "deployment", Owner: "tenant", Agent: "assistant", Session: "s1"}

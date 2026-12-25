@@ -1,8 +1,8 @@
 # OI 接入 Loom Core 的目标架构
 
-**架构与验收边界。** OIS 定义统一接入协议，通过 Service 发布能力并核定使用范围。独立 OIC 和已有服务可以用同一个 OIC SDK 接入。Core 负责消息传递、路由和恢复。何时发布事实、怎样消费或调用其他能力由应用决定。
+**架构与验收边界。** OIS 定义统一接入协议，按实例登记自动发布能力并核定使用范围。独立 OIC 和已有服务可以用同一个 OIC SDK 接入。Core 负责消息传递、路由和恢复。何时发布事实、怎样消费或调用其他能力由应用决定。
 
-[目标与验收](../goals/host-events.md) · [Service 发布边界](../reference/service.md#event-members) · [OIApp v2 清单与运行契约](../reference/app-events.md)
+[目标与验收](../goals/host-events.md) · [实例发布边界](../reference/service.md#instance-publication) · [OIApp v2 清单与运行契约](../reference/app-events.md)
 
 ## 从单次调用到双向协作
 
@@ -12,13 +12,13 @@
 
 ![改造前，Agent 经 HTTP 或 MCP 调用 OIS，OIS 将请求发往固定 Host，结果沿原调用返回](assets/host-events-before.svg)
 
-**双向接入。** 左上和左下展示同一 RA 消费工具、提供入口两个方向。RA 内嵌 OIC SDK，复用进程中的 Core 直连 OIS 的 Redis。右侧的独立 OIC 通过 SDK 复用 WS/WSS，设备和 worker 无需连接 Redis。OIS 的多个实例可共同组成一个逻辑端点，无需单独部署 Core 或另装事件 Service。
+**双向接入。** 图中的 Service 属于切换前实现，目标按获准实例成员调用。左上和左下展示同一 RA 消费工具、提供入口两个方向。RA 内嵌 OIC SDK，复用进程中的 Core 直连 OIS 的 Redis。右侧的独立 OIC 通过 SDK 复用 WS/WSS，设备和 worker 无需连接 Redis。OIS 的多个实例可共同组成一个逻辑端点，无需单独部署 Core 或另装事件服务。
 
 ![接入 Core 后的 Agent、OIS 与 Host。微信发布事实，Today Use 通过已有 Action 消费，规则 App 独立订阅](assets/host-events-after.svg)
 
 [OIS 原生通信](../../../internal/ois/native.go)、[跨实例转交](../../../internal/ois/relay.go)、[事件与绑定](../../../internal/ois/events.go)和[订阅补投](../../../internal/ois/subscription_replay.go)各有实现。图中的微信、Today Use 与规则应用是联合验收示例。按[场景](../goals/host-events.md)单独验证真实应用和跨部署效果。调用身份从现行主体透传转到[统一契约](../reference/ois-access.md#actor-identity)仍需实现。
 
-本规范采用 [Loom Core](https://github.com/wyw-ai/loom-core) 的统一事件协议与路由契约（`docs/spec/protocol.md` 和 `docs/spec/routing.md`）。消息语义、订阅进度、归属代次和重投规则由 Core 定义。通道、实例、Service 和执行身份由 OI 解释。项目与能力契约由提供方和使用方解释。两侧各自部署，跨部署信封携带获准的正文或可读取的引用，不能只传对端私库中的事件 ID。
+本规范采用 [Loom Core](https://github.com/wyw-ai/loom-core) 的统一事件协议与路由契约（`docs/spec/protocol.md` 和 `docs/spec/routing.md`）。消息语义、订阅进度、归属代次和重投规则由 Core 定义。通道、实例、成员和执行身份由 OI 解释。项目与能力契约由提供方和使用方解释。两侧各自部署，跨部署信封携带获准的正文或可读取的引用，不能只传对端私库中的事件 ID。
 
 <a id="access"></a>
 
@@ -40,7 +40,7 @@ flowchart TB
     subgraph Server["OIS"]
         Core["内嵌 Core"] <--> Access["标准接入与通道管理"]
         WS["WS 连接持有者"] <--> Access
-        Access <--> Registry["登记与 Service 发布"]
+        Access <--> Registry["实例登记与自动发布"]
         Access <--> Tasks["调用与订阅管理"]
         Registry -->|固定来源与授权| Tasks
     end
@@ -55,7 +55,7 @@ SDK 只实现宿主接入职责。独立 OIC 在其上托管本机 worker，RA �
 | 模块 | 负责的决定和记录 |
 | --- | --- |
 | 协议接入 | HTTP API 和 MCP 保持原有发现、调用、结果及错误格式。SSE 向外部客户端推送获准内容。宿主使用标准接入协议，WS/WSS 与 Core 传输共用登记、授权和调用语义。 |
-| 资源与目录 | 维护逻辑 OIS 身份、授权、通道与预期 Host、有效登记、App 实例及 Service 的管理主体和发布绑定。目录展示获准的元数据、Action 与 Event 成员，保留固定来源和适用修订。 |
+| 资源与目录 | 维护逻辑 OIS 身份、授权、通道与预期 Host、有效登记、App 实例的管理主体和发布绑定。目录展示获准的元数据、Action 与 Event 成员，保留固定来源和适用修订。 |
 | 调用管理 | 核实调用主体和目标成员，冻结调用身份、来源、结果格式、执行尝试、期限与回程。关联受理、派发、取消、核对与终态。 |
 | 事件与订阅管理 | OIS 解释发布和消费权限、成员选择、正文可见范围及投递目标。内嵌 Core 提供事实分发、定向命令、回执关联、独立进度和恢复。 |
 | 通道管理 | 维护逻辑通道与获准宿主的绑定，核验登记、事实、请求和执行结果。向固定目标交付。使用独占连接时，登记、续期并在交接时隔离旧代次。 |
@@ -75,7 +75,7 @@ SDK 只实现宿主接入职责。独立 OIC 在其上托管本机 worker，RA �
 
 1. **启动与配对。** OIS 加载同一部署的发布配置和授权，注册 Core 处理器。配对确定通信域、逻辑端点与受限身份。HTTP 保留发现和配对能力。RA 通过 OIC SDK 复用本进程 Core，直连所选 OIS 的 Redis Streams，原生命令、回执和反向入口调用不经 HTTP POST 加 SSE 中转。未接入 Core 的客户端保留原有入口。
 2. **宿主上线。** SDK 与 OIS 协商接入能力。独立 OIC 还与 worker 单独协商，嵌入式宿主直接注册处理函数。OIS 核验通道和宿主身份，收到有效登记后才将能力置为可用。登记包含实际 App 实例、Action、可发布的 Event、执行范围及适用的管理主体。未协商新能力时只走双方支持的旧协议。
-3. **发现与授权。** OIS 依据登记与[托管发布规则](../reference/service.md#managed-publication)维护一份 Service 目录。RA 的工作区视图从中派生。一次配对、连接成功或知道资源键均不自动获得读事件、调用 Action、安装应用或管理工作区的权限。原生路径需满足对应的身份与传输保护要求，不得伪造 HTTP 鉴权上下文。
+3. **发现与授权。** OIS 依据登记与[实例发布规则](../reference/service.md#instance-publication)按身份派生能力目录。RA 的工作区视图从中派生。一次配对、连接成功或知道资源键均不自动获得读事件、调用 Action、安装应用或管理工作区的权限。原生路径需满足对应的身份与传输保护要求，不得伪造 HTTP 鉴权上下文。
 4. **收发。** `event` 表示已发生的事实，可匹配零到多个订阅。`command` 要求一个逻辑目标接手一次请求。`receipt` 只按原调用的可信反向路径返回。事实可以产生新的命令，二者分别保留身份和因果关系。普通订阅不能取得私有回执。
 
 <a id="ownership"></a>
@@ -108,12 +108,12 @@ Windows OIC 从 B 重连到 C 后，B 释放或失效，C 重新登记并取得�
 ```yaml
 subscriptions:
   wechat-to-today:
-    source: {service: wechat, event: message_received}
-    target: {service: today-use, action: record_message}
+    source: {channel: host-a, app: wechat, event: message_received}
+    target: {channel: host-b, app: today-use, action: record_message}
     credential_env: OI_EVENT_BINDING_TOKEN
 ```
 
-示例中获准的正文为 `{"sender":"alice","content":"测试消息 817"}`。如果已有 Action 就接收这两个字段，原样传入正文。假设目标改用 `text` 接收内容，可在绑定上声明 `input_mapping: {sender: sender, text: content}`，左边是目标参数，右边是正文中的来源字段。目标只收到映射选出的值。这一步生成 Service 调用参数，和 OIC 按目标 App 清单进行的本地参数适配分开。不得传入整份事件信封、私有上下文或调用凭据。
+示例中获准的正文为 `{"sender":"alice","content":"测试消息 817"}`。如果已有 Action 就接收这两个字段，原样传入正文。假设目标改用 `text` 接收内容，可在绑定上声明 `input_mapping: {sender: sender, text: content}`，左边是目标参数，右边是正文中的来源字段。目标只收到映射选出的值。这一步生成 Action 调用参数，和 OIC 按目标 App 清单进行的本地参数适配分开。不得传入整份事件信封、私有上下文或调用凭据。
 
 ```mermaid
 sequenceDiagram
@@ -139,7 +139,7 @@ sequenceDiagram
 2. **谁来匹配。** 微信只报告自身事实。OIS 按受信通道和实际实例校验发布范围，重传同一次上报应认回同一事实。Core 按逻辑订阅独立分发。源端收件确认不表示目标已完成，接收者不存在时事实仍可成立。
 3. **怎样产生参数。** 先按授权裁剪，兼容时直接用正文，否则限于明确的顶层取值、选择和改名。配置时检查已知冲突，消费时检查实际字段及可适配性。缺少必填值或类型不兼容时记录失败，禁止派发。正常调用仍走 OIC 的现有参数适配。脚本、条件分支、模型推理和多步编排交给独立 App。
 4. **怎样避免重复。** 在部署范围内按 `(订阅 ID, event_ref)` 登记一次消费，原子保存命中的修订、参数、固定目标、稳定请求 ID 与可靠待办，再确认该次传输。换进程、传输重投或修改修订不能重建同一请求。两个独立订阅分别处理，同文不同事实也分别处理。
-5. **如何派发。** 通过正常 Service 调用路径重新检查订阅状态、来源可见范围、目标调用权、实际来源与适用修订。已撤权、停用、来源换绑或超期均不得开始新动作。当前通道持有者只交付既有 `invoke`。无需向旧 Host 下发事件帧。
+5. **如何派发。** 通过正常实例调用路径重新检查订阅状态、来源可见范围、目标调用权、实际来源与适用修订。已撤权、停用、来源换绑或超期均不得开始新动作。当前通道持有者只交付既有 `invoke`。无需向旧 Host 下发事件帧。
 6. **如何收尾。** 回执仅完成该订阅派生的调用。分别记录事实收件位置、待办和执行结论，结果可按事实 ID、订阅 ID、请求 ID、调用 ID 查询。只有目标确认成功才标记执行成功。失败或未知不能阻断其他订阅，也不把结果广播给原事件订阅者。
 
 [微信与 Today Use 的验收步骤](../goals/host-events.md#wechat-today-use)用实际目录中的已有成员核验此路径。
@@ -152,11 +152,11 @@ sequenceDiagram
 
 ### 同一个 RA 部署对外提供管理能力
 
-RA 内嵌 OIC SDK，用一个稳定逻辑端点登记 [`remote-agent`](../reference/remote-agent.md) 的选定 Action。多个 Pod 共享处理状态，按同一逻辑订阅竞争接收。扩容不新增每 Pod 一份 Service。资源有独占要求时仍按[通道与归属](#ownership)核验。OIS 不维护 Agent 的身份、会话或权限表。
+RA 内嵌 OIC SDK，用一个稳定逻辑端点登记 [`remote-agent`](../reference/remote-agent.md) 的选定 Action。多个 Pod 共享处理状态，按同一逻辑订阅竞争接收。同一逻辑实例不随 Pod 扩容重复发布。资源有独占要求时仍按[通道与归属](#ownership)核验。OIS 不维护 Agent 的身份、会话或权限表。
 
 ```mermaid
 flowchart LR
-    C["获授权的调用方"] -->|Service 成员与参数| S["OIS 核验身份、来源和绑定"]
+    C["获授权的调用方"] -->|实例成员与参数| S["OIS 核验身份、来源和绑定"]
     S -->|Core 定向命令| A["RA 内嵌 OIC SDK"]
     A -->|remote-agent| M["RA 管理 Action"]
     A -->|ra-home| F["受限文件视图"]
@@ -167,15 +167,15 @@ flowchart LR
     V -->|定义、修订、变更记录| P[("RA PostgreSQL")]
 ```
 
-上图只画修改定义的请求。RA 核验目标、可改字段与可委托范围，按资源修订一次提交，回执沿原调用返回。OIS 的绑定修订防止换来源，RA 的 `expected_revision` 防止覆盖业务资源，两者独立。即使发起方和提供方在同一部署，跨 Service 调用仍经 OIS 授权。Agent 内置自我管理直接由 RA 受理，断开 OIS 后仍可修改获准的自身字段。
+上图只画修改定义的请求。RA 核验目标、可改字段与可委托范围，按资源修订一次提交，回执沿原调用返回。OIS 的绑定修订防止换来源，RA 的 `expected_revision` 防止覆盖业务资源，两者独立。即使发起方和提供方在同一部署，跨实例调用仍经 OIS 授权。Agent 内置自我管理直接由 RA 受理，断开 OIS 后仍可修改获准的自身字段。
 
-RA 在自身事务内一并记录收件、业务结果或可恢复待办及 Core 待发回执。OIS 在自己的事务中保存调用和下游请求关联。稳定请求标识按可信主体和 Service 隔离，重投先核对原来源、目标、操作和参数。相同请求在另一副本只返回既有状态，不能因已成功提交使原修订变旧而重新应用。异参复用被拒绝。结果不明时[核对原调用](../reference/ois-access.md)，不经另一入口盲目重试。
+RA 在自身事务内一并记录收件、业务结果或可恢复待办及 Core 待发回执。OIS 在自己的事务中保存调用和下游请求关联。稳定请求标识按可信主体和目标实例隔离，重投先核对原来源、目标、操作和参数。相同请求在另一副本只返回既有状态，不能因已成功提交使原修订变旧而重新应用。异参复用被拒绝。结果不明时[核对原调用](../reference/ois-access.md)，不经另一入口盲目重试。
 
 ### 规则应用调用已发布的 Agent 入口
 
-规则引擎作为普通 OIApp 独立订阅微信事实，按应用自己的规则判断。命中后使用已发布的 `one.call_agent`。对 OIS 而言，这是一次普通 Service 调用。下图与[同一宿主的双向绑定示例](../reference/ois-access.md#ra-entry)使用相同来源。
+规则引擎作为普通 OIApp 独立订阅微信事实，按应用自己的规则判断。命中后使用已发布的 `remote-agent.call_agent`。对 OIS 而言，这是一次普通实例调用。下图与[同一宿主的双向绑定示例](../reference/ois-access.md#ra-entry)使用相同来源。
 
-同一条链路也能处理官方 Chat OIApp 经 OIC 发布的观察。目标 [规则引擎](../reference/rule-engine.md)可在命中前按普通 Service 调用已发布的 Code Mode 程序，收回判断，再由引擎核权并提交意图。已知身份和引用可直接核实。需要取证或判断的程序按[固定依赖和预算](../reference/rule-engine.md#evidence)调用 `media-use`、`model-use`。Chat 的公开 RPC 通知到 Chat App 为止，OIS 不读 Chat 的私有事件库。已由直接收件路径负责的消息不再从规则自动交办。[等 Hansion 回复接口设计](../goals/host-events.md#hansion-reply)
+同一条链路也能处理官方 Chat OIApp 经 OIC 发布的观察。目标 [规则引擎](../reference/rule-engine.md)可在命中前按实例调用已发布的 Code Mode 程序，收回判断，再由引擎核权并提交意图。已知身份和引用可直接核实。需要取证或判断的程序按[固定依赖和预算](../reference/rule-engine.md#evidence)调用 `media-use`、`model-use`。Chat 的公开 RPC 通知到 Chat App 为止，OIS 不读 Chat 的私有事件库。已由直接收件路径负责的消息不再从规则自动交办。[等 Hansion 回复接口设计](../goals/host-events.md#hansion-reply)
 
 ```mermaid
 sequenceDiagram
@@ -188,10 +188,10 @@ sequenceDiagram
     R->>A: 注册固定目标的 remote-agent.call_agent
     A->>X: 登记能力与修订
     X->>S: 核实 ra-main 绑定的端点 ra-a
-    S->>S: 按发布规则关联 one.call_agent
+    S->>S: 按发布规则关联 remote-agent.call_agent
     S-->>X: 返回登记结果
     X-->>A: 确认有效登记
-    W->>B: 调用 one.call_agent（content、可选 occasion_key）
+    W->>B: 调用 remote-agent.call_agent（content、可选 occasion_key）
     B->>S: WS 上报调用及可信来源
     S->>S: 核权并保存原调用与目标绑定
     S->>X: 向 ra-a 发出命令
@@ -213,7 +213,7 @@ OIS 持久保存发起方、请求映射和因果引用。RA 核对可信来源�
 
 假设 Host A 的规则 OIApp 收到一张图，需要 Host B 上的 OCR。图中表示职责之间的数据流，内部步骤可以在同一进程完成。
 
-假设 Service `vision` 发布了 `media-use` 的 `read_ocr`。在已授权的应用端，一次调用可写作 `await oi.call("vision", "read_ocr", {image: image_ref, request_id})`。SDK 将请求交给本机 OIC。使用 Code Mode 时通过绑定好的工具名调用同一成员，无需让规则作者自行建立 WS 连接、订阅回执或配对 ID。
+假设 `vision` 是已绑定到 `media-use` 实例的获准引用，允许调用 `read_ocr`。在已授权的应用端，一次调用可写作 `await oi.call("vision", "read_ocr", {image: image_ref, request_id})`。SDK 将请求交给本机 OIC。使用 Code Mode 时通过绑定好的工具名调用同一成员，无需让规则作者自行建立 WS 连接、订阅回执或配对 ID。
 
 ```mermaid
 sequenceDiagram
@@ -222,7 +222,7 @@ sequenceDiagram
     participant CA as Host A · OIC
     participant I as OIS · OIC 接入与通道管理
     participant E as OIS 内嵌 Core
-    participant S as OIS · Service 调用处理
+    participant S as OIS · 实例调用处理
     participant CB as Host B · OIC
     participant B as Host B · media-use
     A->>CA: 本机请求 r，调用 vision 服务的 read_ocr 成员
@@ -246,9 +246,9 @@ sequenceDiagram
 
 | 参与方 | 决定或保存什么 |
 | --- | --- |
-| 发起 App | 根据业务需要选择公开 Service 成员。部署时可以绑定 Service 标识，业务代码无需知道对端 IP、Host、通道或私有 handler |
+| 发起 App | 根据业务需要选择授权的实例成员。部署时可以绑定明确的来源引用，业务代码无需知道对端 IP、Host、通道或私有 handler |
 | 来源 OIC | 从实际 worker 连接识别本机实例及执行范围，把请求交给 OIS，并保存本机请求与发起实例的关联。App 自报的身份不能覆盖宿主识别结果 |
-| OIS | 将来源关联到获准的消费身份，校验 Service、实例及访问范围，按成员的固定 `channel / app / action` 决定目的地。为每次调用分配独立 `call_id`，记录可信发起方及预期执行连接 |
+| OIS | 将来源关联到获准的消费身份，校验成员、实例及访问范围，按成员的固定 `channel / app / action` 决定目的地。为每次调用分配独立 `call_id`，记录可信发起方及预期执行连接 |
 | 目标 OIC 与 App | OIC 按已发布绑定选择本机 worker，交付参数。目标 App 完成业务动作并沿原调用返回结果 |
 
 若 OCR 也在 Host A，[当前 OIC](../../../internal/oic/active.go) 仍把普通 Service 请求送到 OIS。下述优化保留 OIS 校验和目标绑定。若 A 在处理另一条 Action 时发起调用，子调用有自己的 ID，父调用 ID 只用于关联追踪。它不会授予父调用方、Host 或管理员的权限。事件触发的调用也不要求有父调用。
@@ -257,7 +257,7 @@ sequenceDiagram
 
 ### OIS 决定能访问谁，OIC 选择怎样抵达
 
-App 只认识获准的 Service 和成员。OIS 从受信的调用身份、发起实例、发布绑定和当前权限确定唯一目标。Core Ownership 只定位持有目标通道的 OIS。OIC 可以缩短这一次传输，不能搜索替代成员、改变消费身份或自行扩权。普通请求可以使用短期本机权限。持续操作支持同一部署中由同一或不同 OIS 实例持有的连接。[分副本实测](../../reports/execution-placement-20261216.md)覆盖本机多通道和模拟表面，跨物理机仍待验证。[宿主协商](../reference/app-events.md#transport) · [授权与失效](../reference/ois-access.md#execution-grant)
+App 只认识获准的实例和成员。OIS 从受信的调用身份、发起实例、发布绑定和当前权限确定唯一目标。Core Ownership 只定位持有目标通道的 OIS。OIC 可以缩短这一次传输，不能搜索替代成员、改变消费身份或自行扩权。普通请求可以使用短期本机权限。持续操作支持同一部署中由同一或不同 OIS 实例持有的连接。[分副本实测](../../reports/execution-placement-20261216.md)覆盖本机多通道和模拟表面，跨物理机仍待验证。[宿主协商](../reference/app-events.md#transport) · [授权与失效](../reference/ois-access.md#execution-grant)
 
 | 实际位置 | 请求、数据和结果怎样走 |
 | --- | --- |
@@ -325,7 +325,7 @@ sequenceDiagram
 
 ### 组合调用与程序发布
 
-官方 [`code-mode` OIApp](../reference/code-mode.md) 在 Host 侧执行代码。临时组合由原调用者限定工具范围，子请求经 OIC 送入 OIS，按[受限委托](../reference/ois-access.md#delegation)在本域派发或交回原宿主。已发布程序调用固定依赖时，可按[授权路径](#local-routing)在本机交付。应用管理版本和依赖，OIC 负责登记可执行的修订，OIS 仍按普通 Service 成员发布。[发布时序图](../reference/code-mode.md#publication)展示从保存到另一位调用者取得结果的全过程。
+官方 [`code-mode` OIApp](../reference/code-mode.md) 在 Host 侧执行代码。临时组合由原调用者限定工具范围，子请求经 OIC 送入 OIS，按[受限委托](../reference/ois-access.md#delegation)在本域派发或交回原宿主。已发布程序调用固定依赖时，可按[授权路径](#local-routing)在本机交付。应用管理版本和依赖，OIC 负责登记可执行的修订，OIS 仍按普通实例成员发布。[发布时序图](../reference/code-mode.md#publication)展示从保存到另一位调用者取得结果的全过程。
 
 **端侧协作目标。** [持续程序](../reference/code-mode.md#continuous-program)由获准的 Code Mode 实例调度固定修订。优先靠近设备运行，也可按[跨机范围](#local-routing)执行。观察程序读局部证据，操作程序提出下一步，设备控制方负责核权、实际输出和释放。规则引擎可根据已发布的变化提醒承办者，无需逐帧调度或接管键鼠。
 
@@ -333,7 +333,7 @@ sequenceDiagram
 
 ### 设备怎样执行和停止一段连续动作
 
-**适用范围。** 下述目标只约束声称能连续操作、可中止的应用。使用普通 Service 成员和回执即可。Core 按归属路由，OIS 核对固定成员和授权，OIC 把请求交给目标实例。画面、声音和高频控制留在获准的端侧或媒体连接。事件可传观察与覆盖、状态变化或效果引用。模型的预测与临时状态由使用方解释，无需在 OIS 注册模型类型或向量格式。
+**适用范围。** 下述目标只约束声称能连续操作、可中止的应用。使用普通实例成员和回执即可。Core 按归属路由，OIS 核对固定成员和授权，OIC 把请求交给目标实例。画面、声音和高频控制留在获准的端侧或媒体连接。事件可传观察与覆盖、状态变化或效果引用。模型的预测与临时状态由使用方解释，无需在 OIS 注册模型类型或向量格式。
 
 **观察与控制分别授权。** 多个参与者可以各自读取允许的窗口、音轨和时段。转交片段引用不会扩大读取范围，也不转交输入权。采集可以跨多次调用持续，调用者按需取新观察并登记下一步。只有实际发布的事件才能用于订阅，获准读取画面不代表每一帧都会产生事件。暂停某次输入不关闭其他获准的观察。若当前输入依赖的观察已失效，执行端先停下依赖它的动作。
 
@@ -344,7 +344,7 @@ sequenceDiagram
 
 **交办改变时怎样换手。** 上层解释自然语言，决定哪些操作失去依据，先禁止按旧决定发出新操作，再按原号停止可能在途的操作。普通建议或获准查看进度都不会改变控制权。调用方分别记录改口与设备停手时刻，按回执核对期间仍可能发出的输入。OIS 无需解析交办内容或指定承办 Session。
 
-通用键鼠、专用 App 和程序若共用同一组输入，须在设备端共用控制归属和有效代次。不能协调的入口不得同时启用。接手前须确认旧控制不能再发输入、原先持有的输入已释放，再核实当前授权并取得新观察。旧代次的请求换操作号、换 Service 别名或经程序转发仍然无效。用户直接接管时先阻止自动输入，交还时也要重新核实。
+通用键鼠、专用 App 和程序若共用同一组输入，须在设备端共用控制归属和有效代次。不能协调的入口不得同时启用。接手前须确认旧控制不能再发输入、原先持有的输入已释放，再核实当前授权并取得新观察。旧代次的请求换操作号、换显示名或经程序转发仍然无效。用户直接接管时先阻止自动输入，交还时也要重新核实。
 
 具体字段和控制范围见[通用键鼠](https://github.com/wyw-ai/loom-oi-apps/blob/main/docs/spec/reference/computer-use.md#input-step)、[可选游戏操作](https://github.com/wyw-ai/loom-one/blob/main/docs/architecture/tool-catalog.md#game-control)和 [scene-use 的角色动作](https://github.com/wyw-ai/3d-scene-use/blob/main/docs/spec/reference/capabilities.md#actions)。
 

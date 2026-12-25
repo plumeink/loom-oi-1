@@ -104,7 +104,7 @@ func acceptWorkspace(binding *workspaceBinding, c protocol.Context) bool {
 	if !ok || binding == nil || root != binding.role.RootID {
 		return false
 	}
-	if !isWorkspaceCaller(identity, c.VMCPID) {
+	if !isWorkspaceCaller(identity, c.InstanceRef) {
 		return false
 	}
 	dir, err := os.Stat(binding.path)

@@ -174,7 +174,7 @@ worker 自进程启动起持续读取输出，不等待 Agent 轮询才采集。
 
 Linux `read` 的代表输入为 `"loom\n"`；Windows ConPTY `Read-Host` 的 Enter 为 `"loom\r"`。App 不自动把 LF 改成 CR，也不把 Ctrl+D 定义为跨平台关闭 stdin 的公共 API。
 
-session 绑定原 App worker 运行周期及可信 `access_identity`、`vmcp_id`。每次续接验证归属；新 worker、另一个平台、不同 runtime 或不同访问范围都不能续接它。匿名访问同一 vMCP 时共享匿名范围，不能仅凭客户端自报 Bearer 或 session 字符串形成用户隔离；访问模式见[配置参考](configuration.md)。
+session 绑定原 App worker 运行周期及可信 `access_identity`、`instance_ref`。每次续接验证归属；新 worker、另一个平台、不同 runtime 或不同访问范围都不能续接它。匿名访问同一 vMCP 时共享匿名范围，不能仅凭客户端自报 Bearer 或 session 字符串形成用户隔离；访问模式见[配置参考](configuration.md)。
 
 同一 session 同时只允许一个操作；并发读也受此限制。第二个调用返回 `SESSION_BUSY`，既不写入也不消费输出。后台采集独立于此锁，不同 session 可以并行。
 

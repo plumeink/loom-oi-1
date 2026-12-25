@@ -36,7 +36,7 @@ func testEngine(t *testing.T, adjust func(*Config)) *Engine {
 	return e
 }
 func invocation(handler string, input map[string]any) protocol.Frame {
-	return protocol.Frame{Type: "invoke", CallID: protocol.ID("test_"), Handler: handler, Input: input, Context: protocol.Context{AccessIdentity: "test-identity", VMCPID: "test-vmcp"}}
+	return protocol.Frame{Type: "invoke", CallID: protocol.ID("test_"), Handler: handler, Input: input, Context: protocol.Context{AccessIdentity: "test-identity", InstanceRef: "test-vmcp"}}
 }
 
 func TestWorkspaceWorkdirMustStayInSelectedRoot(t *testing.T) {

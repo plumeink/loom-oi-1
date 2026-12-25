@@ -1,4 +1,4 @@
-# 首次启动时将 channel 和 service 导入下方 data_file。
+# OIC 分别发布各个实例，调用方按授权从实例目录发现操作。
 version: 1
 state_dir: ./state/ois
 server:
@@ -11,22 +11,16 @@ channels:
   host-a:
     expected_host_id: host-a
     credential_env: OI_CHANNEL_TOKEN
-services:
-  workbench:
-    access:
-      credential_env: WORKBENCH_TOKEN
-    publish:
-      mcp: true
-    actions:
-      - name: capture_a
-        source: {channel: host-a, app: computer-use, action: screenshot}
-      - name: put_from_a
-        source: {channel: host-a, app: file-store, action: put_file}
-      - name: list_store_a
-        source: {channel: host-a, app: file-store, action: list_directory}
-      - name: lookup_on_a
-        source: {channel: host-a, app: file-store, action: lookup_file}
-      - name: get_on_a
-        source: {channel: host-a, app: file-store, action: get_file}
-      - name: view_on_a
-        source: {channel: host-a, app: filesystem, action: view_image}
+instance_grants:
+  - channel: host-a
+    app: computer-use
+    access: {credential_env: WORKBENCH_TOKEN}
+    actions: [screenshot]
+  - channel: host-a
+    app: file-store
+    access: {credential_env: WORKBENCH_TOKEN}
+    actions: [put_file, list_directory, lookup_file, get_file]
+  - channel: host-a
+    app: filesystem
+    access: {credential_env: WORKBENCH_TOKEN}
+    actions: [view_image]

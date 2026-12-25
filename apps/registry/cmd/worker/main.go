@@ -219,7 +219,7 @@ func (c *catalog) call(ctx context.Context, f protocol.Frame) (any, error) {
 	kind := str(in, "kind")
 	if action == "publish_package" || action == "publish_bundle" || action == "deprecate_package" {
 		publisher := c.cfg.Publishers[f.Context.AccessIdentity]
-		if !tag.MatchString(publisher) || f.Context.VMCPID == "" || strings.HasPrefix(f.Context.AccessIdentity, "anonymous:") {
+		if !tag.MatchString(publisher) || f.Context.InstanceRef == "" || strings.HasPrefix(f.Context.AccessIdentity, "anonymous:") {
 			return nil, protocol.Err("FORBIDDEN", "no publication grant")
 		}
 		if action == "publish_package" {

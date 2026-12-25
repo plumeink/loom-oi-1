@@ -1,9 +1,8 @@
 version: 1
 app: {code: registry, version: "1.0.0"}
 runtime: {command: [./runtime/oiapp-registry]}
-service:
-  name: registry
-  actions: [search_packages, get_package, list_versions, resolve_package, search_bundles, get_bundle]
+exports:
+  actions: [search_packages, get_package, list_versions, resolve_package, search_bundles, get_bundle, publish_package, publish_bundle]
 actions:
   search_packages:
     description: Find immutable releases matching the requested platform. Returns summaries only.

@@ -91,7 +91,7 @@ func (e *Engine) invoke(frame protocol.Frame, accepted chan struct{}) protocol.F
 	if frame.CallID == "" {
 		return errorFrame("", "INVALID_ARGUMENT", "call_id is required")
 	}
-	if frame.Context.AccessIdentity == "" || frame.Context.VMCPID == "" {
+	if frame.Context.AccessIdentity == "" || frame.Context.InstanceRef == "" {
 		return errorFrame(frame.CallID, "INVALID_ARGUMENT", "trusted invocation context is required")
 	}
 	bytes, _ := json.Marshal(struct {

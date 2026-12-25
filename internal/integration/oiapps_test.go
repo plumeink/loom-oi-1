@@ -34,6 +34,8 @@ import (
 type object = map[string]any
 
 type consumer struct {
+	instance     object
+	names        map[string]string
 	t            *testing.T
 	url, session string
 	client       *http.Client
@@ -57,7 +59,7 @@ func startApp(t *testing.T, app string, settings object) *consumer {
 		t.Fatal(err)
 	}
 	c, pkg, tools := startConfiguredApp(t, app, settings, sample)
-	assertPublishedActions(t, pkg, tools)
+	assertPublishedActions(t, pkg, tools, c.names)
 	return c
 }
 
@@ -83,7 +85,7 @@ func startConfiguredApp(t *testing.T, app string, settings object, config []byte
 	t.Cleanup(func() { _ = center.Close(); server.Close() })
 
 	cfg, err := yaml.Marshal(object{"version": 1, "host": object{"id": "local-workstation"}, "channel": object{"id": "local-workstation"},
-		"ois": object{"url": server.URL, "credential_env": "OI_CHANNEL_TOKEN"}, "state_dir": filepath.Join(dir, "host"), "app_config": object{app: settings}})
+		"ois": object{"url": server.URL, "credential_env": "OI_CHANNEL_TOKEN"}, "state_dir": filepath.Join(dir, "host"), "app_config": object{app: settings}, "workspace_roles": object{app: object{"disabled": true}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,15 +122,34 @@ func startConfiguredApp(t *testing.T, app string, settings object, config []byte
 	}
 	waitUntil(t, "App registration", func() bool { apps := host.Apps(); return len(apps) == 1 && apps[0].Ready && apps[0].Registered })
 
-	c := &consumer{t: t, client: server.Client(), url: server.URL}
-	_, header := c.post("/mcp/workbench", object{"id": 1, "jsonrpc": "2.0", "method": "initialize", "params": object{"protocolVersion": protocol.MCPVersion}})
+	c := &consumer{t: t, client: server.Client(), url: server.URL, names: map[string]string{}}
+	c.instance = (deviceTrial{t: t, server: server}).instance("test-consumer", "local-workstation", app)
+	_, header := c.post("/mcp", object{"id": 1, "jsonrpc": "2.0", "method": "initialize", "params": object{"protocolVersion": protocol.MCPVersion}})
 	c.session = header.Get("Mcp-Session-Id")
 	if c.session == "" {
 		t.Fatal("missing MCP session")
 	}
-	c.post("/mcp/workbench", object{"jsonrpc": "2.0", "method": "notifications/initialized"})
-	listed, _ := c.post("/mcp/workbench", object{"id": 2, "jsonrpc": "2.0", "method": "tools/list"})
-	return c, pkg, listed["result"].(object)["tools"].([]any)
+	c.post("/mcp", object{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	listed, _ := c.post("/mcp", object{"id": 2, "jsonrpc": "2.0", "method": "tools/list"})
+	tools := listed["result"].(object)["tools"].([]any)
+	for _, raw := range c.instance["actions"].([]any) {
+		name := raw.(object)["name"].(string)
+		hint := "local-workstation__" + app + "__" + name
+		prefix := hint[:min(47, len(hint))] + "_"
+		for _, entry := range tools {
+			key := entry.(object)["name"].(string)
+			if len(key) == len(prefix)+16 && strings.HasPrefix(key, prefix) {
+				if c.names[name] != "" {
+					t.Fatalf("duplicate MCP tool for %s", name)
+				}
+				c.names[name] = key
+			}
+		}
+		if c.names[name] == "" {
+			t.Fatalf("missing MCP tool for %s", name)
+		}
+	}
+	return c, pkg, tools
 }
 
 // Only report the official worker's fixed startup diagnostic in this test's fresh log directory.
@@ -151,11 +172,9 @@ func browserStartupDiagnostic(stateDir string) string {
 	return ""
 }
 
-func assertPublishedActions(t *testing.T, pkg string, tools []any) {
+func assertPublishedActions(t *testing.T, pkg string, tools []any, names map[string]string) {
 	t.Helper()
-	if got := len(tools); got != 25 {
-		t.Fatalf("tools/list has %d tools", got)
-	}
+
 	var packaged oic.AppDefinition
 	manifest, err := os.ReadFile(pkg)
 	if err != nil {
@@ -163,6 +182,9 @@ func assertPublishedActions(t *testing.T, pkg string, tools []any) {
 	}
 	if err := yaml.Unmarshal(manifest, &packaged); err != nil {
 		t.Fatal(err)
+	}
+	if len(tools) != len(packaged.Actions) {
+		t.Fatalf("tools/list has %d tools, want %d", len(tools), len(packaged.Actions))
 	}
 	published := make(map[string]any)
 	for _, item := range tools {
@@ -174,7 +196,7 @@ func assertPublishedActions(t *testing.T, pkg string, tools []any) {
 		published[name] = tool["inputSchema"]
 	}
 	for name, action := range packaged.Actions {
-		tool := packaged.App.Code + "_" + name
+		tool := names[name]
 		want, err := json.Marshal(action.InputSchema)
 		if err != nil {
 			t.Fatal(err)
@@ -229,12 +251,12 @@ func (c *consumer) post(path string, body object) (object, http.Header) {
 
 func (c *consumer) rest(name string, args object) object {
 	c.t.Helper()
-	out, _ := c.post("/api/v1/exec", object{"vmcp": "workbench", "tool": name, "arguments": args})
+	out, _ := c.post("/api/v1/exec", boundInput(c.instance, name, args))
 	return out["result"].(object)
 }
 func (c *consumer) mcp(name string, args object) object {
 	c.t.Helper()
-	out, _ := c.post("/mcp/workbench", object{"id": 3, "jsonrpc": "2.0", "method": "tools/call", "params": object{"name": name, "arguments": args}})
+	out, _ := c.post("/mcp", object{"id": 3, "jsonrpc": "2.0", "method": "tools/call", "params": object{"name": c.names[name], "arguments": args}})
 	result := out["result"].(object)
 	if result["isError"] != false {
 		c.t.Fatalf("%s: %v", name, result)
@@ -276,16 +298,16 @@ func TestFilesystemPackage(t *testing.T) {
 	root := t.TempDir()
 	c := startApp(t, "filesystem", object{"root": root, "read_only": false})
 	path := "notes/task.txt"
-	c.rest("filesystem_write_file", object{"path": path, "content": "old value\n", "create_parents": true})
+	c.rest("write_file", object{"path": path, "content": "old value\n", "create_parents": true})
 	for name, args := range map[string]object{"list_directory": {"path": "notes"}, "find_files": {"pattern": "**/*.txt"}, "search_content": {"query": "old value"}} {
-		r := c.mcp("filesystem_"+name, args)
+		r := c.mcp(name, args)
 		if !strings.Contains(fmt.Sprint(r["structuredContent"]), "task.txt") {
 			t.Fatalf("%s did not find fixture", name)
 		}
 	}
-	before := c.rest("filesystem_read_file", object{"path": path})
-	c.mcp("filesystem_edit_file", object{"path": path, "expected_revision": before["revision"], "edits": []object{{"old_text": "old", "new_text": "new"}}})
-	after := c.rest("filesystem_read_file", object{"path": path})
+	before := c.rest("read_file", object{"path": path})
+	c.mcp("edit_file", object{"path": path, "expected_revision": before["revision"], "edits": []object{{"old_text": "old", "new_text": "new"}}})
+	after := c.rest("read_file", object{"path": path})
 	if after["text"] != "new value\n" || after["revision"] == before["revision"] {
 		t.Fatal(after)
 	}
@@ -297,8 +319,8 @@ func TestFilesystemPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := object{"path": "pixel.png", "crop": object{"x": 0, "y": 0, "width": 1, "height": 1}}
-	assertImage(t, c.mcp("filesystem_view_image", args), 1, 1)
-	assertImage(t, c.rest("filesystem_view_image", args), 1, 1)
+	assertImage(t, c.mcp("view_image", args), 1, 1)
+	assertImage(t, c.rest("view_image", args), 1, 1)
 	if runtime.GOOS == "windows" {
 		t.Run("PowerShellClient", func(t *testing.T) {
 			const script = `
@@ -306,17 +328,17 @@ $ErrorActionPreference = 'Stop'
 Import-Module ../../scripts/McpClient.psm1
 $mcp = Connect-LoomMcp -Url $env:OI_TEST_MCP_URL -Token test-consumer
 try {
-    $preview = Invoke-LoomTool $mcp filesystem_view_image @{ path = 'pixel.png'; crop = @{ x = 0; y = 0; width = 1; height = 1 } }
+    $preview = Invoke-LoomTool $mcp $env:OI_IMAGE_TOOL @{ path = 'pixel.png'; crop = @{ x = 0; y = 0; width = 1; height = 1 } }
     $image = @($preview.content | Where-Object { $_.type -eq 'image' })
     if ($image.Count -ne 1 -or $image[0].mimeType -ne 'image/png') { throw 'Missing native image block' }
     $bytes = [Convert]::FromBase64String($image[0].data)
     if ($bytes.Length -ne $preview.structuredContent.encoded_bytes) { throw 'Image byte count mismatch' }
-    $plain = Invoke-LoomTool $mcp filesystem_read_file @{ path = 'notes/task.txt' }
+    $plain = Invoke-LoomTool $mcp $env:OI_READ_TOOL @{ path = 'notes/task.txt' }
     if ($plain.text.TrimEnd() -ne 'new value' -or -not $plain._call_id) { throw 'Invalid plain JSON result' }
 } finally { $mcp.Client.Dispose() }
 `
 			cmd := exec.CommandContext(t.Context(), "pwsh", "-NoProfile", "-NonInteractive", "-Command", script)
-			cmd.Env = append(os.Environ(), "OI_TEST_MCP_URL="+c.url+"/mcp/workbench")
+			cmd.Env = append(os.Environ(), "OI_IMAGE_TOOL="+c.names["view_image"], "OI_READ_TOOL="+c.names["read_file"], "OI_TEST_MCP_URL="+c.url+"/mcp")
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("PowerShell MCP client: %v: %s", err, output)
 			}
@@ -358,27 +380,27 @@ func TestBrowserPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := startApp(t, "browser", object{"state_dir": state})
-	created := c.rest("browser_create_session", object{})
+	created := c.rest("create_session", object{})
 	session, tab := created["session_id"], created["tab_id"]
 	page := func(args object) object { args["session_id"] = session; args["tab_id"] = tab; return args }
-	sessions := c.rest("browser_list_sessions", object{})
+	sessions := c.rest("list_sessions", object{})
 	if len(sessions["sessions"].([]any)) != 1 {
 		t.Fatal("new session missing")
 	}
-	other := c.rest("browser_open_tab", object{"session_id": session})
-	c.rest("browser_close_tab", object{"session_id": session, "tab_id": other["tab_id"]})
-	c.rest("browser_navigate", page(object{"url": site.URL}))
-	snap := c.rest("browser_snapshot", page(object{}))
+	other := c.rest("open_tab", object{"session_id": session})
+	c.rest("close_tab", object{"session_id": session, "tab_id": other["tab_id"]})
+	c.rest("navigate", page(object{"url": site.URL}))
+	snap := c.rest("snapshot", page(object{}))
 	label := func(text string) object {
 		return object{"kind": "label", "document_id": snap["document_id"], "text": text}
 	}
-	c.rest("browser_fill", page(object{"target": label("Name"), "text": "Agent"}))
-	c.rest("browser_press_key", page(object{"key": "Tab", "target": label("Name")}))
-	c.rest("browser_select_option", page(object{"target": label("Plan"), "values": []string{"b"}}))
-	c.rest("browser_set_checked", page(object{"target": label("Notify"), "checked": true}))
-	c.rest("browser_scroll", page(object{"delta_y": 160}))
-	c.rest("browser_hover", page(object{"target": label("Name")}))
-	snap = c.rest("browser_snapshot", page(object{}))
+	c.rest("fill", page(object{"target": label("Name"), "text": "Agent"}))
+	c.rest("press_key", page(object{"key": "Tab", "target": label("Name")}))
+	c.rest("select_option", page(object{"target": label("Plan"), "values": []string{"b"}}))
+	c.rest("set_checked", page(object{"target": label("Notify"), "checked": true}))
+	c.rest("scroll", page(object{"delta_y": 160}))
+	c.rest("hover", page(object{"target": label("Name")}))
+	snap = c.rest("snapshot", page(object{}))
 	var target object
 	for _, entry := range snap["elements"].([]any) {
 		el := entry.(object)
@@ -390,22 +412,22 @@ func TestBrowserPackage(t *testing.T) {
 	if target == nil {
 		t.Fatal("Submit button missing from snapshot")
 	}
-	click := c.rest("browser_click", page(object{"target": target}))
+	click := c.rest("click", page(object{"target": target}))
 	if click["status"] != "pending" {
 		t.Fatalf("expected pending click, got %v", click)
 	}
 	dialog := click["blocked_by"].([]any)[0].(object)["id"]
-	c.rest("browser_handle_dialog", page(object{"dialog_id": dialog, "action": "accept"}))
+	c.rest("handle_dialog", page(object{"dialog_id": dialog, "action": "accept"}))
 	waitUntil(t, "original click to settle", func() bool {
-		tabs := c.rest("browser_list_tabs", object{"session_id": session, "operation_id": click["operation_id"]})
+		tabs := c.rest("list_tabs", object{"session_id": session, "operation_id": click["operation_id"]})
 		return tabs["operation"].(object)["state"] == "completed"
 	})
-	observed := c.rest("browser_wait_for", page(object{"condition": object{"kind": "text", "text": "Submitted Agent b true"}}))
+	observed := c.rest("wait_for", page(object{"condition": object{"kind": "text", "text": "Submitted Agent b true"}}))
 	if observed["status"] != "matched" || submissions.Load() != 1 {
 		t.Fatalf("submitted %d times; wait result %v", submissions.Load(), observed)
 	}
 	args := page(object{"clip": object{"x": 0, "y": 0, "width": 240, "height": 48}})
-	assertImage(t, c.mcp("browser_screenshot", args), 240, 48)
-	assertImage(t, c.rest("browser_screenshot", args), 240, 48)
-	c.rest("browser_close_session", object{"session_id": session})
+	assertImage(t, c.mcp("screenshot", args), 240, 48)
+	assertImage(t, c.rest("screenshot", args), 240, 48)
+	c.rest("close_session", object{"session_id": session})
 }

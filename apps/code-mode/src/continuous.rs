@@ -303,7 +303,7 @@ impl Host {
             .map_err(|_| anyhow::anyhow!("registration busy"))?;
         let doc = self.program(program, Some(revision), true)?;
         validate(&doc["schema"]["input"], &a["input"])?;
-        let service = field(g, "service")?;
+        let service = field(g, "instance_ref")?;
         let mut source = None;
         for action in [
             "capture_surface",
@@ -320,7 +320,7 @@ impl Host {
             ensure!(
                 has(&g["actions"], action)
                     && dep["action"] == action
-                    && dep["service"] == service
+                    && dep["instance_ref"] == service
                     && self.grants[program][action] == *dep
                     && target["action"] == action
                     && source.is_none_or(|p| p == pair),
@@ -333,7 +333,7 @@ impl Host {
             "max_observations":max_observations,"max_steps":max_steps,
             "status":"running","read_only":read_only,"expires_at_ms":until,"steps":0,"rounds":0,
             "release_confirmed":false,"fenced":false,"started_at_ms":millis(),"reports_dropped":0,
-            "service":service,"source":doc["dependencies"]["capture_surface"]["expected_source"]});
+            "instance_ref":service,"source":doc["dependencies"]["capture_surface"]["expected_source"]});
         if guarded {
             report["interaction_guard"] = selection::NAME.into();
             selection::reset(&mut report);
@@ -418,9 +418,9 @@ impl Task {
             validate(schema, &args)?
         }
         let serial = self.host.controls.serial.fetch_add(1, Ordering::Relaxed);
-        let packet = json!({"type":"request","target":"service","operation_id":g["operation_id"],
+        let packet = json!({"type":"request","target":"instance","operation_id":g["operation_id"],
             "controller_generation":g["controller_generation"],"call_id":format!("control-{serial}"),
-            "input":args,"service":dep["service"],"action":dep["action"],"expected_source":dep["expected_source"]});
+            "input":args,"instance_ref":dep["instance_ref"],"action":dep["action"],"expected_source":dep["expected_source"]});
         let safety = matches!(action, "stop_input" | "get_input_state");
         let not_cancelled = AtomicBool::new(false);
         let token = if safety {

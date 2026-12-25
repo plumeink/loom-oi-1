@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS dispatch (
     withdraw INTEGER DEFAULT 0, last_error TEXT
 );
 CREATE INDEX IF NOT EXISTS dispatch_due ON dispatch(due) WHERE due IS NOT NULL;
+-- Multiple live rules may select the same message for the same RA recipient.
+CREATE TABLE IF NOT EXISTS ra_wakes (
+    request TEXT PRIMARY KEY, decision TEXT NOT NULL UNIQUE REFERENCES decisions(id), source TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS interests (
     decision TEXT, rule TEXT, revision INTEGER,
     PRIMARY KEY(decision,rule,revision)

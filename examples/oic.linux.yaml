@@ -3,9 +3,12 @@ host: {id: linux-151, name: Linux151}
 channel: {id: linux-151}
 ois:
   url: http://121.199.175.151:25100
-  # credential_env: LINUX_CHANNEL_TOKEN
+  credential_env: LINUX_CHANNEL_TOKEN
   # ca_file: ./tls/ca.crt # Only for HTTPS with a private CA.
 state_dir: ./state/oic
+# Expose a standalone Shell instance, without attaching it to a project.
+workspace_roles:
+  shell: {disabled: true}
 app_config:
   shell:
     shell_path: /usr/bin/bash

@@ -131,7 +131,7 @@ func newFixture(t *testing.T, appConfig map[string]any) (*Host, string, string) 
 	return h, appPath, configPath
 }
 func fixtureFrame(id, action string) protocol.Frame {
-	return protocol.Frame{Type: "invoke", CallID: id, App: "fixture", Action: action, Input: map[string]any{"count": "7"}, Context: protocol.Context{AccessIdentity: "owner", VMCPID: "workbench"}}
+	return protocol.Frame{Type: "invoke", CallID: id, App: "fixture", Action: action, Input: map[string]any{"count": "7"}, Context: protocol.Context{AccessIdentity: "owner", InstanceRef: "workbench"}}
 }
 func resultMap(t *testing.T, f protocol.Frame) map[string]any {
 	t.Helper()

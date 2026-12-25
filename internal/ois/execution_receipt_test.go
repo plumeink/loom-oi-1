@@ -61,7 +61,7 @@ func TestExecutionDeviceReceiptRequiresBoundWorker(t *testing.T) {
 }
 
 func TestExecutionPolicyObservationRights(t *testing.T) {
-	policy := ExecutionPolicy{Service: "surface", Start: "start", Update: "update", Status: "get", Stop: "stop", SurfaceID: "demo",
+	policy := ExecutionPolicy{InstanceRef: "surface", Start: "start", Update: "update", Status: "get", Stop: "stop", SurfaceID: "demo",
 		Actions: []string{"read", "write", "release"}, ObservationActions: []string{"read"}, ReleaseActions: []string{"release"},
 		MaxMove: 8, MaxSteps: 20, MaxObservations: 30, MaxDurationMS: 20, TTLMS: 1000}
 	s := &Server{}

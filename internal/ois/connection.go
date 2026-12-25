@@ -14,19 +14,20 @@ import (
 )
 
 type connection struct {
-	tasks      sync.WaitGroup
-	activeMu   sync.Mutex
-	active     int
-	ownership  storage.Ownership
-	s          *Server
-	ws         *websocket.Conn
-	channel    string
-	hostID     string
-	writeMu    sync.Mutex
-	closeOnce  sync.Once
-	done       chan struct{}
-	registered bool     // protected by Server.mu
-	formats    []string // immutable after bind
+	tasks        sync.WaitGroup
+	activeMu     sync.Mutex
+	active       int
+	ownership    storage.Ownership
+	s            *Server
+	ws           *websocket.Conn
+	channel      string
+	hostID       string
+	writeMu      sync.Mutex
+	closeOnce    sync.Once
+	done         chan struct{}
+	registered   bool     // protected by Server.mu
+	secureDevice bool     // channel authenticated over TLS at binding
+	formats      []string // immutable after bind
 }
 
 func (c *connection) send(frame protocol.Frame) error {
@@ -127,6 +128,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		reject("CHANNEL_CONNECTED", "channel already has an active OIC")
 		return
 	}
+	c.secureDevice = r.TLS != nil && t != "" && (s.state.HostTokens[c.channel] != "" || config.CredentialEnv != "")
 	s.live[c.channel] = c
 	s.connections.Add(1)
 	defer s.connections.Done()
@@ -177,6 +179,10 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.mu.RLock()
+			var registry *protocol.DeviceRegistry
+			if c.secureDevice {
+				registry = s.deviceRegistryLocked(c.channel, c.hostID)
+			}
 			var published []string
 			byApp := map[string]string{}
 			for id, p := range s.state.Published {
@@ -189,7 +195,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 			}
 			s.mu.RUnlock()
 			sort.Strings(published)
-			if err := c.send(protocol.Frame{Type: "registered", Published: published, PublishedApps: byApp}); err != nil {
+			if err := c.send(protocol.Frame{Type: "registered", Published: published, PublishedApps: byApp, DeviceRegistry: registry}); err != nil {
 				return
 			}
 		case "request", "publish", "subscribe", "unsubscribe", "catalog", "request_status", "request_cancel", "subscriptions", "subscribe_action", "unsubscribe_action", "execution_report":
