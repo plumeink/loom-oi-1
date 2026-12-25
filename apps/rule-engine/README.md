@@ -1,6 +1,6 @@
 # 规则引擎
 
-这个 v2 OIApp 在一个接收身份下持续核对聊天答复。它通过 OIC 订阅消息定位事件，按原问题补读历史，交给内置字段比较或已发布的 Code Mode 判断，最后根据规则配置决定是否请求一次唤醒。一个实例用一份独占 SQLite 文件和一个可信管理身份。Python 3.10 以上即可运行，安装目录包含 `app.yaml`、`worker.py`、`rule_engine.py` 和 `state.sql`。
+这个 v2 OIApp 在获准的接收视图下持续核对普通群消息或特定答复。它通过 OIC 订阅消息定位事件，按已交接位置或原问题补读历史，交给内置字段比较或已发布的 Code Mode 判断，最后根据规则配置决定是否请求一次唤醒。一个实例用一份独占 SQLite 文件和一个可信管理身份。Python 3.10 以上即可运行，安装目录包含 `app.yaml`、`worker.py`、`rule_engine.py` 和 `state.sql`。
 
 ## 本地验收
 
@@ -18,7 +18,7 @@ $env:LOOM_TEST_CHAT_ROOT = (Resolve-Path ../loom-chat).Path
 go test ./apps/rule-engine/integration -count=1 -v
 ```
 
-[集成测试](integration/worker_test.go)的 `TestRuleEngineInstance` 可单独通过 Go 与 Python 运行，验证实例自动发布、调用和来源离线时阻断规则。配置上面的四个环境变量后，`TestHansion` 保存并发布 Lua 程序，先等没有新消息时的一次到期复查，再让 Hansion 发无关消息、引用原问题并重试一次。本机代理故意丢掉两次 One 已收件的响应，规则引擎按原决定号回查。验收核对两个私人回合的完成状态、决定键、实际 RA 运行号、One 的 time.query 工具调用号和主对话零消息。同号重试只得到原回执，未经授权的用途被拒绝。
+[集成测试](integration/worker_test.go)的 `TestRuleEngineInstance` 可单独通过 Go 与 Python 运行，验证实例自动发布、调用和来源离线时阻断规则。配置上面的四个环境变量后，`TestHansion` 保存并发布 Lua 程序，先等没有新消息时的一次到期复查，再让 Hansion 发无关消息、引用原问题并重试一次。本机代理故意丢掉两次 One 已收件的响应，规则引擎按原决定号回查。验收核对两个私人回合的完成状态、决定键、实际 RA 运行号、One 的 time.query 工具调用号和主对话零消息。同号重试只得到原回执，未经授权的用途被拒绝。同一订阅还覆盖另一个三人群。从交接位置开始，不重放旧消息，跳过本人发言和未提及的消息，只记录另一位成员未引用原文的提及，不额外唤醒 One。固定 RA 入口的重试、目标绑定和去重另由单元测试验证。
 
 ## 配置
 
@@ -63,6 +63,39 @@ app_config:
 ```
 
 每条绑定中的 `channel` 与 `app` 必须等于真实来源。事件和 Action 沿用实例发布的名称。引擎按 `instance_ref` 与事件名共享订阅，调用时指定 `target=instance`、`instance_ref` 与 `expected_source`。若发布实例有绑定版本，在该项配置 `binding_revision`。可额外用 `handlers[].revision` 钉住运维允许的程序版本。判定输入始终传 `__program_revision`，Code Mode 再次核对实际修订并禁止程序调用子工具。
+
+## 普通群消息
+
+RA Chat 插件默认可以独立收件。只有在指定身份和群已交给外部规则、核对了交接位置及在途交办之后才启用此路径。按[群聊参与与接管](../../docs/spec/reference/rule-engine.md#chat-participation)配置。以下片段使用单身份可读视图、固定 RA 入口，授权目录及凭据应按实际部署填写。
+
+```yaml
+sources:
+  - instance_ref: inst-chat
+    channel: host
+    app: loom-chat
+    event: message_received
+    view_id: view-test
+    scope_id: group-dev
+    receiver: {issuer: ra.lab, subject: test}
+    deployment: lab-chat
+    ra_target: inst-test
+targets:
+  - {instance_ref: inst-test, action: call_agent, channel: ra-main, app: remote-agent, mode: ra}
+```
+
+```json
+{
+  "request_id": "install-test",
+  "spec": {
+    "rule_id": "test-requests", "purpose_ref": "reproduce", "enabled": true,
+    "source": {"instance_ref":"inst-chat","event":"message_received","view_id":"view-test","scope_id":"group-dev"},
+    "params": {"after_position":18,"mention":{"issuer":"ra.lab","subject":"test"},"required_terms":["复现"]},
+    "handler": {"builtin":"message","revision":"1"},
+    "effects": ["ignore","observe","wait","call_agent"],
+    "target": {"instance_ref":"inst-test","action":"call_agent"}
+  }
+}
+```
 
 ## 从问题到收件
 

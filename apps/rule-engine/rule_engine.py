@@ -59,26 +59,35 @@ def question_scope(spec):
     return (
         spec["source"],
         spec["purpose_ref"],
-        p["reply_to"],
-        p["author"],
+        p.get("reply_to"),
+        p.get("after_position"),
+        p.get("author"),
         p.get("mention"),
         spec.get("target"),
     )
 
 
-def addressed(spec, msg):
-    params = spec["params"]
-    return (
-        msg.get("scope_id") == spec["source"]["scope_id"]
-        and msg.get("author") == params["author"]
-        and msg.get("reply_to_message_id") == params["reply_to"]
-        and ("mention" not in params or params["mention"] in msg.get("mentions", []))
-    )
+def actor(value):
+    check(type(value) is dict and set(value) == {"issuer", "subject"}, "invalid actor")
+    for name in value.values():
+        check(not any(c.isspace() for c in text(name)), "invalid actor")
+    return value
+
+
+def evidence_for(msg):
+    data = select(msg, "scope_id", "message_id", "author", "content")
+    if "reply_to_message_id" in msg:
+        data["reply_to_message_id"] = msg["reply_to_message_id"]
+    return data
 
 
 def material(msg):
     """Only a registered, revision-specific material can be resolved by model-use."""
-    return "chat_" + key(select(msg, "scope_id", "message_id", "author", "reply_to_message_id", "content"))
+    return "chat_" + key(evidence_for(msg))
+
+
+def direct(binding):
+    return binding.get("mode") == "ra"
 
 
 def public_error(exc):
@@ -148,10 +157,21 @@ class Rules:
         text(spec["purpose_ref"])
         check(type(spec["enabled"]) is bool)
         params = spec["params"]
-        check(set(params["author"]) == {"issuer", "subject"})
-        for v in params["author"].values():
-            text(v)
-        text(params["reply_to"])
+        check(type(params) is dict)
+        source = self.bound("sources", spec["source"])
+        ordinary = "after_position" in params
+        if ordinary:
+            after = params["after_position"]
+            check(type(after) is int and 0 <= after < 2**63, "invalid history boundary")
+            check("reply_to" not in params and "review_due_ms" not in params, "mixed rule boundaries")
+            receiver = actor(source.get("receiver"))
+            if "author" in params:
+                check(actor(params["author"]) != receiver, "cannot wake on own messages")
+            if "mention" in params:
+                check(params["mention"] == receiver, "mention must match receiver")
+        else:
+            actor(params.get("author"))
+            text(params.get("reply_to"))
         delay = params.get("wait_ms", 300000)
         check(type(delay) is int and 1000 <= delay <= 86400000)
         if "review_due_ms" in params:
@@ -165,15 +185,28 @@ class Rules:
             check(limit == 1, "model budget required")
             self.signal_binding(spec)
         if "mention" in params:
-            check(set(params["mention"]) == {"issuer", "subject"})
-            for value in params["mention"].values():
-                text(value)
-        self.bound("sources", spec["source"])
-        if spec["handler"] != {"builtin": "reply", "revision": "1"}:
+            actor(params["mention"])
+        if "builtin" in spec["handler"]:
+            expected = "message" if ordinary else "reply"
+            check(spec["handler"] == {"builtin": expected, "revision": "1"}, "invalid builtin")
+            terms = params.get("required_terms", [])
+            check(type(terms) is list and len(terms) <= 20)
+            for term in terms:
+                text(term)
+            if ordinary and "call_agent" in spec["effects"]:
+                check(terms or "mention" in params or "author" in params, "missing message filter")
+        else:
             self.bound("handlers", spec["handler"])
         if "call_agent" in spec["effects"]:
             check(spec["target"]["action"] == "call_agent")
-            self.bound("targets", spec["target"])
+            target = self.bound("targets", spec["target"])
+            if ordinary and "ra_target" in source:
+                check(direct(target), "chat view assigned to fixed RA entry")
+            if direct(target):
+                check(ordinary, "direct group routing requires after_position")
+                check(source.get("ra_target") == target["instance_ref"], "RA entry not bound to this chat view")
+                text(source.get("deployment"))
+                check(len(dump(["chat", source["deployment"], source["scope_id"]]).encode()) <= 512)
 
     def call(self, operator, method, args):
         check(operator == self.identity and method in ACTIONS, "operator denied")
@@ -428,7 +461,7 @@ class Rules:
             else:
                 names = (
                     (binding["action"], "get_attention", "revoke_attention")
-                    if field == "target"
+                    if field == "target" and not direct(binding)
                     else (binding["action"],)
                 )
             for name in names:
@@ -533,7 +566,11 @@ class Rules:
         scope = binding["scope_id"]
         after = r["history"]
         prior = self.one("SELECT question FROM coverage WHERE rule=? AND revision=?", r["id"], r["rev"])
-        if after is None or not prior:
+        if "after_position" in spec["params"]:
+            question = None
+            if after is None:
+                after = spec["params"]["after_position"]
+        elif after is None or not prior:
             mid = spec["params"]["reply_to"]
             start = self.request(binding, "get_message", {"message_id": mid})
             check(start["scope_id"] == scope and start["message_id"] == mid, "original question unavailable")
@@ -542,7 +579,7 @@ class Rules:
                 after = start["position"]
         else:
             question = json.loads(prior["question"])
-        check(type(after) is int and after > 0)
+        check(type(after) is int and after >= 0)
         page = self.request(binding, "read_history", {"scope_id": scope, "after": after, "limit": 25})
         check(len(page["messages"]) <= 25 and type(page["has_more"]) is bool)
         check(not page["has_more"] or page["messages"], "history gap")
@@ -613,6 +650,8 @@ class Rules:
 
     def enqueue(self, r, event, msg):
         loc = select(msg, "message_id", "scope_id", "position")
+        if loc["position"] <= json.loads(r["spec"])["params"].get("after_position", 0):
+            return
         self.db.execute("INSERT OR IGNORE INTO jobs VALUES(?,?,?,?)", (r["id"], r["rev"], event, dump(loc)))
 
     def accept(self, frame):
@@ -662,28 +701,44 @@ class Rules:
                 tail = row["cursor"]
             self.db.execute("UPDATE streams SET cursor=? WHERE source=?", (tail, src))
 
+    def mismatch(self, spec, msg):
+        params = spec["params"]
+        if msg.get("scope_id") != spec["source"]["scope_id"]:
+            return "different scope"
+        if "author" in params and msg.get("author") != params["author"]:
+            return "different author"
+        if "after_position" in params:
+            position = msg.get("position")
+            if type(position) is not int or position <= params["after_position"]:
+                return "before handoff"
+            if actor(msg.get("author")) == self.bound("sources", spec["source"])["receiver"]:
+                return "own message"
+        elif msg.get("reply_to_message_id") != params["reply_to"]:
+            return "not a reply to the tracked question"
+        if "mention" in params and params["mention"] not in msg.get("mentions", []):
+            return "recipient not mentioned"
+        return None
+
     def judge(self, spec, msg):
         params = spec["params"]
-        if msg.get("scope_id") != spec["source"]["scope_id"] or msg.get("author") != params["author"]:
-            return "ignore", "outside the intended author or scope"
-        if msg.get("reply_to_message_id") != params["reply_to"]:
-            return "ignore", "not a reply to the tracked question"
-        if "mention" in params and params["mention"] not in msg.get("mentions", []):
-            return "ignore", "recipient not mentioned"
-        if msg.get("pending") or not isinstance(msg.get("content"), str) or not msg["content"].strip():
+        mismatch = self.mismatch(spec, msg)
+        if mismatch:
+            return "ignore", mismatch
+        content = msg.get("content")
+        if "after_position" in params and isinstance(content, dict):
+            content = content.get("text")
+        if msg.get("pending") or not isinstance(content, str) or not content.strip():
             return "wait", "message content not yet readable"
         if "builtin" in spec["handler"]:
             terms = params.get("required_terms", [])
-            check(type(terms) is list and len(terms) <= 20)
-            if (
-                terms
-                and all(text(term) in msg["content"] for term in terms)
-                and "call_agent" in spec["effects"]
-            ):
-                return "call_agent", "all required terms observed"
-            return "observe", "reply with insufficient evidence"
+            if (terms or "after_position" in params) and all(term in content for term in terms):
+                if "call_agent" in spec["effects"]:
+                    return "call_agent", "message conditions matched"
+            return "observe", "insufficient evidence"
         binding = self.bound("handlers", spec["handler"])
-        evidence = select(msg, "message_id", "scope_id", "author", "content", "reply_to_message_id")
+        evidence = evidence_for(msg)
+        if "after_position" in params:
+            evidence.update(position=msg["position"], mentions=msg.get("mentions", []))
         check(len(dump(evidence)) <= 32768, "message exceeds decision budget")
         output = self.request(
             binding,
@@ -866,23 +921,26 @@ class Rules:
     def handle(self, job):
         spec, loc = json.loads(job["spec"]), json.loads(job["locator"])
         source = spec["source"]
-        # Stable across history repair, delivery attempts and method changes.
-        decision = key(
-            select(source, "instance_ref", "view_id", "scope_id"),
-            loc["message_id"],
-            spec["purpose_ref"],
-            select(spec["target"], "instance_ref", "action") if "call_agent" in spec["effects"] else None,
-        )
-        old = self.one("SELECT * FROM decisions WHERE id=?", decision)
         try:
             binding = self.bound("sources", source)
+            target = self.bound("targets", spec["target"]) if "call_agent" in spec["effects"] else None
+            identity = select(source, "instance_ref", "view_id", "scope_id")
+            if "after_position" in spec["params"]:
+                identity.update(receiver=binding["receiver"], deployment=binding.get("deployment"))
+            decision = key(
+                identity,
+                loc["message_id"],
+                spec["purpose_ref"],
+                select(target, "instance_ref", "action") if target else None,
+            )
+            old = self.one("SELECT * FROM decisions WHERE id=?", decision)
             msg = self.request(binding, "get_message", {"message_id": loc["message_id"]})
             check(select(msg, *loc) == loc, "message reference changed")
-            if old and old["status"] in ("sending", "unknown", "delivered", "expired", "withdrawn"):
+            if old and old["status"] in ("sending", "unknown", "delivered", "expired", "withdrawn", "coalesced"):
                 # A delayed notification for an old question can carry the
                 # same purpose and message key. Re-check the actual reply.
                 with self.db:
-                    if addressed(spec, msg):
+                    if not self.mismatch(spec, msg):
                         self.remember_answer(job, decision)
                         if old["effect"] == "call_agent":
                             self.db.execute(
@@ -898,7 +956,7 @@ class Rules:
             signature = key(msg, spec)
             if old and old["signature"] == signature and old["status"] == "recorded":
                 with self.db:
-                    if old["effect"] == "observe" and addressed(spec, msg):
+                    if old["effect"] == "observe" and not self.mismatch(spec, msg):
                         self.remember_answer(job, decision)
                     self.db.execute(
                         "DELETE FROM jobs WHERE rule=? AND revision=? AND event=?",
@@ -912,7 +970,6 @@ class Rules:
             status = {"wait": "waiting", "call_agent": "sending"}.get(effect, "recorded")
             if status == "sending":
                 self.verify(spec, self.catalog())
-                target = self.bound("targets", spec["target"])
         except FAILURES as exc:
             # Retain the durable job. A recovered binding can read the evidence again.
             with self.db:
@@ -962,7 +1019,22 @@ class Rules:
             else:
                 self.db.execute("DELETE FROM waits WHERE decision=?", (decision,))
             if status == "sending":
-                content = dump({"message": loc, "purpose_ref": spec["purpose_ref"]})
+                if direct(target):
+                    # Evaluate independent purposes separately but admit just one
+                    # wake per actual message, receiver and authorized RA target.
+                    request = key("chat", binding["deployment"], binding["receiver"], loc["scope_id"],
+                                  loc["message_id"], target["instance_ref"], target["action"])
+                    primary = self.one("SELECT decision FROM ra_wakes WHERE request=?", request)
+                    if primary:
+                        self.db.execute(
+                            "UPDATE decisions SET status='coalesced',receipt=? WHERE id=?",
+                            (dump({"decision_id": primary["decision"]}), decision),
+                        )
+                        return
+                    self.db.execute("INSERT INTO ra_wakes VALUES(?,?,?)", (request, decision, dump(binding)))
+                    content = dump({"type": "chat.message_received", "message": loc})
+                else:
+                    content = dump({"message": loc, "purpose_ref": spec["purpose_ref"]})
                 self.stage(decision, target, content, job["rule"], job["revision"])
         if status != "sending":
             return
@@ -985,14 +1057,17 @@ class Rules:
             self.db.execute("UPDATE dispatch SET attempts=attempts+1 WHERE decision=?", (decision,))
         try:
             # The proposal never chooses instance, target, occasion or evidence.
+            request = occasion = decision
+            if direct(target):
+                wake = self.one("SELECT * FROM ra_wakes WHERE decision=?", decision)
+                source = json.loads(wake["source"])
+                request = wake["request"]
+                occasion = ["chat", source["deployment"], source["scope_id"]]
             receipt = self.request(
                 target,
                 target["action"],
-                {
-                    "occasion_key": decision,
-                    "content": content,
-                },
-                call_id="wake_" + decision,
+                {"occasion_key": occasion, "content": content},
+                call_id="wake_" + request,
             )
             delivery = text(receipt["delivery_id"], 256)
             final, ack = "delivered", dump({"delivery_id": delivery})
@@ -1003,7 +1078,9 @@ class Rules:
                 "UPDATE decisions SET status=?,receipt=?,updated=? WHERE id=?",
                 (final, ack, int(time.time() * 1000), decision),
             )
-            self.db.execute("UPDATE dispatch SET due=? WHERE decision=?", (now_ms() + 500, decision))
+            # RA's receipt proves admission only. It has no One attention endpoint.
+            due = None if direct(target) and ack else now_ms() + 500
+            self.db.execute("UPDATE dispatch SET due=? WHERE decision=?", (due, decision))
 
     def recover(self):
         """Read the same bound receiver first, including after an operator pause.
@@ -1024,12 +1101,23 @@ class Rules:
             binding = json.loads(row["binding"])
             check(self.bound("targets", binding) == binding, "attention binding changed")
             prior = json.loads(row["receipt"] or "{}")
-            action = "revoke_attention" if row["withdraw"] else "get_attention"
-            receipt = self.request(binding, action, {"occasion_key": decision})
-            check(receipt["occasion_key"] == decision, "wrong occasion receipt")
-            if row["withdraw"]:
-                check(receipt.get("revoked") is True, "withdrawal not confirmed")
-            state = receipt["state"]
+            if direct(binding):
+                if row["withdraw"] or row["attempts"] >= 4:
+                    # Never revoke a Run or infer failure when an ACK was lost.
+                    with self.db:
+                        self.db.execute(
+                            "UPDATE dispatch SET due=NULL,last_error='admission unconfirmed' WHERE decision=?",
+                            (decision,),
+                        )
+                    return
+                state = "absent"  # Resubmit the identical OIC request after rechecking authorization.
+            else:
+                action = "revoke_attention" if row["withdraw"] else "get_attention"
+                receipt = self.request(binding, action, {"occasion_key": decision})
+                check(receipt["occasion_key"] == decision, "wrong occasion receipt")
+                if row["withdraw"]:
+                    check(receipt.get("revoked") is True, "withdrawal not confirmed")
+                state = receipt["state"]
             if state == "absent":
                 check(not prior and not row["withdraw"] and row["attempts"] < 4, "delivery unresolved")
                 active = self.load(row["rule"])
@@ -1038,9 +1126,11 @@ class Rules:
                 self.verify(spec, self.catalog())
                 content = json.loads(row["content"])
                 loc = content["message"]
-                msg = self.request(
-                    self.bound("sources", spec["source"]), "get_message", {"message_id": loc["message_id"]}
-                )
+                source = self.bound("sources", spec["source"])
+                if direct(binding):
+                    wake = self.one("SELECT source FROM ra_wakes WHERE decision=?", decision)
+                    check(source == json.loads(wake["source"]), "chat receiver changed")
+                msg = self.request(source, "get_message", {"message_id": loc["message_id"]})
                 check(
                     select(msg, *loc) == loc
                     and key(loc if "review_due_ms" in content else msg, spec) == row["signature"],

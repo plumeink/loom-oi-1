@@ -48,6 +48,7 @@ class Trial(unittest.TestCase):
         self.body = dict(MSG)
         self.history = []
         self.wakes = []
+        self.deliveries = []
         self.subscribed = []
         self.denied = False
         self.lost = False
@@ -118,6 +119,7 @@ class Trial(unittest.TestCase):
             return self.signal(f)
         self.assertEqual(f["action"], "call_agent")
         self.assertEqual(set(f["input"]), {"content", "occasion_key"})
+        self.deliveries.append(f)
         self.wakes.append(f["input"]["occasion_key"])
         if self.lost:
             raise TimeoutError()
@@ -159,6 +161,139 @@ class Trial(unittest.TestCase):
                 "payload": MSG,
             }
         )
+
+    def message_rule(self, **kwargs):
+        self.config["sources"][0].update(
+            receiver={"issuer": "ra.lab", "subject": "test"}, deployment="chat-main", ra_target="inst-one-a"
+        )
+        self.config["targets"][0]["mode"] = "ra"
+        params = {"after_position": 15, "required_terms": ["next_cursor"]}
+        params.update(kwargs)
+        return dict(SPEC, params=params, handler={"builtin": "message", "revision": "1"})
+
+    def test_group_filters_no_reply_or_author_and_reject_own_echo(self):
+        rule = self.message_rule()
+        plain = {k: v for k, v in MSG.items() if k != "reply_to_message_id"}
+        actor = self.config["sources"][0]["receiver"]
+        def preview(spec, *messages):
+            rows = self.call("preview_rule", rule=spec, samples=[{"mock": m} for m in messages])
+            return [r["effect"] for r in rows["items"]]
+
+        self.assertEqual(
+            preview(rule, plain, dict(plain, content={"text": "next_cursor"}), dict(plain, position=15),
+                    dict(plain, scope_id="other"), dict(plain, author=actor), dict(plain, content="no")),
+            ["call_agent", "call_agent", "ignore", "ignore", "ignore", "observe"],
+        )
+        mention = self.message_rule(required_terms=[], mention=actor)
+        self.assertEqual(preview(mention, plain, dict(plain, mentions=[actor]),
+                                 dict(plain, mentions=[dict(actor, issuer="other")])),
+                         ["ignore", "call_agent", "ignore"])
+        author = self.message_rule(author=AUTHOR)
+        self.assertEqual(preview(author, plain, dict(plain, author=dict(AUTHOR, issuer="other"))),
+                         ["call_agent", "ignore"])
+        self.assertTrue(material(plain).startswith("chat_"))
+        self.assertEqual(self.wakes, [])
+
+    def test_group_requires_explicit_boundary_binding_and_intent(self):
+        rule = self.message_rule()
+        for extra in [
+            {"after_position": -1}, {"after_position": True}, {"after_position": 2**63},
+            {"review_due_ms": 1}, {"reply_to": "v7"}, {"required_terms": []},
+            {"author": {"subject": "test"}}, {"mention": AUTHOR},
+        ]:
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.rules.validate(dict(rule, params={**rule["params"], **extra}))
+        self.config["sources"][0].pop("receiver")
+        with self.assertRaises(ValueError):
+            self.rules.validate(rule)
+        self.config["targets"][0].pop("mode")
+        for field in ["author", "reply_to"]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.rules.validate(dict(SPEC, params={k: v for k, v in SPEC["params"].items() if k != field}))
+
+    def test_group_entry_pinned_to_receiver_even_with_multiple_authorized_targets(self):
+        spec = self.message_rule()
+        other = dict(self.config["targets"][0], instance_ref="inst-other")
+        self.config["targets"].append(other)
+        switched = dict(spec, target={"instance_ref": "inst-other", "action": "call_agent"})
+        with self.assertRaisesRegex(ValueError, "not bound"):
+            self.rules.validate(switched)
+        self.config["targets"][0].pop("mode")
+        with self.assertRaisesRegex(ValueError, "assigned"):
+            self.rules.validate(spec)
+
+    def test_ordinary_message_deduplicates_live_history_and_two_purposes(self):
+        first = self.message_rule()
+        second = dict(first, rule_id="other", purpose_ref="another", params={"after_position": 15, "author": AUTHOR})
+        for spec in (first, second):
+            self.call("apply_rule", request_id=spec["rule_id"], spec=spec)
+        self.body.pop("reply_to_message_id")
+        self.rules.tick()
+        self.accept("zero", "one", "first")
+        self.history = [self.body]
+        self.rules.next_check = 0
+        while self.rules.tick():
+            pass
+        self.assertEqual(self.wakes, [["chat", "chat-main", "api"]])
+        self.assertEqual(self.state()["history_position"], 16)
+        results = self.call("list_decisions")["items"]
+        self.assertEqual(sorted(d["status"] for d in results), ["coalesced", "delivered"])
+        self.assertFalse(self.state()["pending_confirmation"])
+        self.restart()
+        self.accept("one", "two", "replay")
+        while self.rules.tick():
+            pass
+        self.assertEqual(len(self.wakes), 1)
+        self.body = dict(self.body, position=17, message_id="next")
+        self.history.append(self.body)
+        self.restart()
+        while self.rules.tick():
+            pass
+        self.assertEqual(self.wakes, [["chat", "chat-main", "api"]] * 2)
+        self.assertNotEqual(self.deliveries[0]["call_id"], self.deliveries[1]["call_id"])
+        content = json.loads(self.deliveries[-1]["input"]["content"])
+        self.assertEqual(content, {"type": "chat.message_received", "message": {
+            "message_id": "next", "scope_id": "api", "position": 17}})
+        self.assertNotIn("get_attention", self.calls)
+
+    def test_group_replay_on_lost_ack_uses_original_request_and_rechecks_grants(self):
+        self.call("apply_rule", request_id="first", spec=self.message_rule())
+        self.lost = True
+        self.history = [MSG]
+        self.rules.tick()
+        self.assertEqual(self.decisions()[0]["status"], "unknown")
+        self.denied = True
+        self.poll()
+        self.assertEqual(len(self.wakes), 1)
+        self.denied = self.lost = False
+        self.poll()
+        self.assertEqual(len(self.wakes), 2)
+        self.assertEqual(self.deliveries[0], self.deliveries[1])
+        self.assertEqual(self.decisions()[0]["status"], "delivered")
+        self.assertFalse(self.state()["pending_confirmation"])
+
+    def test_group_pause_after_lost_ack_never_resubmits(self):
+        spec = self.message_rule()
+        self.call("apply_rule", request_id="first", spec=spec)
+        self.lost = True
+        self.history = [MSG]
+        self.rules.tick()
+        self.call("apply_rule", request_id="pause", spec=dict(spec, enabled=False), expected_revision=1)
+        self.poll()
+        self.assertEqual(len(self.wakes), 1)
+        self.assertEqual(self.decisions()[0]["status"], "unknown")
+        self.assertEqual(self.calls, [])
+
+    def test_group_lookback_starts_at_zero_and_resumes(self):
+        spec = self.message_rule(after_position=0)
+        self.call("apply_rule", request_id="first", spec=spec)
+        self.rules.tick()
+        self.assertEqual(self.state()["history_position"], 0)
+        self.body = dict(self.body, position=1)
+        self.history = [self.body]
+        self.restart()
+        self.assertEqual(self.state()["history_position"], 1)
+        self.assertEqual(len(self.wakes), 1)
 
     def test_same_event_from_another_instance_cannot_advance_the_stream(self):
         self.apply()
