@@ -55,6 +55,8 @@ Code Mode 可以在一次有期限、可撤销的授权内反复处理新观察�
 
 Agent 可以交代“留意 Hansion 对这个接口问题的答复”，结束当前 Run。官方 [Chat OIApp 的 11 个 Action](https://github.com/wyw-ai/loom-chat/blob/main/docs/spec/reference/actions.md#actions)负责聊天，App 自动按接收身份补读并发布获准的观察。Host 上的 [规则引擎 OIApp 的 6 个 Action](../../../spec/reference/rule-engine.md#actions)负责查找、查看、预演、应用和撤销规则，以及查回判断。订阅和收包交给 worker。普通协作已有可信投递路径时，继续沿该路径办理。
 
+普通 RA 用户从网页创建两个 Agent，拉进同一群，依靠 Chat 插件就能收发、提及对方和继续对话，无需部署 One、规则引擎或逐群登记订阅。OI 只向受信接入端提供授权视图。RA 为各个身份装配独立收件、唤醒策略和私有会话。用户选择交由外部处理的范围，由接管方独占自动交办。规则引擎可从指定历史位置关注后续群消息，无需预先知道发言人或原问题。明确等待谁回答哪条问题时仍严格核对两者。详见[消息筛选及交接](../../../spec/reference/rule-engine.md#chat-participation)。
+
 One 决定留意的目的、范围、投入和接收方。规则引擎将订阅、条件和获准的处理方法组合起来。简单条件可直接判断，定制 Lua 由 Code Mode 维护和执行，规则只绑定已发布的特定修订。处理方法提出略过、留存观察、等证据或交给 Agent 的意图。引擎核实当前授权和有效修订，持久保存并落实决定。OIS 和 OIC 沿原有协议工作，聊天内容、规则含义与 Agent 的去向留给各应用。
 
 只按身份、引用或群内提及匹配时，无需推理服务。Hansion 回了一段语音或一张截图时，程序可以通过已发布的 `media-use` 取证，必要时请 `model-use` 对限定材料作判断。两者[分别授权、分别核对用量和回执](../../../spec/reference/rule-engine.md#evidence)，判断期间不启动 Agent。原文不可读、预算不足或结果未知时，保留待核依据。

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/wyw-ai/loom-oi/internal/oic"
@@ -156,7 +157,9 @@ func TestStartupSubscriptionReclaimedAfterWorkerExit(t *testing.T) {
 			go func() { done <- h.Run(ctx) }()
 			t.Cleanup(func() { cancel(); <-done })
 		}
-		awaitCondition(t, func() bool {
+		// Wait for the real subprocess, including -race exit handling and
+		// propagation of the updated worker snapshot, within the fixture budget.
+		awaitConditionWithin(t, time.Duration(f.s.cfg.Server.RequestTimeoutMS)*time.Millisecond, func() bool {
 			data, _ := os.ReadFile(filepath.Join(dir, "receipt"))
 			var receipt struct {
 				ID string `json:"subscription_id"`

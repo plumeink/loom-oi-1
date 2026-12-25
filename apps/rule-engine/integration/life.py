@@ -147,12 +147,12 @@ def test(stack, root, chat, one, ra):
     )
     check_health(proc, port)
 
-    def send(user, **args):
+    def send(user, action="send_message", **args):
         actor = json.dumps({"issuer": "chat.local", "subject": user}).encode()
         with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as conn:
             conn.request(
                 "POST",
-                "/api/action/send_message",
+                "/api/action/" + action,
                 json.dumps(args).encode(),
                 {
                     "Authorization": "Bearer " + chat_key,
@@ -242,7 +242,11 @@ def test(stack, root, chat, one, ra):
     proxy.one, proxy.lost = one_port, []
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     stack.callback(proxy.shutdown)
-    print(json.dumps({**first, "chat_port": port, "one_port": proxy.server_port}), flush=True)
+    group = send("alice", "create_group", title="project",
+                 members=[{"issuer": "chat.local", "subject": name} for name in ("hansion", "bob")])["scope_id"]
+    receiver = [{"issuer": "chat.local", "subject": "alice"}]
+    boundary = send("bob", scope_id=group, content="already processed", mentions=receiver)
+    print(json.dumps({**first, "chat_port": port, "one_port": proxy.server_port, "group": boundary}), flush=True)
     if not sys.stdin.readline():
         return
     send("hansion", scope_id=first["scope_id"], content="晚上一起玩？")
@@ -253,7 +257,10 @@ def test(stack, root, chat, one, ra):
     }
     answer = send("hansion", **args)
     assert answer == send("hansion", **args)
-    print(json.dumps(answer), flush=True)
+    send("alice", scope_id=group, content="own message")
+    send("hansion", scope_id=group, content="no mention")
+    mention = send("bob", scope_id=group, content="please reproduce", mentions=receiver)
+    print(json.dumps({**answer, "group": mention}), flush=True)
     if not sys.stdin.readline():
         return
     with closing(sqlite3.connect(root / "rules.sqlite")) as db:

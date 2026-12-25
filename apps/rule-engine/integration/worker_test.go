@@ -86,6 +86,12 @@ func startRules(t *testing.T, root, binary, chatRoot string, question obj) func(
 			"channel": "host", "app": "loom-chat"}},
 		"handlers": []obj{{"instance_ref": checker, "action": "api-reply-check", "channel": "host", "app": "code-mode"}},
 		"targets":  []obj{{"instance_ref": notices, "action": "call_agent", "channel": "host", "app": "one-attention"}}}
+	if group, ok := question["group"].(obj); ok {
+		rules["sources"] = append(rules["sources"].([]obj), obj{
+			"instance_ref": inbox, "event": "message_received", "view_id": "view", "scope_id": group["scope_id"],
+			"channel": "host", "app": "loom-chat", "receiver": obj{"issuer": "chat.local", "subject": "alice"},
+		})
+	}
 	host, err := oic.New(write("oic.yaml", obj{"version": 1, "host": obj{"id": "host"}, "channel": obj{"id": "host"},
 		"ois": obj{"url": server.URL, "credential_env": "RULE_HOST"},
 		"app_config": obj{"rule-engine": rules, "code-mode": obj{"state_dir": filepath.Join(root, "lua")},
@@ -259,6 +265,13 @@ func TestHansion(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	// A separate group shares the inbox but has no tracked question or author.
+	group := question["group"].(obj)
+	observe := obj{"rule_id": "group", "purpose_ref": "observe", "enabled": true,
+		"source":  obj{"instance_ref": inbox, "event": "message_received", "view_id": "view", "scope_id": group["scope_id"]},
+		"params":  obj{"after_position": group["position"], "mention": obj{"issuer": "chat.local", "subject": "alice"}},
+		"handler": obj{"builtin": "message", "revision": "1"}, "effects": []string{"ignore", "observe", "wait"}}
+	call("rule-engine", "apply_rule", obj{"spec": observe, "request_id": "group-start"})
 	if _, err := next.Write([]byte("send\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -285,6 +298,29 @@ func TestHansion(t *testing.T) {
 		}
 		time.Sleep(40 * time.Millisecond)
 	}
+	for {
+		result := call("rule-engine", "list_decisions", obj{"rule_id": "group"})
+		items := result["items"].([]any)
+		if len(items) == 3 {
+			for _, raw := range items {
+				item := raw.(obj)
+				evidence := item["evidence"].(obj)
+				want := "ignore"
+				if evidence["message_id"] == answer["group"].(obj)["message_id"] {
+					want = "observe"
+				}
+				if evidence["scope_id"] != group["scope_id"] || evidence["position"].(float64) <= group["position"].(float64) || item["effect"] != want {
+					t.Fatalf("group filter: %v", item)
+				}
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("group coverage: %v", result)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	call("rule-engine", "remove_rule", obj{"rule_id": "group", "expected_revision": 1, "request_id": "group-stop"})
 	if _, err := next.Write([]byte("check\n")); err != nil {
 		t.Fatal(err)
 	}
