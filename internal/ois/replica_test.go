@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -21,7 +22,16 @@ func replicaDatabase(t *testing.T) string {
 	t.Helper()
 	address := os.Getenv("LOOM_TEST_POSTGRES_URL")
 	if address == "" {
-		return filepath.Join(t.TempDir(), "shared.db") + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
+		path := filepath.ToSlash(filepath.Join(t.TempDir(), "shared.db"))
+		if runtime.GOOS == "windows" {
+			path = "/" + path
+		}
+		u := &url.URL{Scheme: "file", Path: path}
+		query := u.Query()
+		query.Add("_pragma", "busy_timeout=10000")
+		query.Add("_pragma", "journal_mode=WAL")
+		u.RawQuery = query.Encode()
+		return u.String()
 	}
 	db, err := sql.Open("pgx", address)
 	if err != nil {
@@ -47,6 +57,30 @@ func replicaDatabase(t *testing.T) string {
 	u.RawQuery = q.Encode()
 	return u.String()
 }
+
+func TestReplicaDatabaseSQLitePragmas(t *testing.T) {
+	t.Setenv("LOOM_TEST_POSTGRES_URL", "")
+	db, err := sql.Open("sqlite", replicaDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var mode string
+	if err := db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	if mode != "wal" {
+		t.Fatalf("journal mode = %q", mode)
+	}
+	var timeout int
+	if err := db.QueryRow("PRAGMA busy_timeout").Scan(&timeout); err != nil {
+		t.Fatal(err)
+	}
+	if timeout != 10000 {
+		t.Fatalf("busy timeout = %d", timeout)
+	}
+}
+
 func TestReplicaReconnect(t *testing.T) {
 	address := os.Getenv("LOOM_TEST_REDIS_URL")
 	if address == "" {

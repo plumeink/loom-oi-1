@@ -25,7 +25,7 @@ func TestDeviceOperatorAcrossReplicas(t *testing.T) {
 	t.Setenv("OPERATOR_REDIS", "redis://"+miniredis.RunT(t).Addr())
 	db := replicaDatabase(t)
 	if os.Getenv("LOOM_TEST_POSTGRES_URL") == "" {
-		db += "?_txlock=immediate"
+		db += "&_txlock=immediate"
 	}
 	t.Setenv("OPERATOR_DB", db)
 	realm := protocol.ID("devices_")
