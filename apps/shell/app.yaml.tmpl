@@ -1,5 +1,7 @@
 version: 1
 workspace: {root_field: default_cwd, role: terminal, version: "1", actions: [exec_command, write_stdin]}
+exports:
+  actions: [exec_command, write_stdin]
 app:
   code: shell
 runtime:

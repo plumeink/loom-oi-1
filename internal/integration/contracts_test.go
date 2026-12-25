@@ -50,6 +50,9 @@ func TestShellWaitContracts(t *testing.T) {
 		if err := yaml.Unmarshal(buf.Bytes(), &app); err != nil {
 			t.Fatal(err)
 		}
+		if app.Exports == nil || !reflect.DeepEqual(app.Exports.Actions, []string{"exec_command", "write_stdin"}) {
+			t.Fatalf("Shell package must publish both actions: %+v", app.Exports)
+		}
 		for _, name := range []string{"exec_command", "write_stdin"} {
 			action := app.Actions[name]
 			check(name, action.Description, action.InputSchema)
