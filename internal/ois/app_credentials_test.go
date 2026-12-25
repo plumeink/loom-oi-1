@@ -66,7 +66,7 @@ func TestAppCredentialsPerInstance(t *testing.T) {
 	}
 	call := func(app, service, id string) {
 		t.Helper()
-		send(protocol.Frame{Type: "request", Target: "instance", App: app, InstanceRef: testRef("windows-local", service), ExpectedSource: &Source{"windows-local", service, "record"}, Action: "record", ChildID: id})
+		send(protocol.Frame{Type: "request", Target: "instance", App: app, InstanceRef: testRef("windows-local", service), ExpectedSource: &Source{Channel: "windows-local", App: service, Action: "record"}, Action: "record", ChildID: id})
 		accept(service)
 		if reply := readTestFrame(t, caller); reply.Error != nil || string(reply.Result) != `"done"` {
 			t.Fatalf("failed %s call: %+v", service, reply)

@@ -102,7 +102,7 @@ func TestConsumerPairingDiscoveryApprovalAndExecution(t *testing.T) {
 	if r := f.must("POST", "/api/v1/exec", bearer, req, 409); r.data["call_id"] != nil {
 		t.Fatal(r.raw)
 	}
-	req["expected_source"] = Source{"linux-151", "bash", "exec_command"}
+	req["expected_source"] = Source{Channel: "linux-151", App: "bash", Action: "exec_command"}
 	if r := f.request("POST", "/api/v1/exec", bearer, req, map[string]string{"Loom-Expected-Instance": "old"}); r.status != 409 {
 		t.Fatal(r.raw)
 	}

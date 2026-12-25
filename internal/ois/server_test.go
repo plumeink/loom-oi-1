@@ -318,7 +318,7 @@ func TestServiceIdempotencyScopedByPrincipalAndService(t *testing.T) {
 		done := make(chan reply, 1)
 		go func() {
 			done <- f.request("POST", "/api/v1/exec", bearer, map[string]any{
-				"instance_ref": testRef("linux-151", service), "action": "exec_command", "expected_source": Source{"linux-151", service, "exec_command"},
+				"instance_ref": testRef("linux-151", service), "action": "exec_command", "expected_source": Source{Channel: "linux-151", App: service, Action: "exec_command"},
 				"arguments": map[string]any{"cmd": cmd}, "idempotency_key": key,
 			}, nil)
 		}()

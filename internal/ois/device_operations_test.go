@@ -270,7 +270,7 @@ func testDeviceOperator(t *testing.T, owner, ingress *fixture) {
 		t.Fatal(r.raw)
 	}
 	check(true)
-	execBody := obj{"expected_source": Source{host, "active", "exec_command"}, "instance_ref": instanceRef, "action": "exec_command", "arguments": obj{}}
+	execBody := obj{"expected_source": Source{Channel: host, App: "active", Action: "exec_command"}, "instance_ref": instanceRef, "action": "exec_command", "arguments": obj{}}
 	ingress.must("POST", "/api/v1/exec", inviteConsumer, execBody, 409)
 	execBody["expected_revision"] = app.DeviceBindingRevision()
 	ingress.must("POST", "/api/v1/exec", inviteIssuer, execBody, 403)
