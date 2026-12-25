@@ -84,13 +84,13 @@ class ReleaseTests(unittest.TestCase):
                         self.assertEqual(first["package"], "bundle:workspace")
                         self.assertIn("bundle.yaml", archive.namelist())
                         self.assertEqual(len(archive.namelist()), 9)
-                        self.assertIn("service:", archive.read("apps/workspace/app.yaml").decode())
-                        self.assertNotIn("service:", archive.read("apps/filesystem/app.yaml").decode())
+                        self.assertIn("exports:", archive.read("apps/workspace/app.yaml").decode())
+                        self.assertNotIn("exports:", archive.read("apps/filesystem/app.yaml").decode())
                     else:
                         self.assertEqual(archive.namelist(), sorted(set(archive.namelist())))
                         manifest = archive.read("app.yaml").decode()
-                        self.assertIn("\nservice:\n  name: " + app + "\n", manifest)
-                        self.assertEqual(manifest.partition("\nservice:\n")[2].count("    - "), len(release.action_names(manifest)))
+                        declared = release.action_names(manifest)
+                        self.assertIn("\nexports:\n  actions: [" + ", ".join(declared) + "]\n", manifest)
                 document = json.loads((Path(first["snapshot"]) / "deploy/deployment.json").read_text())
                 self.assertEqual(document["artifacts"]["app"]["version"], first["sha256"])
                 if sdk:

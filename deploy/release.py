@@ -38,25 +38,27 @@ def action_names(text):
 
 
 def service_contract(app, text):
-    if app != "workspace":
-        return {"name": app, "actions": action_names(text)}
-    match = re.search(r"(?m)^service:\n  name: ([a-z0-9-]+)\n  actions: \[([^\]]+)\]$", text)
+    name = "workspace-manager" if app == "workspace" else app
+    declared = action_names(text)
+    match = re.search(r"(?m)^exports:\n  actions: \[([^\]]*)\]$", text)
     if not match:
-        raise ValueError("Workspace has no explicit Service contract")
-    actions = [name.strip() for name in match.group(2).split(",")]
-    if not actions or any(name not in action_names(text) for name in actions):
-        raise ValueError("Workspace Service names an undeclared Action")
-    return {"name": match.group(1), "actions": sorted(actions)}
+        if app == "workspace":
+            raise ValueError("Workspace has no explicit exports contract")
+        return {"name": name, "actions": declared}
+    actions = [item.strip() for item in match.group(1).split(",") if item.strip()]
+    if not actions or len(set(actions)) != len(actions):
+        raise ValueError(app + " has no unique exported Actions")
+    if any(action not in declared for action in actions):
+        raise ValueError(app + " exports an undeclared Action")
+    return {"name": name, "actions": sorted(actions)}
 
 
 def managed_manifest(app, text):
-    if app == "workspace":
+    if re.search(r"(?m)^exports:", text):
+        service_contract(app, text)
         return (text + "\n").encode()
-    if re.search(r"(?m)^service:", text):
-        raise ValueError(app + " already has a Service; refusing a duplicate overlay")
     service = service_contract(app, text)
-    declarations = "\n".join("    - " + name for name in service["actions"])
-    return (text + "\nservice:\n  name: " + app + "\n  actions:\n" + declarations + "\n").encode()
+    return (text + "\nexports:\n  actions: [" + ", ".join(service["actions"]) + "]\n").encode()
 
 
 def runtime_path(text):

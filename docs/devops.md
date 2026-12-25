@@ -13,7 +13,7 @@ python3 deploy/release.py --app all
 
 On another build host, supply a Linux amd64 Code Mode binary through `--code-mode-binary`. The input builder creates a new `dist/devops-input` tree and never edits App runtime directories. The release builder writes independent directories below `dist/devops`; existing release directories are refused rather than overwritten.
 
-Regular packages contain only their manifest and runtime. The source manifests now carry explicit versions, while the packaged overlay alone adds a root Service declaration. The Workspace ZIP contains `bundle.yaml` and all four member packages, retaining the manager's existing Service declaration. ZIP entries are sorted, fixed to the ZIP epoch and normalized. The ZIP SHA-256 becomes `artifacts.app.version` and must match the site's approved release. `source/RELEASE.json` records entries, Service, Bundle members and Git provenance; official releases require `git_dirty: false`.
+Regular packages contain only their manifest and runtime. The source manifests now carry explicit versions, while the packaged overlay adds a root `exports` declaration when the source manifest does not already publish one. The Workspace ZIP contains `bundle.yaml` and all four member packages, retaining the manager's existing `exports` declaration. ZIP entries are sorted, fixed to the ZIP epoch and normalized. The ZIP SHA-256 becomes `artifacts.app.version` and must match the site's approved release. `source/RELEASE.json` records entries, Service, Bundle members and Git provenance; official releases require `git_dirty: false`.
 
 ## Site boundary
 
